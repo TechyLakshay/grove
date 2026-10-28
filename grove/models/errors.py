@@ -15,3 +15,7 @@ class DuplicateProviderError(ModelLayerError):
 
 class ModelsConfigError(ModelLayerError):
     """Raised when `config/models.yaml` is missing or has invalid content."""
+
+
+class WrongTaskTypeError(ModelLayerError):
+    """Raised when a task type is used with the wrong kind of model."""

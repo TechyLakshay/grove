@@ -1,9 +1,11 @@
 """Tests for loading settings in `grove.core.config`."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from grove.core.config import AppEnvironment, Settings
+from grove.core.config import AppEnvironment, Settings, load_environment
 
 FAKE_PASSWORD = "fake-password"
 
@@ -75,3 +77,29 @@ def test_redis_url_is_built_from_host_and_port() -> None:
     settings = make_settings(redis_host="redis", redis_port=6380)
 
     assert settings.redis_url == "redis://redis:6380"
+
+
+def test_load_environment_reads_the_env_file(tmp_path: Path) -> None:
+    """Values from the `.env` file are included."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("GROVE_TEST_KEY=from-file\n", encoding="utf-8")
+
+    assert load_environment(env_file)["GROVE_TEST_KEY"] == "from-file"
+
+
+def test_real_environment_wins_over_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real environment variable overrides the same name in the `.env` file."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("GROVE_TEST_KEY=from-file\n", encoding="utf-8")
+    monkeypatch.setenv("GROVE_TEST_KEY", "from-environment")
+
+    assert load_environment(env_file)["GROVE_TEST_KEY"] == "from-environment"
+
+
+def test_missing_env_file_is_treated_as_empty(tmp_path: Path) -> None:
+    """A missing `.env` file is not an error."""
+    environment = load_environment(tmp_path / "missing.env")
+
+    assert "GROVE_TEST_KEY" not in environment

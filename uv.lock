@@ -498,6 +498,7 @@ source = { editable = "." }
 dependencies = [
     { name = "langchain" },
     { name = "pydantic-settings" },
+    { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "structlog" },
 ]
@@ -543,6 +544,7 @@ requires-dist = [
     { name = "langchain-ollama", marker = "extra == 'ollama'", specifier = ">=1.1.0" },
     { name = "langchain-openai", marker = "extra == 'openai'", specifier = ">=1.7.3" },
     { name = "pydantic-settings", specifier = ">=2.16.2" },
+    { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "structlog", specifier = ">=26.1.0" },
 ]

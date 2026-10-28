@@ -1,10 +1,12 @@
 """Application settings, loaded from environment variables and the `.env` file."""
 
+import os
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
+from dotenv import dotenv_values
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -72,6 +74,24 @@ class Settings(BaseSettings):
             The connection URL, for example `redis://localhost:6379`.
         """
         return f"{REDIS_URL_SCHEME}://{self.redis_host}:{self.redis_port}"
+
+
+def load_environment(env_file_path: Path = Path(ENV_FILE_PATH)) -> dict[str, str]:
+    """Combine the `.env` file with the real environment variables.
+
+    Real environment variables win over the file, the same rule pydantic-settings uses.
+    Provider API keys are read from here rather than from `Settings`, so adding a provider
+    never requires changing `Settings`.
+
+    Args:
+        env_file_path: Location of the `.env` file. A missing file is treated as empty.
+
+    Returns:
+        All variables as a plain dict. Variables with no value in the file are left out.
+    """
+    file_values = dotenv_values(env_file_path)
+    values_with_content = {name: value for name, value in file_values.items() if value is not None}
+    return {**values_with_content, **os.environ}
 
 
 def load_settings() -> Settings:
