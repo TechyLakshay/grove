@@ -11,12 +11,14 @@ from grove.models.adapters.base import ProviderAdapter
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.errors import WrongTaskTypeError
 from grove.models.registry import ProviderRegistry
+from grove.models.validation import check_models_setup
 
 
 class ModelRouter:
     """Gives each task type the model chosen for it in `config/models.yaml`.
 
-    Models are built on first use and then reused.
+    The whole setup is checked when the router is created, so a missing API key or package
+    stops Grove at startup instead of failing later. Models are built on first use and reused.
     """
 
     def __init__(
@@ -31,7 +33,11 @@ class ModelRouter:
             models_config: Which provider and model to use for each task type.
             registry: The provider adapters Grove knows about.
             environment: Environment variables holding the provider API keys.
+
+        Raises:
+            ModelsSetupError: If any configured provider cannot be used.
         """
+        check_models_setup(models_config, registry, environment)
         self._models_config = models_config
         self._registry = registry
         self._environment = environment

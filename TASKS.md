@@ -34,7 +34,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 1.2 Implement adapters for OpenAI, Anthropic, Groq, Google, and Ollama (provider packages as optional extras)
 - [x] 1.3 Create `config/models.yaml` mapping task types (`chat`, `planning`, `extraction`, `embedding`) to provider + model
 - [x] 1.4 Implement `ModelRouter` in `grove/models/` using `init_chat_model` / `init_embeddings` via the adapters; `get_model(task_type)` returns a LangChain chat model
-- [ ] 1.5 Enable only providers with an API key set; fail fast with a clear error when a configured provider is missing its key
+- [x] 1.5 Enable only providers with an API key set; fail fast with a clear error when a configured provider is missing its key
 - [ ] 1.6 Add fallbacks with `.with_fallbacks()` per task type (cross-provider allowed)
 - [ ] 1.7 Add token usage + cost tracking per request (`usage_log` table) and a monthly budget check for paid providers
 - [ ] 1.8 Unit tests for adapters, routing, provider switching, fallbacks, and budget enforcement (mock providers)

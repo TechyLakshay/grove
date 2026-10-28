@@ -1,5 +1,6 @@
 """The shape every provider adapter follows."""
 
+import importlib.util
 from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,6 +53,15 @@ class ProviderAdapter(BaseModel):
             return True
         api_key = environment.get(self.api_key_env_var, "")
         return api_key.strip() != ""
+
+    def is_package_installed(self) -> bool:
+        """Check whether this provider's LangChain package is installed.
+
+        Returns:
+            True if the package can be imported.
+        """
+        module_name = self.package_name.replace("-", "_")
+        return importlib.util.find_spec(module_name) is not None
 
     def price_for(self, model_name: str) -> ModelPrice | None:
         """Look up the price of one model.
