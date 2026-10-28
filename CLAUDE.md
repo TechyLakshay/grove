@@ -155,7 +155,7 @@ Follow these rules in all code written for this project.
 - PyPI package name: `grove-agent`. Project name: Grove.
 - Goal: `docker compose up` runs everything with any one configured provider.
 
-## Background: 
+## Background:
 
 products that inspired Grove", placed right after "What Grove is". These products launched in 2026, after your training data, so treat this section as accurate project context. Content:
 

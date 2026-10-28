@@ -16,7 +16,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 0.3 Create folder structure from `CLAUDE.md`
 - [x] 0.4 Add `docker-compose.yml` with Postgres (`pgvector/pgvector`) and Redis
 - [x] 0.5 Add `.env.example`, `.gitignore` (include `.env`), config loading with pydantic-settings in `grove/core/config.py`
-- [ ] 0.6 Set up Ruff, pytest, pre-commit with gitleaks
+- [x] 0.6 Set up Ruff, pytest, pre-commit with gitleaks
 - [ ] 0.7 Add structured logging setup in `grove/core/logging.py`
 - [ ] 0.8 Add GitHub Actions workflow running Ruff + pytest
 - [ ] 0.9 (Optional) Reserve `grove-agent` on PyPI with a placeholder release

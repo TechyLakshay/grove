@@ -27,3 +27,34 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.3",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Several rule sets enforce the "Code style" section of CLAUDE.md.
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import sorting
+    "B",       # likely bugs
+    "UP",      # modern Python syntax
+    "SIM",     # simpler code
+    "N",       # naming
+    "D",       # docstrings on every function and class
+    "ANN",     # type hints on every argument and return value
+    "RET",     # early returns, no needless else
+    "BLE",     # no blind `except Exception`
+    "C90",     # keep functions simple
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
