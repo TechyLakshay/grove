@@ -154,3 +154,21 @@ Follow these rules in all code written for this project.
 - License: MIT or Apache 2.0.
 - PyPI package name: `grove-agent`. Project name: Grove.
 - Goal: `docker compose up` runs everything with any one configured provider.
+
+## Background: 
+
+products that inspired Grove", placed right after "What Grove is". These products launched in 2026, after your training data, so treat this section as accurate project context. Content:
+
+All three are personal AI agents: instead of a chatbot that answers and waits, the user gives a goal, the agent connects to their apps, and keeps working in the background.
+
+- Grok Bot (xAI, Aug 2026, beta): work-focused agent for tasks like CRM updates, sales follow-ups, invoices, and bug tickets. Each bot has its own cloud computer. Can learn a task by being shown it, and one bot can create other bots and split work among them.
+- Muse (Meta, Sep 2026): consumer agent used through its own app or WhatsApp. Sends emails, books travel, shops, and makes payments through connected apps (calendar, email, payments, shopping, smart home). Based on ideas from OpenClaw, an open-source agent framework. Safety design: a separate "Sentinel" agent reviews everything it sends out, a credential store so the agent never sees passwords or card numbers, and an activity log.
+- Dots (OpenAI, Sep 2026): always-on agents that remember goals, learn user preferences, and keep making progress over time (e.g. investigating a bug as soon as it appears in Slack). Launched with read-only app access for safety.
+
+Shared problem they solve: users still copy chatbot answers into their apps by hand; these agents do the work for them.
+Shared challenge: trust. An agent with account access can cause real damage, so approvals, permissions, and activity logs are essential.
+
+How Grove relates: Grove follows the same idea, but is free, open source, self-hosted, and keeps all data under the owner's control. Grove's design borrows from these products:
+- From Dots: always-on goals, learning preferences over time, read-only tools by default.
+- From Muse: approval before actions, a reviewer step for outgoing actions, secrets the model never sees, an audit log.
+- From Grok Bot: learning reusable skills from successful tasks (the skill library).
