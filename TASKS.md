@@ -14,7 +14,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 0.1 Create GitHub repo `grove`, add MIT or Apache 2.0 license, README stub
 - [x] 0.2 Initialize Python project with uv (Python 3.11+), package name `grove-agent`
 - [x] 0.3 Create folder structure from `CLAUDE.md`
-- [ ] 0.4 Add `docker-compose.yml` with Postgres (`pgvector/pgvector`) and Redis
+- [x] 0.4 Add `docker-compose.yml` with Postgres (`pgvector/pgvector`) and Redis
 - [ ] 0.5 Add `.env.example`, `.gitignore` (include `.env`), config loading with pydantic-settings in `grove/core/config.py`
 - [ ] 0.6 Set up Ruff, pytest, pre-commit with gitleaks
 - [ ] 0.7 Add structured logging setup in `grove/core/logging.py`
