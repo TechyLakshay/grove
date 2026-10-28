@@ -4,10 +4,9 @@ import pytest
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
-from grove.models.config import ModelChoice, ModelsConfig, TaskType
-from grove.models.errors import WrongTaskTypeError
-from grove.models.registry import build_default_registry
-from grove.models.router import ModelRouter
+from grove.models.config import ModelChoice, ModelsConfig, ModelsSetupError, TaskType
+from grove.models.providers import build_default_registry
+from grove.models.router import ModelRouter, WrongTaskTypeError
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 
@@ -91,3 +90,9 @@ def test_get_model_rejects_the_embedding_task() -> None:
     """The embedding task must go through get_embeddings()."""
     with pytest.raises(WrongTaskTypeError, match="get_embeddings"):
         make_router().get_model(TaskType.EMBEDDING)
+
+
+def test_router_checks_setup_when_created() -> None:
+    """Creating a router with a missing key fails straight away."""
+    with pytest.raises(ModelsSetupError, match="GROQ_API_KEY"):
+        ModelRouter(make_models_config(), build_default_registry(), environment={})

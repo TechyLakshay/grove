@@ -30,7 +30,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 **Goal:** chat from Telegram, history saved, requests routed to the right model.
 
 ### Model layer (LangChain)
-- [x] 1.1 Define the `ModelAdapter` interface and `ProviderRegistry` in `grove/models/adapters/` (package name, API-key env var, embedding support, pricing)
+- [x] 1.1 Define the `ModelAdapter` interface and `ProviderRegistry` in `grove/models/providers.py` (package name, API-key env var, embedding support, pricing)
 - [x] 1.2 Implement adapters for OpenAI, Anthropic, Groq, Google, and Ollama (provider packages as optional extras)
 - [x] 1.3 Create `config/models.yaml` mapping task types (`chat`, `planning`, `extraction`, `embedding`) to provider + model
 - [x] 1.4 Implement `ModelRouter` in `grove/models/` using `init_chat_model` / `init_embeddings` via the adapters; `get_model(task_type)` returns a LangChain chat model

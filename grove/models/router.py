@@ -7,11 +7,12 @@ from langchain.embeddings import init_embeddings
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
-from grove.models.adapters.base import ProviderAdapter
-from grove.models.config import ModelChoice, ModelsConfig, TaskType
-from grove.models.errors import WrongTaskTypeError
-from grove.models.registry import ProviderRegistry
-from grove.models.validation import check_models_setup
+from grove.models.config import ModelsConfig, TaskType, check_models_setup
+from grove.models.providers import ProviderAdapter, ProviderRegistry
+
+
+class WrongTaskTypeError(Exception):
+    """Raised when a task type is used with the wrong kind of model."""
 
 
 class ModelRouter:
@@ -95,7 +96,7 @@ class ModelRouter:
         Returns:
             A new LangChain embeddings model.
         """
-        choice: ModelChoice = self._models_config.tasks[TaskType.EMBEDDING]
+        choice = self._models_config.tasks[TaskType.EMBEDDING]
         adapter = self._registry.get(choice.provider)
         return init_embeddings(
             choice.model,

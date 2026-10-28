@@ -54,10 +54,11 @@ tested, and easy to explain.
 ## Model router
 
 - Grove is provider-agnostic. No provider is the default or required; Ollama is just one option.
-- Each provider has a **model adapter** in `grove/models/adapters/` (e.g. `openai`, `anthropic`,
-  `groq`, `google`, `ollama`). An adapter knows its LangChain integration package, the env var for
-  its API key, whether it supports embeddings, and its per-token pricing.
-- Adapters register in a `ProviderRegistry`; adding a provider = adding one adapter file.
+- Each provider has a **model adapter**: one `ProviderAdapter` entry in `ALL_ADAPTERS` in
+  `grove/models/providers.py` (e.g. `openai`, `anthropic`, `groq`, `google`, `ollama`). An adapter
+  knows its LangChain integration package, the env var for its API key, whether it supports
+  embeddings, and its per-token pricing.
+- Adapters register in a `ProviderRegistry`; adding a provider = adding one entry to that list.
 - Chat models are built with LangChain's `init_chat_model` (embeddings with `init_embeddings`)
   through the adapter, so the rest of the app never imports a provider package.
 - `config/models.yaml` maps task types to `provider` + `model`, for example:
@@ -132,7 +133,10 @@ Follow these rules in all code written for this project.
 
 - Pydantic models for all structured data crossing boundaries (tool inputs, LLM JSON output).
 - Every LLM JSON output is validated with Pydantic and retried on failure.
-- Small, focused modules; services are injected, not imported as globals.
+- Group related code by feature in one module (e.g. `grove/models/` is `providers.py`, `config.py`,
+  `router.py`). Do not split a feature into many tiny files; start a new file only when a module
+  covers a separate concern or grows past ~400 lines. Errors live in the module that raises them.
+- Services are injected, not imported as globals.
 - Each task in `TASKS.md` should end with tests and a working state, then a commit.
 - LangChain, LangGraph, Ollama, MCP SDK, Langfuse, and Unsloth change often: check current
   official docs before using their APIs. Do not rely on old examples.
