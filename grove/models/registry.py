@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from grove.models.adapters import ALL_ADAPTERS
 from grove.models.adapters.base import ProviderAdapter
 from grove.models.errors import DuplicateProviderError, UnknownProviderError
 
@@ -66,3 +67,15 @@ class ProviderRegistry:
         return [
             name for name in self.provider_names() if self._adapters[name].is_enabled(environment)
         ]
+
+
+def build_default_registry() -> ProviderRegistry:
+    """Create a registry containing every built-in provider adapter.
+
+    Returns:
+        A registry with OpenAI, Anthropic, Groq, Google, and Ollama registered.
+    """
+    registry = ProviderRegistry()
+    for adapter in ALL_ADAPTERS:
+        registry.register(adapter)
+    return registry
