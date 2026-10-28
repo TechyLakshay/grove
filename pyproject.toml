@@ -7,7 +7,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Lakshay Rana" }]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "pydantic-settings>=2.16.2",
+    "structlog>=26.1.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]
@@ -17,3 +20,10 @@ build-backend = "uv_build"
 # The package lives in ./grove (not ./src/grove_agent), matching the layout in CLAUDE.md.
 module-name = "grove"
 module-root = ""
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.3",
+]
