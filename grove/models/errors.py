@@ -11,3 +11,7 @@ class UnknownProviderError(ModelLayerError):
 
 class DuplicateProviderError(ModelLayerError):
     """Raised when two adapters are registered with the same name."""
+
+
+class ModelsConfigError(ModelLayerError):
+    """Raised when `config/models.yaml` is missing or has invalid content."""

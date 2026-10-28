@@ -1,6 +1,7 @@
 """Application settings, loaded from environment variables and the `.env` file."""
 
 from enum import StrEnum
+from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
@@ -37,6 +38,7 @@ class Settings(BaseSettings):
 
     app_env: AppEnvironment = AppEnvironment.DEVELOPMENT
     log_level: LogLevel = "INFO"
+    models_config_path: Path = Path("config/models.yaml")
 
     postgres_user: str = "grove"
     postgres_password: SecretStr

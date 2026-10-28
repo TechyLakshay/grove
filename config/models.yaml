@@ -1,0 +1,26 @@
+# Which provider and model Grove uses for each kind of task.
+#
+# To switch models, change `provider` and `model` here and set that provider's API key in .env.
+# Providers: openai, anthropic, groq, google, ollama (see grove/models/adapters/).
+
+tasks:
+  # Everyday conversation: fast and cheap.
+  chat:
+    provider: groq
+    model: openai/gpt-oss-120b
+
+  # Multi-step reasoning and tool use: a stronger model.
+  planning:
+    provider: openai
+    model: gpt-6.1-sol
+
+  # Pulling facts and preferences out of conversations: small and cheap.
+  extraction:
+    provider: groq
+    model: openai/gpt-oss-20b
+
+  # Turning text into vectors for memory search. Changing this later means re-embedding
+  # all stored memories, so pick once. Groq and Anthropic do not offer embeddings.
+  embedding:
+    provider: google
+    model: gemini-embedding-001
