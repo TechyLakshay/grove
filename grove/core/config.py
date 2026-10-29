@@ -11,7 +11,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE_PATH = ".env"
-# asyncpg is the async Postgres driver SQLAlchemy will use in Phase 1.
+# asyncpg is the async Postgres driver SQLAlchemy will use.
 DATABASE_URL_SCHEME = "postgresql+asyncpg"
 REDIS_URL_SCHEME = "redis"
 
@@ -19,18 +19,14 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 
 class AppEnvironment(StrEnum):
-    """Where Grove is running, which changes things like the log format."""
+    """Where Grove is running; changes things like the log format."""
 
     DEVELOPMENT = "development"
     PRODUCTION = "production"
 
 
 class Settings(BaseSettings):
-    """All configuration values Grove needs, read from the environment.
-
-    Each field matches an environment variable of the same name in upper case,
-    for example `postgres_password` is read from `POSTGRES_PASSWORD`.
-    """
+    """Grove's settings. Each field is read from the env variable of the same name in caps."""
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE_PATH,
@@ -53,14 +49,7 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        """Build the SQLAlchemy connection URL for Postgres.
-
-        The result contains the password, so it must never be logged.
-
-        Returns:
-            The connection URL, for example
-            `postgresql+asyncpg://grove:secret@localhost:5432/grove`.
-        """
+        """Postgres connection URL. Contains the password, so never log it."""
         user = quote(self.postgres_user, safe="")
         password = quote(self.postgres_password.get_secret_value(), safe="")
         host_and_port = f"{self.postgres_host}:{self.postgres_port}"
@@ -68,41 +57,19 @@ class Settings(BaseSettings):
 
     @property
     def redis_url(self) -> str:
-        """Build the connection URL for Redis.
-
-        Returns:
-            The connection URL, for example `redis://localhost:6379`.
-        """
+        """Redis connection URL."""
         return f"{REDIS_URL_SCHEME}://{self.redis_host}:{self.redis_port}"
 
 
 def load_environment(env_file_path: Path = Path(ENV_FILE_PATH)) -> dict[str, str]:
-    """Combine the `.env` file with the real environment variables.
-
-    Real environment variables win over the file, the same rule pydantic-settings uses.
-    Provider API keys are read from here rather than from `Settings`, so adding a provider
-    never requires changing `Settings`.
-
-    Args:
-        env_file_path: Location of the `.env` file. A missing file is treated as empty.
-
-    Returns:
-        All variables as a plain dict. Variables with no value in the file are left out.
-    """
+    """Return the `.env` file values merged with real env variables (real ones win)."""
+    # Provider API keys are read from here, not from Settings, so a new provider
+    # never needs a new Settings field.
     file_values = dotenv_values(env_file_path)
     values_with_content = {name: value for name, value in file_values.items() if value is not None}
     return {**values_with_content, **os.environ}
 
 
 def load_settings() -> Settings:
-    """Load settings from the environment and the `.env` file.
-
-    Call this once at startup and pass the result to the services that need it.
-
-    Returns:
-        The validated settings.
-
-    Raises:
-        pydantic.ValidationError: If a required value is missing or a value is invalid.
-    """
+    """Load settings once at startup and pass them to the services that need them."""
     return Settings()

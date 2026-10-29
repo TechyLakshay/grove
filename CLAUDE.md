@@ -117,8 +117,9 @@ Follow these rules in all code written for this project.
 2. Keep functions small (under ~30 lines), each doing one thing. Split bigger functions into
    helpers with clear names.
 3. Use full, descriptive names. No unclear abbreviations.
-4. Add a Google-style docstring to every function and class, in plain simple English: what it
-   does, its arguments, and what it returns.
+4. Give every function and class a short docstring: one plain sentence saying what it does.
+   No `Args:`/`Returns:`/`Raises:` sections; names and type hints already say that. Add a second
+   line only when something is not obvious.
 5. Use async/await only where the code waits on something outside the program: database,
    model/API calls, HTTP requests, Redis, file I/O, Telegram. Keep pure logic (calculations,
    formatting, validation) as normal functions. Never call blocking code inside async functions.

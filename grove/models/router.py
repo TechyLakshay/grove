@@ -12,15 +12,11 @@ from grove.models.providers import ProviderAdapter, ProviderRegistry
 
 
 class WrongTaskTypeError(Exception):
-    """Raised when a task type is used with the wrong kind of model."""
+    """A task type was used with the wrong kind of model."""
 
 
 class ModelRouter:
-    """Gives each task type the model chosen for it in `config/models.yaml`.
-
-    The whole setup is checked when the router is created, so a missing API key or package
-    stops Grove at startup instead of failing later. Models are built on first use and reused.
-    """
+    """Gives each task type the model chosen for it in `config/models.yaml`."""
 
     def __init__(
         self,
@@ -28,16 +24,7 @@ class ModelRouter:
         registry: ProviderRegistry,
         environment: Mapping[str, str],
     ) -> None:
-        """Create a router.
-
-        Args:
-            models_config: Which provider and model to use for each task type.
-            registry: The provider adapters Grove knows about.
-            environment: Environment variables holding the provider API keys.
-
-        Raises:
-            ModelsSetupError: If any configured provider cannot be used.
-        """
+        """Check the whole setup now, so a missing key stops Grove at startup."""
         check_models_setup(models_config, registry, environment)
         self._models_config = models_config
         self._registry = registry
@@ -46,17 +33,7 @@ class ModelRouter:
         self._embeddings: Embeddings | None = None
 
     def get_model(self, task_type: TaskType) -> BaseChatModel:
-        """Get the chat model for a task type.
-
-        Args:
-            task_type: The kind of work, for example `TaskType.CHAT`.
-
-        Returns:
-            A LangChain chat model.
-
-        Raises:
-            WrongTaskTypeError: If asked for the embedding task, which is not a chat model.
-        """
+        """Return the chat model for a task type, building it on first use."""
         if task_type == TaskType.EMBEDDING:
             raise WrongTaskTypeError("The embedding task has no chat model. Use get_embeddings().")
         if task_type not in self._chat_models:
@@ -64,24 +41,13 @@ class ModelRouter:
         return self._chat_models[task_type]
 
     def get_embeddings(self) -> Embeddings:
-        """Get the embeddings model used to turn text into vectors.
-
-        Returns:
-            A LangChain embeddings model.
-        """
+        """Return the embeddings model, building it on first use."""
         if self._embeddings is None:
             self._embeddings = self._build_embeddings()
         return self._embeddings
 
     def _build_chat_model(self, task_type: TaskType) -> BaseChatModel:
-        """Create the chat model configured for a task type.
-
-        Args:
-            task_type: The task type to build a model for.
-
-        Returns:
-            A new LangChain chat model.
-        """
+        """Create a new chat model for a task type."""
         choice = self._models_config.tasks[task_type]
         adapter = self._registry.get(choice.provider)
         return init_chat_model(
@@ -91,11 +57,7 @@ class ModelRouter:
         )
 
     def _build_embeddings(self) -> Embeddings:
-        """Create the embeddings model configured for the embedding task.
-
-        Returns:
-            A new LangChain embeddings model.
-        """
+        """Create a new embeddings model."""
         choice = self._models_config.tasks[TaskType.EMBEDDING]
         adapter = self._registry.get(choice.provider)
         return init_embeddings(
@@ -105,17 +67,8 @@ class ModelRouter:
         )
 
     def _credentials_for(self, adapter: ProviderAdapter) -> dict[str, str]:
-        """Collect the API key to pass to a provider.
-
-        Keys are passed directly instead of through `os.environ`, so the router only uses the
-        environment it was given.
-
-        Args:
-            adapter: The provider that needs credentials.
-
-        Returns:
-            `{"api_key": ...}` for providers that need a key, or an empty dict otherwise.
-        """
+        """Return `{"api_key": ...}` for providers that need one, else `{}`."""
+        # Passed directly instead of via os.environ, so the router only uses what it was given.
         if adapter.api_key_env_var is None:
             return {}
         return {"api_key": self._environment.get(adapter.api_key_env_var, "")}

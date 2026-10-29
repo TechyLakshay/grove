@@ -1,8 +1,4 @@
-"""Structured logging setup using structlog.
-
-In development, logs are colored and easy to read. In production, each log line is a JSON
-object so it can be searched and parsed by log tools.
-"""
+"""Structured logging: readable text in development, JSON lines in production."""
 
 import logging
 import sys
@@ -16,12 +12,7 @@ TIMESTAMP_FORMAT = "iso"
 
 
 def configure_logging(log_level: LogLevel, environment: AppEnvironment) -> None:
-    """Set up structlog and the standard `logging` module. Call once at startup.
-
-    Args:
-        log_level: The lowest level to output, for example "INFO".
-        environment: Decides the output format: readable text or JSON.
-    """
+    """Set up structlog and the standard logging module. Call once at startup."""
     level_number = logging.getLevelNamesMapping()[log_level]
 
     structlog.configure(
@@ -35,14 +26,7 @@ def configure_logging(log_level: LogLevel, environment: AppEnvironment) -> None:
 
 
 def build_processors(environment: AppEnvironment) -> list[Processor]:
-    """Build the list of steps that turn a log call into an output line.
-
-    Args:
-        environment: Production gets JSON output, development gets readable console output.
-
-    Returns:
-        The processors for structlog, in order.
-    """
+    """Return the steps that turn a log call into an output line."""
     shared_processors: list[Processor] = [
         structlog.contextvars.merge_contextvars,
         structlog.processors.add_log_level,
@@ -59,13 +43,5 @@ def build_processors(environment: AppEnvironment) -> list[Processor]:
 
 
 def get_logger(name: str) -> FilteringBoundLogger:
-    """Get a logger for a module.
-
-    Args:
-        name: Usually `__name__`, so each log line shows where it came from.
-
-    Returns:
-        A structlog logger. Pass extra details as keyword arguments,
-        for example `logger.info("message_saved", conversation_id=42)`.
-    """
+    """Return a logger. Use like `get_logger(__name__).info("saved", message_id=42)`."""
     return structlog.get_logger(logger_name=name)

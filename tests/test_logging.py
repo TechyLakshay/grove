@@ -12,11 +12,7 @@ from grove.core.logging import configure_logging, get_logger
 
 @pytest.fixture(autouse=True)
 def reset_structlog() -> Iterator[None]:
-    """Undo logging configuration after each test so tests stay independent.
-
-    Yields:
-        Nothing; the reset happens after the test finishes.
-    """
+    """Undo logging configuration after each test so tests stay independent."""
     yield
     structlog.reset_defaults()
 

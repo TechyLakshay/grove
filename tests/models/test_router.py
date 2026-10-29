@@ -12,15 +12,7 @@ FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-goo
 
 
 def make_models_config(chat_provider: str = "groq", chat_model: str = "fake-chat") -> ModelsConfig:
-    """Create a models config for tests.
-
-    Args:
-        chat_provider: Provider for the chat task.
-        chat_model: Model name for the chat task.
-
-    Returns:
-        A config where chat uses the given provider and the rest use Groq or Google.
-    """
+    """Create a models config for tests."""
     return ModelsConfig(
         tasks={
             TaskType.CHAT: ModelChoice(provider=chat_provider, model=chat_model),
@@ -32,14 +24,7 @@ def make_models_config(chat_provider: str = "groq", chat_model: str = "fake-chat
 
 
 def make_router(models_config: ModelsConfig | None = None) -> ModelRouter:
-    """Create a router with the default registry and fake API keys.
-
-    Args:
-        models_config: The config to use, or None for the default test config.
-
-    Returns:
-        A model router.
-    """
+    """Create a router with the default registry and fake API keys."""
     return ModelRouter(
         models_config=models_config or make_models_config(),
         registry=build_default_registry(),

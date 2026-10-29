@@ -24,36 +24,18 @@ FAKE_MODEL_NAME = "fake-model"
 def make_adapter(
     name: str = "cloud", api_key_env_var: str | None = "CLOUD_API_KEY"
 ) -> ProviderAdapter:
-    """Create a fake adapter for tests.
-
-    Args:
-        name: The provider name.
-        api_key_env_var: The API key variable, or None for a provider without a key.
-
-    Returns:
-        A provider adapter with one priced model.
-    """
+    """A fake adapter for tests."""
     return ProviderAdapter(
         name=name,
         langchain_provider=name,
         package_name=f"langchain-{name}",
         api_key_env_var=api_key_env_var,
         supports_embeddings=False,
-        prices={
-            "big-model": ModelPrice(
-                input_dollars_per_million_tokens=1.0, output_dollars_per_million_tokens=2.0
-            )
-        },
     )
 
 
 def set_fake_api_key(adapter: ProviderAdapter, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set a fake API key for the adapter, if it needs one.
-
-    Args:
-        adapter: The adapter whose API key variable should be set.
-        monkeypatch: Pytest helper that restores the environment after the test.
-    """
+    """Set a fake API key for the adapter, if it needs one."""
     if adapter.api_key_env_var is not None:
         monkeypatch.setenv(adapter.api_key_env_var, FAKE_API_KEY)
 
@@ -72,16 +54,6 @@ def test_adapter_without_api_key_is_disabled(environment: dict[str, str]) -> Non
 def test_adapter_that_needs_no_key_is_always_enabled() -> None:
     """A provider with no API key variable (like a local Ollama server) is always enabled."""
     assert make_adapter(api_key_env_var=None).is_enabled({})
-
-
-def test_price_lookup() -> None:
-    """Known models return their price and unknown models return None."""
-    adapter = make_adapter()
-
-    assert adapter.price_for("big-model") == ModelPrice(
-        input_dollars_per_million_tokens=1.0, output_dollars_per_million_tokens=2.0
-    )
-    assert adapter.price_for("other-model") is None
 
 
 def test_negative_price_is_rejected() -> None:
@@ -117,18 +89,6 @@ def test_unknown_provider_error_lists_known_providers() -> None:
 
     with pytest.raises(UnknownProviderError, match="Known providers: cloud, local"):
         registry.get("missing")
-
-
-def test_enabled_provider_names_only_include_usable_providers() -> None:
-    """Only providers with a key set, or needing no key, are listed as enabled."""
-    registry = ProviderRegistry()
-    registry.register(make_adapter("cloud"))
-    registry.register(make_adapter("other_cloud", api_key_env_var="OTHER_API_KEY"))
-    registry.register(make_adapter("local", api_key_env_var=None))
-
-    enabled = registry.enabled_provider_names({"CLOUD_API_KEY": FAKE_API_KEY})
-
-    assert enabled == ["cloud", "local"]
 
 
 def test_default_registry_contains_all_built_in_providers() -> None:

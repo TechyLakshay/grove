@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from grove.models.config import (
     ModelChoice,
@@ -12,7 +13,6 @@ from grove.models.config import (
     TaskType,
     check_models_setup,
     load_models_config,
-    parse_models_config,
 )
 from grove.models.providers import ProviderAdapter, ProviderRegistry, build_default_registry
 
@@ -21,11 +21,7 @@ ALL_KEYS_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake
 
 
 def make_raw_config() -> dict[str, dict[str, dict[str, str]]]:
-    """Create valid raw config data, as it would come out of the YAML file.
-
-    Returns:
-        A dict with one model choice for every task type.
-    """
+    """Valid config data, as it would come out of the YAML file."""
     return {
         "tasks": {
             task_type.value: {"provider": "fake_provider", "model": f"{task_type.value}-model"}
@@ -34,15 +30,15 @@ def make_raw_config() -> dict[str, dict[str, dict[str, str]]]:
     }
 
 
+def write_config_file(folder: Path, raw_config: object) -> Path:
+    """Write config data to a YAML file and return its path."""
+    config_file = folder / "models.yaml"
+    config_file.write_text(yaml.safe_dump(raw_config), encoding="utf-8")
+    return config_file
+
+
 def make_models_config(**overrides: ModelChoice) -> ModelsConfig:
-    """Create a valid models config, replacing some task types if asked.
-
-    Args:
-        **overrides: Model choices keyed by task type name, for example `chat=...`.
-
-    Returns:
-        A config where every task uses Groq, except embedding which uses Google.
-    """
+    """A valid config (Groq everywhere, Google for embeddings), with optional overrides."""
     tasks = {
         TaskType.CHAT: ModelChoice(provider="groq", model="fake-chat"),
         TaskType.PLANNING: ModelChoice(provider="groq", model="fake-planning"),
@@ -54,47 +50,47 @@ def make_models_config(**overrides: ModelChoice) -> ModelsConfig:
     return ModelsConfig(tasks=tasks)
 
 
-def test_valid_config_is_parsed() -> None:
+def test_valid_config_is_loaded(tmp_path: Path) -> None:
     """Each task type maps to its provider and model."""
-    config = parse_models_config(make_raw_config(), source="test")
+    config = load_models_config(write_config_file(tmp_path, make_raw_config()))
 
     assert config.tasks[TaskType.CHAT] == ModelChoice(provider="fake_provider", model="chat-model")
 
 
-def test_missing_task_type_is_rejected() -> None:
+def test_missing_task_type_is_rejected(tmp_path: Path) -> None:
     """Leaving out a task type gives an error naming it."""
     raw_config = make_raw_config()
     del raw_config["tasks"]["embedding"]
 
     with pytest.raises(ModelsConfigError, match="embedding"):
-        parse_models_config(raw_config, source="test")
+        load_models_config(write_config_file(tmp_path, raw_config))
 
 
-def test_unknown_task_type_is_rejected() -> None:
+def test_unknown_task_type_is_rejected(tmp_path: Path) -> None:
     """A misspelled task type is caught instead of silently ignored."""
     raw_config = make_raw_config()
     raw_config["tasks"]["chatt"] = {"provider": "fake_provider", "model": "model"}
 
     with pytest.raises(ModelsConfigError, match="chatt"):
-        parse_models_config(raw_config, source="test")
+        load_models_config(write_config_file(tmp_path, raw_config))
 
 
-def test_unknown_field_is_rejected() -> None:
+def test_unknown_field_is_rejected(tmp_path: Path) -> None:
     """A misspelled field like `modle` is caught."""
     raw_config = make_raw_config()
     raw_config["tasks"]["chat"] = {"provider": "fake_provider", "modle": "model"}
 
     with pytest.raises(ModelsConfigError, match="modle"):
-        parse_models_config(raw_config, source="test")
+        load_models_config(write_config_file(tmp_path, raw_config))
 
 
-def test_empty_model_name_is_rejected() -> None:
+def test_empty_model_name_is_rejected(tmp_path: Path) -> None:
     """A model name cannot be empty."""
     raw_config = make_raw_config()
     raw_config["tasks"]["chat"]["model"] = ""
 
     with pytest.raises(ModelsConfigError, match="model"):
-        parse_models_config(raw_config, source="test")
+        load_models_config(write_config_file(tmp_path, raw_config))
 
 
 def test_missing_file_gives_clear_error(tmp_path: Path) -> None:

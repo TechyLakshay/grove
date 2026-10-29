@@ -11,14 +11,7 @@ FAKE_PASSWORD = "fake-password"
 
 
 def make_settings(**overrides: object) -> Settings:
-    """Create settings without reading the real `.env` file.
-
-    Args:
-        **overrides: Field values to set on top of a fake password.
-
-    Returns:
-        A settings object built only from the given values and the environment.
-    """
+    """Create settings without reading the real `.env` file."""
     values = {"postgres_password": FAKE_PASSWORD, **overrides}
     return Settings(_env_file=None, **values)
 
