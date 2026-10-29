@@ -1,13 +1,19 @@
 # Which provider and model Grove uses for each kind of task.
 #
 # To switch models, change `provider` and `model` here and set that provider's API key in .env.
-# Providers: openai, anthropic, groq, google, ollama (see grove/models/adapters/).
+# Providers: openai, anthropic, groq, google, ollama (see grove/models/providers.py).
+#
+# `fallbacks` (optional) are tried in order when the main model fails, e.g. the provider is
+# down or rate-limited. They can use other providers. The embedding task cannot have fallbacks.
 
 tasks:
   # Everyday conversation: fast and cheap.
   chat:
     provider: groq
     model: openai/gpt-oss-120b
+    fallbacks:
+      - provider: google
+        model: gemini-3.8-flash
 
   # Multi-step reasoning and tool use: a stronger model.
   planning:

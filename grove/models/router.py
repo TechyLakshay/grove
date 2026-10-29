@@ -5,10 +5,16 @@ from collections.abc import Mapping
 from langchain.chat_models import init_chat_model
 from langchain.embeddings import init_embeddings
 from langchain_core.embeddings import Embeddings
-from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.messages import BaseMessage
+from langchain_core.runnables import Runnable
 
-from grove.models.config import ModelsConfig, TaskType, check_models_setup
+from grove.models.config import ModelsConfig, ProviderModel, TaskType, check_models_setup
 from grove.models.providers import ProviderAdapter, ProviderRegistry
+
+# A chat model, possibly wrapped with fallbacks. Either way it supports invoke, stream,
+# and bind_tools.
+ChatModel = Runnable[LanguageModelInput, BaseMessage]
 
 
 class WrongTaskTypeError(Exception):
@@ -29,15 +35,15 @@ class ModelRouter:
         self._models_config = models_config
         self._registry = registry
         self._environment = environment
-        self._chat_models: dict[TaskType, BaseChatModel] = {}
+        self._chat_models: dict[TaskType, ChatModel] = {}
         self._embeddings: Embeddings | None = None
 
-    def get_model(self, task_type: TaskType) -> BaseChatModel:
+    def get_model(self, task_type: TaskType) -> ChatModel:
         """Return the chat model for a task type, building it on first use."""
         if task_type == TaskType.EMBEDDING:
             raise WrongTaskTypeError("The embedding task has no chat model. Use get_embeddings().")
         if task_type not in self._chat_models:
-            self._chat_models[task_type] = self._build_chat_model(task_type)
+            self._chat_models[task_type] = self._build_task_model(task_type)
         return self._chat_models[task_type]
 
     def get_embeddings(self) -> Embeddings:
@@ -46,12 +52,20 @@ class ModelRouter:
             self._embeddings = self._build_embeddings()
         return self._embeddings
 
-    def _build_chat_model(self, task_type: TaskType) -> BaseChatModel:
-        """Create a new chat model for a task type."""
+    def _build_task_model(self, task_type: TaskType) -> ChatModel:
+        """Create the chat model for a task type, wrapped with its fallbacks if it has any."""
         choice = self._models_config.tasks[task_type]
-        adapter = self._registry.get(choice.provider)
+        main_model = self._build_chat_model(choice)
+        if not choice.fallbacks:
+            return main_model
+        fallback_models = [self._build_chat_model(fallback) for fallback in choice.fallbacks]
+        return main_model.with_fallbacks(fallback_models)
+
+    def _build_chat_model(self, provider_model: ProviderModel) -> BaseChatModel:
+        """Create one chat model."""
+        adapter = self._registry.get(provider_model.provider)
         return init_chat_model(
-            choice.model,
+            provider_model.model,
             model_provider=adapter.langchain_provider,
             **self._credentials_for(adapter),
         )

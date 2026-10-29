@@ -10,6 +10,7 @@ from grove.models.config import (
     ModelsConfig,
     ModelsConfigError,
     ModelsSetupError,
+    ProviderModel,
     TaskType,
     check_models_setup,
     load_models_config,
@@ -174,3 +175,44 @@ def test_all_problems_are_reported_together() -> None:
     assert "gorq" in message
     assert "GROQ_API_KEY" in message
     assert "GOOGLE_API_KEY" in message
+
+
+def test_fallbacks_are_loaded_in_order(tmp_path: Path) -> None:
+    """Fallbacks are read from YAML and keep their order."""
+    raw_config = make_raw_config()
+    raw_config["tasks"]["chat"]["fallbacks"] = [
+        {"provider": "first_backup", "model": "model-a"},
+        {"provider": "second_backup", "model": "model-b"},
+    ]
+
+    config = load_models_config(write_config_file(tmp_path, raw_config))
+
+    providers = [model.provider for model in config.tasks[TaskType.CHAT].all_models()]
+    assert providers == ["fake_provider", "first_backup", "second_backup"]
+
+
+def test_fallbacks_are_optional(tmp_path: Path) -> None:
+    """A task without fallbacks has an empty fallback list."""
+    config = load_models_config(write_config_file(tmp_path, make_raw_config()))
+
+    assert config.tasks[TaskType.CHAT].fallbacks == ()
+
+
+def test_embedding_fallbacks_are_rejected(tmp_path: Path) -> None:
+    """The embedding task cannot have fallbacks, since mixed vectors break memory search."""
+    raw_config = make_raw_config()
+    raw_config["tasks"]["embedding"]["fallbacks"] = [{"provider": "other", "model": "other"}]
+
+    with pytest.raises(ModelsConfigError, match="embedding task cannot have fallbacks"):
+        load_models_config(write_config_file(tmp_path, raw_config))
+
+
+def test_fallback_provider_is_checked_too() -> None:
+    """A fallback whose provider has no key is reported at startup."""
+    fallback = ProviderModel(provider="openai", model="fake-fallback")
+    config = make_models_config(
+        chat=ModelChoice(provider="groq", model="fake-chat", fallbacks=(fallback,))
+    )
+
+    with pytest.raises(ModelsSetupError, match="OPENAI_API_KEY is not set"):
+        check_models_setup(config, build_default_registry(), ALL_KEYS_ENVIRONMENT)

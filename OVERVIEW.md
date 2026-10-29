@@ -1,7 +1,7 @@
 # Grove: What Exists So Far
 
 A plain-language map of what is built, what each part does, and who wrote it (us or a library).
-Status: Phase 0 done, Phase 1 tasks 1.1 to 1.5 done. Grove cannot chat yet; the model layer is ready.
+Status: Phase 0 done, Phase 1 tasks 1.1 to 1.6 done. Grove cannot chat yet; the model layer is ready.
 
 ## The big picture
 
@@ -53,13 +53,15 @@ checks everything is set up, and hides LangChain from the rest of Grove.
 3. **Use:** code calls `router.get_model(TaskType.CHAT)`.
 4. The router looks up the task in the config (for example `chat -> groq / openai/gpt-oss-120b`),
    finds the `groq` adapter, and calls LangChain's `init_chat_model(...)` with the API key.
-5. The built model is cached, so the next call reuses it.
+5. If the task has `fallbacks`, each one is built too and attached with LangChain's
+   `.with_fallbacks()`. When the main model fails (provider down, rate limit), the next one answers.
+6. The built model is cached, so the next call reuses it.
 
 ## Current model choices (`config/models.yaml`)
 
 | Task | Provider | Model | Used for |
 |---|---|---|---|
-| chat | groq | `openai/gpt-oss-120b` | normal replies, fast |
+| chat | groq (fallback: google `gemini-3.8-flash`) | `openai/gpt-oss-120b` | normal replies, fast |
 | planning | openai | `gpt-6.1-sol` (ID not yet confirmed) | harder multi-step thinking |
 | extraction | groq | `openai/gpt-oss-20b` | pulling facts out of text, cheap |
 | embedding | google | `gemini-embedding-001` | turning text into vectors for memory search |
@@ -89,7 +91,7 @@ Switching a provider means editing this file and adding that provider's key to `
 - `TASKS.md`: the step-by-step task list.
 - `OVERVIEW.md`: this file.
 
-**Tests** (52 passing, no real API calls)
+**Tests** (60 passing, no real API calls)
 - `tests/test_config.py`, `tests/test_logging.py`
 - `tests/models/test_providers.py`, `test_models_config.py`, `test_router.py`
 
@@ -97,7 +99,6 @@ Switching a provider means editing this file and adding that provider's key to `
 
 | Coming | Task | Will use |
 |---|---|---|
-| Fallback to another provider when one fails | 1.6 | LangChain `.with_fallbacks()` |
 | Token usage, cost, monthly budget | 1.7 | our code + Postgres |
 | Database tables and migrations | 1.9 | SQLAlchemy + Alembic |
 | `/chat` endpoint with streaming | 1.10 | FastAPI |

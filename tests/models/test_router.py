@@ -3,19 +3,51 @@
 import pytest
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import Runnable, RunnableLambda, RunnableWithFallbacks
 
-from grove.models.config import ModelChoice, ModelsConfig, ModelsSetupError, TaskType
+from grove.models import router as router_module
+from grove.models.config import (
+    ModelChoice,
+    ModelsConfig,
+    ModelsSetupError,
+    ProviderModel,
+    TaskType,
+)
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter, WrongTaskTypeError
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
+GOOGLE_FALLBACK = ProviderModel(provider="google", model="fake-fallback")
 
 
-def make_models_config(chat_provider: str = "groq", chat_model: str = "fake-chat") -> ModelsConfig:
+class FakeProviderDownError(Exception):
+    """Stands in for a provider outage in tests."""
+
+
+def fake_init_chat_model(model: str, model_provider: str, **_: str) -> Runnable:
+    """Build a fake model: Groq always fails, every other provider answers with its name."""
+
+    def answer(_: object) -> AIMessage:
+        """Fail for Groq, otherwise reply."""
+        if model_provider == "groq":
+            raise FakeProviderDownError("groq is down")
+        return AIMessage(content=f"{model_provider}/{model}")
+
+    return RunnableLambda(answer)
+
+
+def make_models_config(
+    chat_provider: str = "groq",
+    chat_model: str = "fake-chat",
+    chat_fallbacks: tuple[ProviderModel, ...] = (),
+) -> ModelsConfig:
     """Create a models config for tests."""
     return ModelsConfig(
         tasks={
-            TaskType.CHAT: ModelChoice(provider=chat_provider, model=chat_model),
+            TaskType.CHAT: ModelChoice(
+                provider=chat_provider, model=chat_model, fallbacks=chat_fallbacks
+            ),
             TaskType.PLANNING: ModelChoice(provider="groq", model="fake-planning"),
             TaskType.EXTRACTION: ModelChoice(provider="groq", model="fake-extraction"),
             TaskType.EMBEDDING: ModelChoice(provider="google", model="fake-embedding"),
@@ -81,3 +113,42 @@ def test_router_checks_setup_when_created() -> None:
     """Creating a router with a missing key fails straight away."""
     with pytest.raises(ModelsSetupError, match="GROQ_API_KEY"):
         ModelRouter(make_models_config(), build_default_registry(), environment={})
+
+
+def test_task_without_fallbacks_is_not_wrapped() -> None:
+    """With no fallbacks, the plain chat model is returned."""
+    model = make_router().get_model(TaskType.CHAT)
+
+    assert isinstance(model, BaseChatModel)
+
+
+def test_fallbacks_wrap_the_main_model() -> None:
+    """The main model is tried first, then each fallback, which can use another provider."""
+    router = make_router(make_models_config(chat_fallbacks=(GOOGLE_FALLBACK,)))
+
+    model = router.get_model(TaskType.CHAT)
+
+    assert isinstance(model, RunnableWithFallbacks)
+    assert type(model.runnable).__name__ == "ChatGroq"
+    assert [type(fallback).__name__ for fallback in model.fallbacks] == ["ChatGoogleGenerativeAI"]
+    assert model.fallbacks[0].model == "fake-fallback"
+
+
+def test_fallback_answers_when_main_provider_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When Groq fails, the Google fallback gives the answer."""
+    monkeypatch.setattr(router_module, "init_chat_model", fake_init_chat_model)
+    router = make_router(make_models_config(chat_fallbacks=(GOOGLE_FALLBACK,)))
+
+    reply = router.get_model(TaskType.CHAT).invoke("hello")
+
+    assert reply.content == "google_genai/fake-fallback"
+
+
+def test_error_is_raised_when_every_model_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the main model and all fallbacks fail, the error reaches the caller."""
+    monkeypatch.setattr(router_module, "init_chat_model", fake_init_chat_model)
+    groq_fallback = ProviderModel(provider="groq", model="fake-groq-fallback")
+    router = make_router(make_models_config(chat_fallbacks=(groq_fallback,)))
+
+    with pytest.raises(FakeProviderDownError):
+        router.get_model(TaskType.CHAT).invoke("hello")
