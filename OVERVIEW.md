@@ -1,8 +1,8 @@
 # Grove: What Exists So Far
 
 A plain-language map of what is built, what each part does, and who wrote it (us or a library).
-Status: Phase 0 done, Phase 1 tasks 1.1 to 1.9 done (1.7 cost tracking deferred). Grove cannot chat yet;
-the model layer and chat-history tables are ready.
+Status: Phase 0 done, Phase 1 tasks 1.1 to 1.11 done (1.7 cost tracking deferred). Grove chats through
+an HTTP API (`POST /chat`) and remembers each conversation. Telegram comes next.
 
 ## The big picture
 
@@ -76,6 +76,9 @@ Switching a provider means editing this file and adding that provider's key to `
 - `grove/core/config.py`: app settings (environment, log level, Postgres, Redis) from `.env`.
 - `grove/core/logging.py`: JSON logs in production, readable logs in development.
 - `grove/core/database.py`: the `users`, `conversations`, `messages` tables and the async DB connection.
+- `grove/memory/conversations.py`: `ConversationStore`, which saves messages and loads the last 20 of a conversation.
+- `grove/api/chat.py`: `POST /chat`, which streams the reply as Server-Sent Events, plus `ChatService`.
+- `grove/api/app.py`: the FastAPI app; builds all services at startup. Run: `uv run uvicorn grove.api.app:create_app --factory`.
 - `migrations/`: Alembic migrations. Run `uv run alembic upgrade head` after pulling new ones.
 - `grove/models/providers.py`: the list of supported providers and a registry to look them up.
 - `grove/models/config.py`: task types, loading `models.yaml`, startup checks.
@@ -95,8 +98,9 @@ Switching a provider means editing this file and adding that provider's key to `
 - `TASKS.md`: the step-by-step task list.
 - `OVERVIEW.md`: this file.
 
-**Tests** (66 passing, no real API calls; database tests use a separate `grove_test` database)
+**Tests** (76 passing, no real API calls; database tests use a separate `grove_test` database)
 - `tests/test_config.py`, `tests/test_logging.py`, `tests/test_database.py`
+- `tests/api/test_chat_api.py`, `tests/memory/test_conversations.py`
 - `tests/models/test_providers.py`, `test_models_config.py`, `test_router.py`
 
 ## What is not built yet
@@ -104,7 +108,6 @@ Switching a provider means editing this file and adding that provider's key to `
 | Coming | Task | Will use |
 |---|---|---|
 | Token usage, cost, monthly budget | 1.7 | our code + Postgres |
-| `/chat` endpoint with streaming | 1.10 | FastAPI |
 | Telegram bot, owner-only | 1.12, 1.13 | python-telegram-bot |
 | Agent loop, approvals | Phase 2+ | LangGraph |
 | Long-term memory | Phase 2+ | our code + pgvector |

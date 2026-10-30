@@ -1,0 +1,155 @@
+"""Tests for the `/chat` endpoint, using a fake model and the test database."""
+
+import json
+from collections.abc import AsyncIterator, Iterator
+
+import httpx
+import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from grove.api.app import create_app
+from grove.api.chat import ChatService
+from grove.memory.conversations import ConversationStore
+from grove.models import router as router_module
+from grove.models.config import ModelChoice, ModelsConfig, TaskType
+from grove.models.providers import build_default_registry
+from grove.models.router import ModelRouter
+
+FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
+
+
+class EchoChatModel(BaseChatModel):
+    """Fake model that replies with how many messages it got and the last one, word by word."""
+
+    @property
+    def _llm_type(self) -> str:
+        """Name LangChain uses for this model type."""
+        return "echo"
+
+    def _reply_words(self, messages: list[BaseMessage]) -> list[str]:
+        """The reply, split into words."""
+        return f"got {len(messages)} messages, last: {messages[-1].text}".split(" ")
+
+    def _generate(self, messages: list[BaseMessage], *_: object, **__: object) -> ChatResult:
+        """Return the whole reply at once."""
+        reply = AIMessage(content=" ".join(self._reply_words(messages)))
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+    def _stream(
+        self, messages: list[BaseMessage], *_: object, **__: object
+    ) -> Iterator[ChatGenerationChunk]:
+        """Return the reply one word at a time, like a real streaming model."""
+        for index, word in enumerate(self._reply_words(messages)):
+            piece = word if index == 0 else f" {word}"
+            yield ChatGenerationChunk(message=AIMessageChunk(content=piece))
+
+
+def make_models_config() -> ModelsConfig:
+    """Groq for every chat task, Google for embeddings."""
+    chat_choice = ModelChoice(provider="groq", model="fake-chat")
+    return ModelsConfig(
+        tasks={
+            TaskType.CHAT: chat_choice,
+            TaskType.PLANNING: chat_choice,
+            TaskType.EXTRACTION: chat_choice,
+            TaskType.EMBEDDING: ModelChoice(provider="google", model="fake-embedding"),
+        }
+    )
+
+
+@pytest.fixture
+async def client(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[httpx.AsyncClient]:
+    """An HTTP client for the app, wired to the test database and the echo model."""
+    monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: EchoChatModel())
+    model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
+    app = create_app()
+    # Set the service directly instead of running startup, which would read the real .env.
+    app.state.chat_service = ChatService(ConversationStore(database_session_factory), model_router)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+def parse_events(response_text: str) -> list[tuple[str, object]]:
+    """Turn a Server-Sent Events body into (event name, decoded data) pairs."""
+    events = []
+    for block in response_text.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        events.append((fields["event"], json.loads(fields["data"])))
+    return events
+
+
+async def send_chat(client: httpx.AsyncClient, payload: dict[str, object]) -> list:
+    """Post a chat message and return the parsed events."""
+    response = await client.post("/chat", json=payload)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    return parse_events(response.text)
+
+
+async def test_chat_streams_the_reply_in_pieces(client: httpx.AsyncClient) -> None:
+    """The reply arrives as several token events between `conversation` and `done`."""
+    events = await send_chat(client, {"message": "hello"})
+
+    names = [name for name, _ in events]
+    assert names[0] == "conversation"
+    assert names[-1] == "done"
+    tokens = [data for name, data in events if name == "token"]
+    assert len(tokens) > 1
+    # System prompt + the user's message.
+    assert "".join(tokens) == "got 2 messages, last: hello"
+
+
+async def test_chat_saves_both_messages(
+    client: httpx.AsyncClient, database_session: AsyncSession
+) -> None:
+    """The user's message and the full reply are stored."""
+    await send_chat(client, {"message": "hello"})
+
+    rows = (await database_session.execute(text("SELECT role, content FROM messages"))).all()
+
+    assert [tuple(row) for row in rows] == [
+        ("user", "hello"),
+        ("assistant", "got 2 messages, last: hello"),
+    ]
+
+
+async def test_follow_up_message_sends_the_history(client: httpx.AsyncClient) -> None:
+    """A second message in the same conversation reaches the model with the earlier turns."""
+    first_events = await send_chat(client, {"message": "first"})
+    conversation_id = first_events[0][1]["conversation_id"]
+
+    events = await send_chat(client, {"message": "second", "conversation_id": conversation_id})
+
+    tokens = [data for name, data in events if name == "token"]
+    # System prompt + first message + first reply + second message.
+    assert "".join(tokens) == "got 4 messages, last: second"
+
+
+async def test_unknown_conversation_returns_404(client: httpx.AsyncClient) -> None:
+    """A conversation ID that does not exist is rejected before streaming starts."""
+    response = await client.post("/chat", json={"message": "hello", "conversation_id": 999})
+
+    assert response.status_code == 404
+    assert "999" in response.json()["detail"]
+
+
+async def test_empty_message_is_rejected(client: httpx.AsyncClient) -> None:
+    """An empty message is a validation error."""
+    response = await client.post("/chat", json={"message": ""})
+
+    assert response.status_code == 422
+
+
+async def test_health_says_ok(client: httpx.AsyncClient) -> None:
+    """The health check answers without touching the model or database."""
+    response = await client.get("/health")
+
+    assert response.json() == {"status": "ok"}

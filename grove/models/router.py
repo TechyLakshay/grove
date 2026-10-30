@@ -1,6 +1,6 @@
 """The ModelRouter: the one place the app gets LLM and embedding models from."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 
 from langchain.chat_models import init_chat_model
 from langchain.embeddings import init_embeddings
@@ -8,7 +8,9 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import Runnable
+from pydantic import BaseModel, ConfigDict
 
+from grove.core.database import MessageRole
 from grove.models.config import ModelsConfig, ProviderModel, TaskType, check_models_setup
 from grove.models.providers import ProviderAdapter, ProviderRegistry
 
@@ -19,6 +21,15 @@ ChatModel = Runnable[LanguageModelInput, BaseMessage]
 
 class WrongTaskTypeError(Exception):
     """A task type was used with the wrong kind of model."""
+
+
+class ChatTurn(BaseModel):
+    """One message sent to a model, in Grove's own format (no LangChain types)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    role: MessageRole
+    content: str
 
 
 class ModelRouter:
@@ -45,6 +56,17 @@ class ModelRouter:
         if task_type not in self._chat_models:
             self._chat_models[task_type] = self._build_task_model(task_type)
         return self._chat_models[task_type]
+
+    async def stream_reply(
+        self, task_type: TaskType, turns: Sequence[ChatTurn]
+    ) -> AsyncIterator[str]:
+        """Send a conversation to the task's model and yield the reply text piece by piece."""
+        # LangChain accepts (role, text) pairs, so the rest of Grove never builds its messages.
+        langchain_messages = [(turn.role.value, turn.content) for turn in turns]
+        async for chunk in self.get_model(task_type).astream(langchain_messages):
+            text = str(chunk.text)
+            if text:
+                yield text
 
     def get_embeddings(self) -> Embeddings:
         """Return the embeddings model, building it on first use."""

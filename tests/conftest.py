@@ -9,7 +9,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from grove.core.config import Settings
 from grove.core.database import Base, create_database_engine, create_session_factory
@@ -67,15 +67,24 @@ def test_database_url() -> str:
 
 
 @pytest.fixture
-async def database_session(test_database_url: str) -> AsyncIterator[AsyncSession]:
-    """An open session on the test database. All tables are emptied after the test."""
+async def database_session_factory(
+    test_database_url: str,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """A session factory for the test database. All tables are emptied after the test."""
     engine = create_database_engine(test_database_url)
-    session_factory = create_session_factory(engine)
     try:
-        async with session_factory() as session:
-            yield session
+        yield create_session_factory(engine)
         async with engine.begin() as connection:
             table_names = ", ".join(table.name for table in Base.metadata.sorted_tables)
             await connection.execute(text(f"TRUNCATE {table_names} RESTART IDENTITY CASCADE"))
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+async def database_session(
+    database_session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
+    """An open session on the test database."""
+    async with database_session_factory() as session:
+        yield session

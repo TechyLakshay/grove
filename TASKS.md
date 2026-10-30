@@ -41,8 +41,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 ### Storage and API
 - [x] 1.9 SQLAlchemy models + Alembic migration: `users`, `conversations`, `messages`
-- [ ] 1.10 FastAPI app with streaming `/chat` endpoint (SSE) using the router's `chat` model
-- [ ] 1.11 Save every message to the database; load recent history per conversation
+- [x] 1.10 FastAPI app with streaming `/chat` endpoint (SSE) using the router's `chat` model
+- [x] 1.11 Save every message to the database; load recent history per conversation
 
 ### Interface
 - [ ] 1.12 Create Telegram bot via BotFather; implement bot in `grove/bots/telegram.py` calling `/chat`
