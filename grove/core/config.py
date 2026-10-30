@@ -32,6 +32,8 @@ class Settings(BaseSettings):
         env_file=ENV_FILE_PATH,
         env_file_encoding="utf-8",
         extra="ignore",
+        # `TELEGRAM_OWNER_ID=` (left empty in .env) means "not set", not an invalid number.
+        env_ignore_empty=True,
     )
 
     app_env: AppEnvironment = AppEnvironment.DEVELOPMENT
@@ -46,6 +48,11 @@ class Settings(BaseSettings):
 
     redis_host: str = "localhost"
     redis_port: int = 6379
+
+    # Both optional: without a token the bot does not start; without an owner ID the bot
+    # only tells people their own ID, so the owner can find theirs.
+    telegram_bot_token: SecretStr | None = None
+    telegram_owner_id: int | None = None
 
     @property
     def database_url(self) -> str:

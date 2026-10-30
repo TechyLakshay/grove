@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.api.app import create_app
 from grove.api.chat import ChatService
+from grove.core.database import Channel
 from grove.memory.conversations import ConversationStore
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
@@ -153,3 +154,42 @@ async def test_health_says_ok(client: httpx.AsyncClient) -> None:
     response = await client.get("/health")
 
     assert response.json() == {"status": "ok"}
+
+
+@pytest.fixture
+def chat_service(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> ChatService:
+    """A ChatService on the test database with the echo model."""
+    monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: EchoChatModel())
+    model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
+    return ChatService(ConversationStore(database_session_factory), model_router)
+
+
+async def test_latest_conversation_is_continued(chat_service: ChatService) -> None:
+    """Without /new, Telegram keeps using the same conversation, even after a restart."""
+    first_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
+
+    second_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
+
+    assert first_id == second_id
+
+
+async def test_new_conversation_becomes_the_latest(chat_service: ChatService) -> None:
+    """After /new, later messages go to the new conversation."""
+    old_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
+
+    new_id = await chat_service.start_new_conversation(Channel.TELEGRAM)
+
+    assert new_id != old_id
+    assert await chat_service.continue_latest_conversation(Channel.TELEGRAM) == new_id
+
+
+async def test_reply_returns_the_whole_text(chat_service: ChatService) -> None:
+    """The non-streaming reply joins all the pieces."""
+    conversation_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
+
+    reply = await chat_service.reply(conversation_id, "hello")
+
+    assert reply == "got 2 messages, last: hello"

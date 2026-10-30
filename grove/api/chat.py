@@ -39,9 +39,25 @@ class ChatService:
         if conversation_id is not None:
             conversation = await self._conversation_store.get_conversation(conversation_id)
             return conversation.id
+        return await self.start_new_conversation(channel)
+
+    async def start_new_conversation(self, channel: Channel) -> int:
+        """Start a fresh conversation for the owner and return its ID."""
         owner = await self._conversation_store.get_or_create_owner()
         conversation = await self._conversation_store.start_conversation(owner.id, channel)
         return conversation.id
+
+    async def continue_latest_conversation(self, channel: Channel) -> int:
+        """Return the owner's latest conversation on a channel, starting one if there is none."""
+        owner = await self._conversation_store.get_or_create_owner()
+        conversation = await self._conversation_store.latest_conversation(owner.id, channel)
+        if conversation is None:
+            return await self.start_new_conversation(channel)
+        return conversation.id
+
+    async def reply(self, conversation_id: int, user_message: str) -> str:
+        """Return the whole reply at once, for channels that cannot show streaming."""
+        return "".join([text async for text in self.stream_reply(conversation_id, user_message)])
 
     async def stream_reply(self, conversation_id: int, user_message: str) -> AsyncIterator[str]:
         """Yield the reply piece by piece, then save it once it is complete."""

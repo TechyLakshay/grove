@@ -41,6 +41,17 @@ class ConversationStore:
             await session.commit()
             return conversation
 
+    async def latest_conversation(self, user_id: int, channel: Channel) -> Conversation | None:
+        """Return the user's most recently started conversation on a channel, if any."""
+        newest_first = (
+            select(Conversation)
+            .where(Conversation.user_id == user_id, Conversation.channel == channel)
+            .order_by(Conversation.id.desc())
+            .limit(1)
+        )
+        async with self._session_factory() as session:
+            return await session.scalar(newest_first)
+
     async def get_conversation(self, conversation_id: int) -> Conversation:
         """Return a conversation, or raise if it does not exist."""
         async with self._session_factory() as session:

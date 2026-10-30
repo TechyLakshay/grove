@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from grove.api.chat import ChatService, chat_router
-from grove.core.config import load_environment, load_settings
+from grove.bots.telegram import TelegramBot
+from grove.core.config import Settings, load_environment, load_settings
 from grove.core.database import create_database_engine, create_session_factory
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
@@ -29,10 +30,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     model_router = ModelRouter(models_config, build_default_registry(), load_environment())
     engine = create_database_engine(settings.database_url)
     conversation_store = ConversationStore(create_session_factory(engine))
-    app.state.chat_service = ChatService(conversation_store, model_router)
+    chat_service = ChatService(conversation_store, model_router)
+    app.state.chat_service = chat_service
+    telegram_bot = build_telegram_bot(settings, chat_service)
+    if telegram_bot is not None:
+        await telegram_bot.start()
     logger.info("grove_started", environment=settings.app_env)
     yield
+    if telegram_bot is not None:
+        await telegram_bot.stop()
     await engine.dispose()
+
+
+def build_telegram_bot(settings: Settings, chat_service: ChatService) -> TelegramBot | None:
+    """Create the Telegram bot, or return None when no bot token is set."""
+    if settings.telegram_bot_token is None:
+        logger.info("telegram_bot_disabled", reason="TELEGRAM_BOT_TOKEN is not set")
+        return None
+    token = settings.telegram_bot_token.get_secret_value()
+    return TelegramBot(token, settings.telegram_owner_id, chat_service)
 
 
 def create_app() -> FastAPI:

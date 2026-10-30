@@ -9,6 +9,9 @@ from structlog.typing import FilteringBoundLogger, Processor
 from grove.core.config import AppEnvironment, LogLevel
 
 TIMESTAMP_FORMAT = "iso"
+# These libraries log full request URLs, and Telegram puts the bot token in the URL,
+# so they stay at WARNING even when Grove runs at DEBUG.
+SECRET_LEAKING_LOGGERS = ("httpx", "httpcore", "telegram")
 
 
 def configure_logging(log_level: LogLevel, environment: AppEnvironment) -> None:
@@ -23,6 +26,8 @@ def configure_logging(log_level: LogLevel, environment: AppEnvironment) -> None:
     )
     # Libraries like uvicorn and SQLAlchemy use the standard logging module.
     logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level_number, force=True)
+    for logger_name in SECRET_LEAKING_LOGGERS:
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 
 def build_processors(environment: AppEnvironment) -> list[Processor]:

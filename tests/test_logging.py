@@ -1,6 +1,7 @@
 """Tests for the logging setup in `grove.core.logging`."""
 
 import json
+import logging
 from collections.abc import Iterator
 
 import pytest
@@ -54,3 +55,12 @@ def test_development_logs_are_readable_text(capsys: pytest.CaptureFixture[str]) 
     assert "server_started" in output
     assert "port" in output
     assert not output.lstrip().startswith("{")
+
+
+def test_http_request_urls_are_not_logged_at_debug(capsys: pytest.CaptureFixture[str]) -> None:
+    """Request URLs can hold secrets (the Telegram token), so HTTP logs stay quiet at DEBUG."""
+    configure_logging("DEBUG", AppEnvironment.DEVELOPMENT)
+
+    logging.getLogger("httpx").info("HTTP Request: POST https://api.telegram.org/botSECRET/x")
+
+    assert "SECRET" not in capsys.readouterr().out
