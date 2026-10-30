@@ -63,10 +63,10 @@ checks everything is set up, and hides LangChain from the rest of Grove.
 
 | Task | Provider | Model | Used for |
 |---|---|---|---|
-| chat | groq (fallback: google `gemini-3.8-flash`) | `openai/gpt-oss-120b` | normal replies, fast |
+| chat | groq (fallback: openai `gpt-5.4-mini`) | `openai/gpt-oss-120b` | normal replies, fast |
 | planning | openai | `gpt-6.1-sol` (ID not yet confirmed) | harder multi-step thinking |
 | extraction | groq | `openai/gpt-oss-20b` | pulling facts out of text, cheap |
-| embedding | google | `gemini-embedding-001` | turning text into vectors for memory search |
+| embedding | openai | `text-embedding-3-small` | turning text into vectors for memory search |
 
 Switching a provider means editing this file and adding that provider's key to `.env`. No code changes.
 
@@ -116,5 +116,5 @@ Switching a provider means editing this file and adding that provider's key to `
 ## What you still need to do
 
 1. `git push` (local `main` is ahead of GitHub), then check CI.
-2. Add `GROQ_API_KEY`, `OPENAI_API_KEY`, and `GOOGLE_API_KEY` to `.env`.
+2. Add `OPENAI_API_KEY` to `.env` (`GROQ_API_KEY` is already set).
 3. Confirm the OpenAI planning model ID in `config/models.yaml`.

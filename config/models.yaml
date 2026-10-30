@@ -12,8 +12,8 @@ tasks:
     provider: groq
     model: openai/gpt-oss-120b
     fallbacks:
-      - provider: google
-        model: gemini-3.8-flash
+      - provider: openai
+        model: gpt-5.4-mini
 
   # Multi-step reasoning and tool use: a stronger model.
   planning:
@@ -27,6 +27,7 @@ tasks:
 
   # Turning text into vectors for memory search. Changing this later means re-embedding
   # all stored memories, so pick once. Groq and Anthropic do not offer embeddings.
+  # 1536 dimensions, which fits pgvector's index limit of 2000.
   embedding:
-    provider: google
-    model: gemini-embedding-001
+    provider: openai
+    model: text-embedding-3-small
