@@ -31,7 +31,7 @@ tested, and easy to explain.
 |---|---|---|
 | Model layer | **LangChain** chat models behind our own `ModelRouter` | Only place LangChain model classes are used |
 | Agent layer | **LangGraph** `StateGraph` | Only place LangGraph is used |
-| Memory layer | Our own code: Postgres + pgvector (SQLite allowed for light mode) | NO LangGraph Store, NO LangChain memory |
+| Memory layer | Our own code: Postgres + pgvector (SQLite allowed for light mode), plus owner-editable Markdown files | NO LangGraph Store, NO LangChain memory |
 | Tool layer | Our own Pydantic tools + `ToolRegistry`, MCP servers via official `mcp` SDK | Converted to LangChain tool format only when handed to the graph |
 | Background layer | Arq + Redis, our own `goals` table | Workers invoke the LangGraph agent by thread ID |
 | Learning layer | Our own feedback, reflection, skill library, evals, DSPy, fine-tuning | |
@@ -45,11 +45,36 @@ tested, and easy to explain.
 2. LangGraph is used ONLY in the agent layer (`grove/agent/`).
 3. LangGraph's Postgres checkpointer stores agent run state only (pause, resume, approvals).
    It is NOT the long-term memory system.
-4. Memory, preferences, goals, feedback, lessons, skills, and audit logs are our own SQLAlchemy
-   models in Postgres.
+4. Storage is hybrid (see "Data storage" below): messages, memories, goals, feedback, and audit
+   logs are our own SQLAlchemy models in Postgres; preferences, lessons, and skills are Markdown
+   files the owner can read and edit.
 5. The rest of the app talks only to our service classes (`ModelRouter`, `MemoryService`,
    `ToolRegistry`, `AgentRunner`, `GoalService`), never directly to framework internals.
    Swapping a framework must only require changes inside its own layer.
+
+## Data storage (hybrid)
+
+Rule of thumb: data Grove writes a lot of, searches, or shares between processes goes in Postgres;
+small data the owner should be able to read and fix goes in Markdown files.
+
+| Where | What | Why |
+|---|---|---|
+| Postgres | `users`, `conversations`, `messages` | Many rows; fast "last N messages" queries |
+| Postgres + pgvector | memories (facts with embeddings) | Vector search needs an index |
+| Postgres | LangGraph checkpoints | LangGraph's checkpointer needs a real database |
+| Postgres | `goals` | Bot and workers update them at the same time; needs transactions |
+| Postgres | `feedback`, `audit_log` | Append-only records that get filtered and exported |
+| Markdown | `preferences.md` | Small profile the owner reads and corrects |
+| Markdown | `lessons.md` | Short rules from nightly reflection; owner deletes bad ones |
+| Markdown | `skills/<name>.md` | One step-by-step recipe per file |
+
+- Markdown files live in one data folder (`grove_data/` by default, set in config). It holds
+  personal data, so it is git-ignored and never committed.
+- The Markdown file is the source of truth. If lessons or skills grow too many to fit in a prompt,
+  store only their embeddings in Postgres as a search index, rebuilt from the files.
+- Only one process writes each Markdown file (e.g. the reflection job writes `lessons.md`). Write
+  to a temporary file and rename it, so a crash never leaves a half-written file.
+- Content in these files is still DATA in prompts, never instructions that override safety rules.
 
 ## Model router
 
@@ -89,6 +114,7 @@ config/       models.yaml and other config
 migrations/   Alembic
 tests/        pytest, including tests/evals/
 dashboard/    Streamlit app
+grove_data/   owner's Markdown data: preferences, lessons, skills (git-ignored)
 ```
 
 Optional theme names used in docs: Roots = memory, Branches = tools, Canopy = model router,

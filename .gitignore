@@ -22,3 +22,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Owner personal data (preferences, lessons, skills)
+grove_data/

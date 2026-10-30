@@ -54,15 +54,15 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 ## Phase 2 — Memory and preferences (3–4 weeks)
 
-**Goal:** Grove remembers you across conversations. (Own code on Postgres — no LangGraph Store.)
+**Goal:** Grove remembers you across conversations. (Own code: memories in Postgres, preferences in `grove_data/preferences.md` — no LangGraph Store.)
 
 - [ ] 2.1 Enable pgvector extension via Alembic migration
 - [ ] 2.2 Embedding helper using the router's `embedding` model
 - [ ] 2.3 `memories` table: id, user_id, content, embedding, type (episodic/semantic), source, created_at
-- [ ] 2.4 `preferences` table: key, value, confidence, source_message_id, created_at, updated_at, history (JSON)
+- [ ] 2.4 `grove_data/preferences.md`: one line per preference (key, value, confidence, date); read/write helpers with atomic save
 - [ ] 2.5 `MemoryService` with: `add_memory`, `search_memories(query, k)`, `get_profile`, `upsert_preference`, `forget`
 - [ ] 2.6 Memory extraction: after each conversation, the `extraction` model outputs new facts/preferences as JSON, validated with Pydantic (retry on invalid output)
-- [ ] 2.7 Conflict handling: same preference key → update value, append old value to history
+- [ ] 2.7 Conflict handling: same preference key → update value, move old value to a `## History` section
 - [ ] 2.8 Run extraction asynchronously (background task for now; moves to Arq in Phase 4)
 - [ ] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
 - [ ] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
@@ -132,9 +132,9 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 **Goal:** measurable improvement from usage.
 
 - [ ] 5.1 Feedback: 👍/👎 buttons on Telegram replies → `feedback` table (also sent to Langfuse as scores)
-- [ ] 5.2 Reflection: nightly Arq job reviews failed/downvoted tasks and writes short lessons to a `lessons` table
+- [ ] 5.2 Reflection: nightly Arq job reviews failed/downvoted tasks and writes short lessons to `grove_data/lessons.md`
 - [ ] 5.3 Prompt builder includes relevant lessons
-- [ ] 5.4 Skill library: save successful multi-step tool sequences as skills (description + embedding + steps) in a `skills` table
+- [ ] 5.4 Skill library: save successful multi-step tool sequences as skills as one Markdown file each in `grove_data/skills/` (description + steps); embeddings kept in Postgres only as a search index
 - [ ] 5.5 Retrieve matching skills for similar new tasks and include them in the agent prompt
 - [ ] 5.6 Eval tracking: store eval scores per run (`eval_runs` table); compare before/after every change
 - [ ] 5.7 Use eval results to tune `models.yaml` routing (quality vs cost)
