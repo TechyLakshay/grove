@@ -36,8 +36,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 1.4 Implement `ModelRouter` in `grove/models/` using `init_chat_model` / `init_embeddings` via the adapters; `get_model(task_type)` returns a LangChain chat model
 - [x] 1.5 Enable only providers with an API key set; fail fast with a clear error when a configured provider is missing its key
 - [x] 1.6 Add fallbacks with `.with_fallbacks()` per task type (cross-provider allowed)
-- [ ] 1.7 Add token usage + cost tracking per request (`usage_log` table) and a monthly budget check for paid providers
-- [ ] 1.8 Unit tests for adapters, routing, provider switching, fallbacks, and budget enforcement (mock providers)
+- [ ] 1.7 (Deferred, not needed for now; rely on provider dashboard spend limits) Add token usage + cost tracking per request (`usage_log` table) and a monthly budget check for paid providers
+- [x] 1.8 Unit tests for adapters, routing, provider switching, and fallbacks (mock providers)
 
 ### Storage and API
 - [ ] 1.9 SQLAlchemy models + Alembic migration: `users`, `conversations`, `messages`
