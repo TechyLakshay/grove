@@ -1,8 +1,23 @@
 """Shared pytest fixtures."""
 
+import asyncio
+import os
+from collections.abc import AsyncIterator
+
 import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from grove.core.config import Settings
+from grove.core.database import Base, create_database_engine, create_session_factory
+
+TEST_DATABASE_NAME = "grove_test"
+# Postgres always has this database, so we can connect to it to create the test database.
+ADMIN_DATABASE_NAME = "postgres"
+ALEMBIC_CONFIG_PATH = "alembic.ini"
 
 
 @pytest.fixture(autouse=True)
@@ -10,3 +25,57 @@ def clear_grove_environment_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove Grove's settings variables so tests never depend on the machine they run on."""
     for field_name in Settings.model_fields:
         monkeypatch.delenv(field_name.upper(), raising=False)
+
+
+async def create_test_database_if_missing(settings: Settings) -> None:
+    """Create the test database next to the real one, if it does not exist yet."""
+    admin_settings = settings.model_copy(update={"postgres_db": ADMIN_DATABASE_NAME})
+    # CREATE DATABASE cannot run inside a transaction, hence AUTOCOMMIT.
+    engine = create_async_engine(admin_settings.database_url, isolation_level="AUTOCOMMIT")
+    try:
+        async with engine.connect() as connection:
+            exists = await connection.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                {"name": TEST_DATABASE_NAME},
+            )
+            if not exists:
+                await connection.execute(text(f'CREATE DATABASE "{TEST_DATABASE_NAME}"'))
+    finally:
+        await engine.dispose()
+
+
+def make_alembic_config(database_url: str) -> Config:
+    """Alembic config that migrates the given database instead of the one in .env."""
+    alembic_config = Config(ALEMBIC_CONFIG_PATH)
+    alembic_config.attributes["database_url"] = database_url
+    return alembic_config
+
+
+@pytest.fixture(scope="session")
+def test_database_url() -> str:
+    """Create and migrate the test database once per test run, and return its URL."""
+    settings = Settings().model_copy(update={"postgres_db": TEST_DATABASE_NAME})
+    try:
+        asyncio.run(create_test_database_if_missing(settings))
+    except (OSError, OperationalError) as error:
+        # On CI the database must be there, so a missing one is a failure, not a skip.
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"Postgres is not reachable (run `docker compose up -d postgres`): {error}")
+    command.upgrade(make_alembic_config(settings.database_url), "head")
+    return settings.database_url
+
+
+@pytest.fixture
+async def database_session(test_database_url: str) -> AsyncIterator[AsyncSession]:
+    """An open session on the test database. All tables are emptied after the test."""
+    engine = create_database_engine(test_database_url)
+    session_factory = create_session_factory(engine)
+    try:
+        async with session_factory() as session:
+            yield session
+        async with engine.begin() as connection:
+            table_names = ", ".join(table.name for table in Base.metadata.sorted_tables)
+            await connection.execute(text(f"TRUNCATE {table_names} RESTART IDENTITY CASCADE"))
+    finally:
+        await engine.dispose()

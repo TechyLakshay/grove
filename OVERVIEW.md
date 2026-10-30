@@ -1,7 +1,8 @@
 # Grove: What Exists So Far
 
 A plain-language map of what is built, what each part does, and who wrote it (us or a library).
-Status: Phase 0 done, Phase 1 tasks 1.1 to 1.6 done. Grove cannot chat yet; the model layer is ready.
+Status: Phase 0 done, Phase 1 tasks 1.1 to 1.9 done (1.7 cost tracking deferred). Grove cannot chat yet;
+the model layer and chat-history tables are ready.
 
 ## The big picture
 
@@ -37,6 +38,7 @@ You (later: Telegram / API)
 | Reading settings from `.env` | **pydantic-settings** + **python-dotenv**, wrapped by our code | `grove/core/config.py` |
 | Logging | **structlog**, configured by our code | `grove/core/logging.py` |
 | Database and cache | **Postgres + pgvector**, **Redis** in Docker | `docker-compose.yml` |
+| Tables (users, conversations, messages) | **SQLAlchemy** classes, created by **Alembic** migrations | `grove/core/database.py`, `migrations/` |
 | Code quality and secret checks | **Ruff**, **pre-commit**, **gitleaks**, **GitHub Actions** | `pyproject.toml`, `.pre-commit-config.yaml`, `.github/workflows/ci.yml` |
 | Packages and Python version | **uv** | `pyproject.toml`, `uv.lock`, `.python-version` |
 | Tests | **pytest** | `tests/` |
@@ -73,6 +75,8 @@ Switching a provider means editing this file and adding that provider's key to `
 **Our code**
 - `grove/core/config.py`: app settings (environment, log level, Postgres, Redis) from `.env`.
 - `grove/core/logging.py`: JSON logs in production, readable logs in development.
+- `grove/core/database.py`: the `users`, `conversations`, `messages` tables and the async DB connection.
+- `migrations/`: Alembic migrations. Run `uv run alembic upgrade head` after pulling new ones.
 - `grove/models/providers.py`: the list of supported providers and a registry to look them up.
 - `grove/models/config.py`: task types, loading `models.yaml`, startup checks.
 - `grove/models/router.py`: `ModelRouter`, which builds and caches models.
@@ -91,8 +95,8 @@ Switching a provider means editing this file and adding that provider's key to `
 - `TASKS.md`: the step-by-step task list.
 - `OVERVIEW.md`: this file.
 
-**Tests** (60 passing, no real API calls)
-- `tests/test_config.py`, `tests/test_logging.py`
+**Tests** (66 passing, no real API calls; database tests use a separate `grove_test` database)
+- `tests/test_config.py`, `tests/test_logging.py`, `tests/test_database.py`
 - `tests/models/test_providers.py`, `test_models_config.py`, `test_router.py`
 
 ## What is not built yet
@@ -100,7 +104,6 @@ Switching a provider means editing this file and adding that provider's key to `
 | Coming | Task | Will use |
 |---|---|---|
 | Token usage, cost, monthly budget | 1.7 | our code + Postgres |
-| Database tables and migrations | 1.9 | SQLAlchemy + Alembic |
 | `/chat` endpoint with streaming | 1.10 | FastAPI |
 | Telegram bot, owner-only | 1.12, 1.13 | python-telegram-bot |
 | Agent loop, approvals | Phase 2+ | LangGraph |

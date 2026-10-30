@@ -1,0 +1,117 @@
+"""Postgres tables and the async connection to the database."""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated
+
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, MetaData, String, Text, func
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+MAX_NAME_LENGTH = 200
+MAX_ENUM_LENGTH = 20
+
+# Fixed names for keys and indexes, so Alembic migrations stay readable and repeatable.
+NAMING_CONVENTION = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+# The database fills these in, so every row gets a time even if the code forgets.
+CreatedAt = Annotated[datetime, mapped_column(DateTime(timezone=True), server_default=func.now())]
+UpdatedAt = Annotated[
+    datetime,
+    mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
+]
+
+
+class Channel(StrEnum):
+    """Where a conversation happens."""
+
+    TELEGRAM = "telegram"
+    API = "api"
+
+
+class MessageRole(StrEnum):
+    """Who wrote a message."""
+
+    USER = "user"
+    ASSISTANT = "assistant"
+    SYSTEM = "system"
+    TOOL = "tool"
+
+
+def enum_column(enum_class: type[StrEnum]) -> Enum:
+    """A text column that stores an enum's values (e.g. "user"), not its names ("USER")."""
+    return Enum(
+        enum_class,
+        native_enum=False,
+        length=MAX_ENUM_LENGTH,
+        values_callable=lambda members: [member.value for member in members],
+    )
+
+
+class Base(DeclarativeBase):
+    """Parent of every table class."""
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class User(Base):
+    """A person who talks to Grove (for now, only the owner)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(MAX_NAME_LENGTH))
+    # Telegram IDs can be larger than a normal 32-bit integer.
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    created_at: Mapped[CreatedAt]
+
+
+class Conversation(Base):
+    """One chat thread between a user and Grove."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[Channel] = mapped_column(enum_column(Channel))
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
+
+
+class Message(Base):
+    """One message in a conversation."""
+
+    __tablename__ = "messages"
+    # Loading "the last N messages of a conversation" is the most common query.
+    __table_args__ = (
+        Index("ix_messages_conversation_id_created_at", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    role: Mapped[MessageRole] = mapped_column(enum_column(MessageRole))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+
+
+def create_database_engine(database_url: str) -> AsyncEngine:
+    """Create the connection pool. Nothing connects until the first query."""
+    # pre_ping replaces connections that died, e.g. after Postgres restarts.
+    return create_async_engine(database_url, pool_pre_ping=True)
+
+
+def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    """Create the factory that opens database sessions."""
+    # Keep loaded objects usable after commit instead of reloading them on next access.
+    return async_sessionmaker(engine, expire_on_commit=False)

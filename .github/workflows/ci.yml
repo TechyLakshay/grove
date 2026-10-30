@@ -15,6 +15,21 @@ jobs:
       matrix:
         # Lowest supported version and the version pinned in .python-version.
         python-version: ["3.11", "3.12"]
+    # A real Postgres for the database tests, same image as docker-compose.yml.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: grove
+          POSTGRES_PASSWORD: change-me
+          POSTGRES_DB: grove
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grove"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
 
@@ -33,6 +48,10 @@ jobs:
 
       - name: Check formatting
         run: uv run ruff format --check .
+
+      # Tests read Postgres settings from .env; the example values match the service above.
+      - name: Create .env
+        run: cp .env.example .env
 
       - name: Run tests
         run: uv run pytest

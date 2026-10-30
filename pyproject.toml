@@ -8,10 +8,13 @@ license-files = ["LICENSE"]
 authors = [{ name = "Lakshay Rana" }]
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
     "langchain>=1.4.7",
     "pydantic-settings>=2.16.2",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.3",
+    "sqlalchemy[asyncio]>=2.1.6",
     "structlog>=26.1.0",
 ]
 
@@ -48,6 +51,7 @@ module-root = ""
 dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1",
     "ruff>=0.17.3",
 ]
 
@@ -80,4 +84,7 @@ max-complexity = 8
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Async test functions run without needing a decorator on each one.
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"

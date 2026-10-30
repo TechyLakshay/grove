@@ -1,0 +1,94 @@
+"""Tests for the database tables and Alembic migrations, run against a real test database."""
+
+import pytest
+from alembic import command
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from grove.core.database import Channel, Conversation, Message, MessageRole, User
+from tests.conftest import make_alembic_config
+
+
+async def add_conversation(session: AsyncSession) -> Conversation:
+    """Save a fake user with one Telegram conversation."""
+    user = User(name="Test Owner", telegram_user_id=111)
+    session.add(user)
+    await session.flush()
+    conversation = Conversation(user_id=user.id, channel=Channel.TELEGRAM)
+    session.add(conversation)
+    await session.flush()
+    return conversation
+
+
+def test_migrations_match_table_classes(test_database_url: str) -> None:
+    """The migrations create exactly the tables defined in grove/core/database.py."""
+    # Fails if someone changed a table class but forgot `alembic revision --autogenerate`.
+    command.check(make_alembic_config(test_database_url))
+
+
+def test_migrations_can_be_undone_and_redone(test_database_url: str) -> None:
+    """Downgrading to an empty database and upgrading again both work."""
+    alembic_config = make_alembic_config(test_database_url)
+
+    command.downgrade(alembic_config, "base")
+    command.upgrade(alembic_config, "head")
+
+
+async def test_messages_are_saved_and_read_back(database_session: AsyncSession) -> None:
+    """Messages are stored with their role and get a creation time from the database."""
+    conversation = await add_conversation(database_session)
+    database_session.add_all(
+        [
+            Message(conversation_id=conversation.id, role=MessageRole.USER, content="Hi"),
+            Message(conversation_id=conversation.id, role=MessageRole.ASSISTANT, content="Hello!"),
+        ]
+    )
+    await database_session.commit()
+
+    messages = (await database_session.scalars(select(Message).order_by(Message.id))).all()
+
+    assert [(message.role, message.content) for message in messages] == [
+        (MessageRole.USER, "Hi"),
+        (MessageRole.ASSISTANT, "Hello!"),
+    ]
+    assert all(message.created_at is not None for message in messages)
+
+
+async def test_roles_are_stored_as_readable_text(database_session: AsyncSession) -> None:
+    """The role column holds "assistant", not the Python name "ASSISTANT"."""
+    conversation = await add_conversation(database_session)
+    database_session.add(
+        Message(conversation_id=conversation.id, role=MessageRole.ASSISTANT, content="Hello!")
+    )
+    await database_session.commit()
+
+    stored_role = await database_session.scalar(text("SELECT role FROM messages"))
+
+    assert stored_role == "assistant"
+
+
+async def test_deleting_a_conversation_deletes_its_messages(
+    database_session: AsyncSession,
+) -> None:
+    """Messages never outlive their conversation."""
+    conversation = await add_conversation(database_session)
+    database_session.add(
+        Message(conversation_id=conversation.id, role=MessageRole.USER, content="Hi")
+    )
+    await database_session.commit()
+
+    await database_session.delete(conversation)
+    await database_session.commit()
+
+    assert await database_session.scalar(text("SELECT count(*) FROM messages")) == 0
+
+
+async def test_telegram_user_id_is_unique(database_session: AsyncSession) -> None:
+    """Two users cannot share a Telegram account."""
+    database_session.add_all(
+        [User(name="First", telegram_user_id=222), User(name="Second", telegram_user_id=222)]
+    )
+
+    with pytest.raises(IntegrityError):
+        await database_session.commit()

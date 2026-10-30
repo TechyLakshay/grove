@@ -40,7 +40,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 1.8 Unit tests for adapters, routing, provider switching, and fallbacks (mock providers)
 
 ### Storage and API
-- [ ] 1.9 SQLAlchemy models + Alembic migration: `users`, `conversations`, `messages`
+- [x] 1.9 SQLAlchemy models + Alembic migration: `users`, `conversations`, `messages`
 - [ ] 1.10 FastAPI app with streaming `/chat` endpoint (SSE) using the router's `chat` model
 - [ ] 1.11 Save every message to the database; load recent history per conversation
 
