@@ -6,7 +6,16 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from grove.core.database import Channel, Conversation, Message, MessageRole, User
+from grove.core.database import (
+    Channel,
+    Conversation,
+    DatabaseUnavailableError,
+    Message,
+    MessageRole,
+    User,
+    check_database_connection,
+    create_database_engine,
+)
 from tests.conftest import make_alembic_config
 
 
@@ -92,3 +101,12 @@ async def test_telegram_user_id_is_unique(database_session: AsyncSession) -> Non
 
     with pytest.raises(IntegrityError):
         await database_session.commit()
+
+
+async def test_unreachable_database_gives_a_clear_error() -> None:
+    """A stopped Postgres is reported at startup with a hint on how to start it."""
+    # Port 1 on localhost has nothing listening, so the connection is refused at once.
+    engine = create_database_engine("postgresql+asyncpg://grove:fake-password@127.0.0.1:1/grove")
+
+    with pytest.raises(DatabaseUnavailableError, match="docker compose up -d"):
+        await check_database_connection(engine)

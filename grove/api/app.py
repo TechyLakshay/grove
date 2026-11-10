@@ -11,7 +11,11 @@ from fastapi import FastAPI
 from grove.api.chat import ChatService, chat_router
 from grove.bots.telegram import TelegramBot
 from grove.core.config import Settings, load_environment, load_settings
-from grove.core.database import create_database_engine, create_session_factory
+from grove.core.database import (
+    check_database_connection,
+    create_database_engine,
+    create_session_factory,
+)
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
 from grove.models.config import load_models_config
@@ -29,6 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     models_config = load_models_config(settings.models_config_path)
     model_router = ModelRouter(models_config, build_default_registry(), load_environment())
     engine = create_database_engine(settings.database_url)
+    await check_database_connection(engine)
     conversation_store = ConversationStore(create_session_factory(engine))
     chat_service = ChatService(conversation_store, model_router)
     app.state.chat_service = chat_service

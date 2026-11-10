@@ -4,7 +4,19 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, MetaData, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    MetaData,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -14,6 +26,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 MAX_NAME_LENGTH = 200
+DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
 
 # Fixed names for keys and indexes, so Alembic migrations stay readable and repeatable.
@@ -31,6 +44,10 @@ UpdatedAt = Annotated[
     datetime,
     mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
 ]
+
+
+class DatabaseUnavailableError(Exception):
+    """Grove cannot connect to Postgres."""
 
 
 class Channel(StrEnum):
@@ -115,3 +132,14 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     """Create the factory that opens database sessions."""
     # Keep loaded objects usable after commit instead of reloading them on next access.
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def check_database_connection(engine: AsyncEngine) -> None:
+    """Fail at startup with a clear message if Postgres cannot be reached."""
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except (OSError, OperationalError) as error:
+        raise DatabaseUnavailableError(
+            f"Cannot connect to Postgres. {DATABASE_DOWN_HINT} Details: {error}"
+        ) from error
