@@ -38,8 +38,9 @@ def format_memory_context(profile: PreferenceProfile, memories: list[Memory]) ->
         lines += [f"- {item.key}: {item.value}" for item in profile.current]
     if memories:
         lines += ["", "Relevant memories:"]
+        # Stored in UTC; shown in local time so "said on Wednesday" matches the owner's week.
         lines += [
-            f"- (learned {memory.created_at:{LEARNED_DATE_FORMAT}}) {memory.content}"
+            f"- (learned {memory.created_at.astimezone():{LEARNED_DATE_FORMAT}}) {memory.content}"
             for memory in memories
         ]
     return "\n".join(lines)
