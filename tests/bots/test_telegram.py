@@ -6,12 +6,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from grove.bots.telegram import (
+    FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
     PRIVATE_BOT_REPLY,
     TelegramBot,
     split_message,
 )
 from grove.core.database import Channel
+from grove.memory.preferences import Preference, PreferenceProfile
 
 OWNER_ID = 1001
 STRANGER_ID = 2002
@@ -42,6 +44,10 @@ class FakeChatService:
         self.received_messages.append(user_message)
         return self.reply_text
 
+    async def get_owner_id(self) -> int:
+        """Pretend the owner is user 1."""
+        return 1
+
 
 def make_update(user_id: int, text: str = "hi") -> SimpleNamespace:
     """A fake Telegram update with a message from the given user."""
@@ -57,9 +63,49 @@ def sent_replies(update: SimpleNamespace) -> list[str]:
     return [call.args[0] for call in update.message.reply_text.call_args_list]
 
 
-def make_bot(chat_service: FakeChatService, owner_id: int | None = OWNER_ID) -> TelegramBot:
-    """A bot wired to the fake chat service."""
-    return TelegramBot(FAKE_TOKEN, owner_id, chat_service)
+class FakeMemoryService:
+    """Stands in for MemoryService with one preference and one memory."""
+
+    def __init__(self) -> None:
+        """Start with a known preference and memory."""
+        self.profile = PreferenceProfile(current=[Preference(key="drink", value="tea")])
+        self.memories = [SimpleNamespace(id=7, content="Owner's sister lives in Pune")]
+
+    async def get_profile(self) -> PreferenceProfile:
+        """Return the fake profile."""
+        return self.profile
+
+    async def recent_memories(self, user_id: int) -> list[SimpleNamespace]:
+        """Return the fake memories."""
+        return self.memories
+
+    async def forget_memory(self, user_id: int, memory_id: int) -> bool:
+        """Forget a memory if the ID matches."""
+        found = any(memory.id == memory_id for memory in self.memories)
+        self.memories = [memory for memory in self.memories if memory.id != memory_id]
+        return found
+
+    async def forget_preference(self, key: str) -> bool:
+        """Forget a preference if the key matches."""
+        found = self.profile.find(key) is not None
+        self.profile = PreferenceProfile(
+            current=[item for item in self.profile.current if item.key != key]
+        )
+        return found
+
+
+def make_bot(
+    chat_service: FakeChatService,
+    owner_id: int | None = OWNER_ID,
+    memory_service: FakeMemoryService | None = None,
+) -> TelegramBot:
+    """A bot wired to the fake services."""
+    return TelegramBot(FAKE_TOKEN, owner_id, chat_service, memory_service or FakeMemoryService())
+
+
+def with_args(*args: str) -> SimpleNamespace:
+    """A fake handler context carrying command arguments, like `/forget drink`."""
+    return SimpleNamespace(args=list(args))
 
 
 async def test_owner_message_gets_the_model_reply() -> None:
@@ -128,3 +174,58 @@ async def test_long_reply_is_sent_in_pieces() -> None:
 def test_split_message(text: str, limit: int, expected: list[str]) -> None:
     """Text is split at line breaks when possible, otherwise at the limit."""
     assert split_message(text, limit=limit) == expected
+
+
+async def test_memory_command_lists_what_grove_knows() -> None:
+    """/memory shows preferences and numbered memories."""
+    update = make_update(OWNER_ID, "/memory")
+
+    await make_bot(FakeChatService()).handle_memory(update, None)
+
+    overview = sent_replies(update)[0]
+    assert "- drink: tea" in overview
+    assert "#7 Owner's sister lives in Pune" in overview
+
+
+async def test_forget_by_number_removes_a_memory() -> None:
+    """/forget 7 deletes memory #7."""
+    memory_service = FakeMemoryService()
+    update = make_update(OWNER_ID, "/forget 7")
+
+    await make_bot(FakeChatService(), memory_service=memory_service).handle_forget(
+        update, with_args("7")
+    )
+
+    assert memory_service.memories == []
+    assert "forgotten memory #7" in sent_replies(update)[0]
+
+
+async def test_forget_by_key_removes_a_preference() -> None:
+    """/forget drink deletes the drink preference."""
+    memory_service = FakeMemoryService()
+    update = make_update(OWNER_ID, "/forget drink")
+
+    await make_bot(FakeChatService(), memory_service=memory_service).handle_forget(
+        update, with_args("drink")
+    )
+
+    assert memory_service.profile.current == []
+    assert "forgotten your preference 'drink'" in sent_replies(update)[0]
+
+
+async def test_forget_without_argument_explains_usage() -> None:
+    """/forget on its own tells the owner how to use it."""
+    update = make_update(OWNER_ID, "/forget")
+
+    await make_bot(FakeChatService()).handle_forget(update, with_args())
+
+    assert sent_replies(update) == [FORGET_USAGE_REPLY]
+
+
+async def test_stranger_cannot_read_memories() -> None:
+    """Only the owner can see what Grove remembers."""
+    update = make_update(STRANGER_ID, "/memory")
+
+    await make_bot(FakeChatService()).handle_memory(update, None)
+
+    assert sent_replies(update) == [PRIVATE_BOT_REPLY]

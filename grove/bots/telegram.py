@@ -9,12 +9,25 @@ from telegram.constants import ChatAction, MessageLimit
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from grove.api.chat import ChatService
-from grove.core.database import Channel
+from grove.core.database import Channel, Memory
 from grove.core.logging import get_logger
+from grove.memory.preferences import PreferenceProfile
+from grove.memory.service import MemoryService
 
 logger = get_logger(__name__)
 
-WELCOME_REPLY = "Hi, I'm Grove. Send me a message to chat. Use /new to start a fresh conversation."
+WELCOME_REPLY = (
+    "Hi, I'm Grove. Send me a message to chat.\n"
+    "/new starts a fresh conversation, /memory shows what I remember, "
+    "/forget removes something."
+)
+NOTHING_REMEMBERED_REPLY = "I don't remember anything about you yet."
+FORGET_USAGE_REPLY = (
+    "Tell me what to forget: /forget <preference key> (e.g. /forget reply_length) "
+    "or /forget <memory number> from /memory."
+)
+FORGOTTEN_REPLY = "Done, I've forgotten {item}."
+NOT_FOUND_REPLY = "I couldn't find {item} to forget."
 NEW_CONVERSATION_REPLY = "Started a new conversation."
 PRIVATE_BOT_REPLY = "Sorry, this is a private bot."
 OWNER_SETUP_REPLY = (
@@ -40,16 +53,40 @@ def split_message(text: str, limit: int = MessageLimit.MAX_TEXT_LENGTH) -> list[
     return pieces
 
 
+def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -> str:
+    """Describe what Grove remembers, with numbers the owner can pass to /forget."""
+    if not profile.current and not memories:
+        return NOTHING_REMEMBERED_REPLY
+    lines = ["Here's what I remember about you."]
+    if profile.current:
+        lines += ["", "Preferences:"]
+        lines += [f"- {item.key}: {item.value}" for item in profile.current]
+    if memories:
+        lines += ["", "Recent memories:"]
+        lines += [f"#{memory.id} {memory.content}" for memory in memories]
+    lines += ["", "Use /forget <key> or /forget <number> to remove something."]
+    return "\n".join(lines)
+
+
 class TelegramBot:
     """Receives the owner's Telegram messages and answers them through ChatService."""
 
-    def __init__(self, token: str, owner_id: int | None, chat_service: ChatService) -> None:
+    def __init__(
+        self,
+        token: str,
+        owner_id: int | None,
+        chat_service: ChatService,
+        memory_service: MemoryService,
+    ) -> None:
         """Set up the bot and its handlers. Nothing connects to Telegram until `start()`."""
         self._owner_id = owner_id
         self._chat_service = chat_service
+        self._memory_service = memory_service
         self._application = Application.builder().token(token).build()
         self._application.add_handler(CommandHandler("start", self.handle_start))
         self._application.add_handler(CommandHandler("new", self.handle_new))
+        self._application.add_handler(CommandHandler("memory", self.handle_memory))
+        self._application.add_handler(CommandHandler("forget", self.handle_forget))
         text_messages = filters.TEXT & ~filters.COMMAND
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
         self._application.add_error_handler(self.handle_error)
@@ -79,6 +116,34 @@ class TelegramBot:
             return
         await self._chat_service.start_new_conversation(Channel.TELEGRAM)
         await update.message.reply_text(NEW_CONVERSATION_REPLY)
+
+    async def handle_memory(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """Show the owner's preferences and recent memories."""
+        if await self._reject_if_not_owner(update):
+            return
+        owner_id = await self._chat_service.get_owner_id()
+        profile = await self._memory_service.get_profile()
+        memories = await self._memory_service.recent_memories(owner_id)
+        for piece in split_message(format_memory_overview(profile, memories)):
+            await update.message.reply_text(piece)
+
+    async def handle_forget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Forget a memory by its number, or a preference by its key."""
+        if await self._reject_if_not_owner(update):
+            return
+        target = " ".join(context.args or []).strip().lstrip("#")
+        if not target:
+            await update.message.reply_text(FORGET_USAGE_REPLY)
+            return
+        if target.isdigit():
+            owner_id = await self._chat_service.get_owner_id()
+            forgotten = await self._memory_service.forget_memory(owner_id, int(target))
+            item = f"memory #{target}"
+        else:
+            forgotten = await self._memory_service.forget_preference(target)
+            item = f"your preference '{target}'"
+        reply = FORGOTTEN_REPLY if forgotten else NOT_FOUND_REPLY
+        await update.message.reply_text(reply.format(item=item))
 
     async def handle_message(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Answer a text message from the owner."""

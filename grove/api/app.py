@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         MemoryExtractor(model_router, memory_service),
     )
     app.state.chat_service = chat_service
-    telegram_bot = build_telegram_bot(settings, chat_service)
+    telegram_bot = build_telegram_bot(settings, chat_service, memory_service)
     if telegram_bot is not None:
         await telegram_bot.start()
     logger.info("grove_started", environment=settings.app_env)
@@ -60,13 +60,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await engine.dispose()
 
 
-def build_telegram_bot(settings: Settings, chat_service: ChatService) -> TelegramBot | None:
+def build_telegram_bot(
+    settings: Settings, chat_service: ChatService, memory_service: MemoryService
+) -> TelegramBot | None:
     """Create the Telegram bot, or return None when no bot token is set."""
     if settings.telegram_bot_token is None:
         logger.info("telegram_bot_disabled", reason="TELEGRAM_BOT_TOKEN is not set")
         return None
     token = settings.telegram_bot_token.get_secret_value()
-    return TelegramBot(token, settings.telegram_owner_id, chat_service)
+    return TelegramBot(token, settings.telegram_owner_id, chat_service, memory_service)
 
 
 def create_app() -> FastAPI:

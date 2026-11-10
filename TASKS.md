@@ -65,8 +65,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 2.7 Conflict handling: same preference key → update value, move old value to a `## History` section
 - [x] 2.8 Run extraction asynchronously (background task for now; moves to Arq in Phase 4)
 - [x] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
-- [ ] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
-- [ ] 2.11 Tests: extraction parsing, conflict updates, retrieval relevance on sample data
+- [x] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
+- [x] 2.11 Tests: extraction parsing, conflict updates, retrieval relevance on sample data
 
 **Done when:** you mention a preference once, and a new conversation uses it without reminders.
 
