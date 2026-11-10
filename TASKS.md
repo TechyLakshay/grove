@@ -56,9 +56,9 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 **Goal:** Grove remembers you across conversations. (Own code: memories in Postgres, preferences in `grove_data/preferences.md` — no LangGraph Store.)
 
-- [ ] 2.1 Enable pgvector extension via Alembic migration
-- [ ] 2.2 Embedding helper using the router's `embedding` model
-- [ ] 2.3 `memories` table: id, user_id, content, embedding, type (episodic/semantic), source, created_at
+- [x] 2.1 Enable pgvector extension via Alembic migration
+- [x] 2.2 Embedding helper using the router's `embedding` model
+- [x] 2.3 `memories` table: id, user_id, content, embedding, type (episodic/semantic), source, created_at
 - [ ] 2.4 `grove_data/preferences.md`: one line per preference (key, value, confidence, date); read/write helpers with atomic save
 - [ ] 2.5 `MemoryService` with: `add_memory`, `search_memories(query, k)`, `get_profile`, `upsert_preference`, `forget`
 - [ ] 2.6 Memory extraction: after each conversation, the `extraction` model outputs new facts/preferences as JSON, validated with Pydantic (retry on invalid output)

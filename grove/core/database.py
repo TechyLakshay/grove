@@ -4,6 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     DateTime,
@@ -28,6 +29,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 MAX_NAME_LENGTH = 200
 DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
+# Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
+# pgvector's fast HNSW index supports at most 2000 dimensions.
+EMBEDDING_DIMENSIONS = 1536
 
 # Fixed names for keys and indexes, so Alembic migrations stay readable and repeatable.
 NAMING_CONVENTION = {
@@ -106,6 +110,15 @@ class Conversation(Base):
     updated_at: Mapped[UpdatedAt]
 
 
+class MemoryKind(StrEnum):
+    """What a memory is about."""
+
+    # A lasting fact, e.g. "Owner's sister lives in Pune".
+    FACT = "fact"
+    # Something that happened at a point in time, e.g. "Owner had an interview on 3 Nov".
+    EVENT = "event"
+
+
 class Message(Base):
     """One message in a conversation."""
 
@@ -119,6 +132,32 @@ class Message(Base):
     conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
     role: Mapped[MessageRole] = mapped_column(enum_column(MessageRole))
     content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+
+
+class Memory(Base):
+    """Something Grove learned about its owner, stored with an embedding for search."""
+
+    __tablename__ = "memories"
+    # HNSW makes "find the most similar memories" fast; cosine matches how embeddings are compared.
+    __table_args__ = (
+        Index(
+            "ix_memories_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    kind: Mapped[MemoryKind] = mapped_column(enum_column(MemoryKind))
+    # The message it was learned from; kept even if that message is later deleted.
+    source_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL")
+    )
     created_at: Mapped[CreatedAt]
 
 

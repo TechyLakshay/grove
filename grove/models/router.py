@@ -68,6 +68,14 @@ class ModelRouter:
             if text:
                 yield text
 
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        """Turn texts into vectors for storing, one vector per text."""
+        return await self.get_embeddings().aembed_documents(list(texts))
+
+    async def embed_query(self, text: str) -> list[float]:
+        """Turn a search query into a vector to compare with stored ones."""
+        return await self.get_embeddings().aembed_query(text)
+
     def get_embeddings(self) -> Embeddings:
         """Return the embeddings model, building it on first use."""
         if self._embeddings is None:

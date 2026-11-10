@@ -7,9 +7,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from grove.core.database import (
+    EMBEDDING_DIMENSIONS,
     Channel,
     Conversation,
     DatabaseUnavailableError,
+    Memory,
+    MemoryKind,
     Message,
     MessageRole,
     User,
@@ -110,3 +113,34 @@ async def test_unreachable_database_gives_a_clear_error() -> None:
 
     with pytest.raises(DatabaseUnavailableError, match="docker compose up -d"):
         await check_database_connection(engine)
+
+
+def make_vector(*leading_values: float) -> list[float]:
+    """A full-size embedding that starts with the given values and is zero after them."""
+    return [*leading_values, *[0.0] * (EMBEDDING_DIMENSIONS - len(leading_values))]
+
+
+async def test_memories_are_found_by_similarity(database_session: AsyncSession) -> None:
+    """Ordering by cosine distance puts the memory closest to the query first."""
+    conversation = await add_conversation(database_session)
+    contents_and_vectors = [
+        ("likes tea", make_vector(1.0, 0.0)),
+        ("lives in Pune", make_vector(0.0, 1.0)),
+        ("likes green tea", make_vector(0.9, 0.1)),
+    ]
+    database_session.add_all(
+        Memory(
+            user_id=conversation.user_id, content=content, embedding=vector, kind=MemoryKind.FACT
+        )
+        for content, vector in contents_and_vectors
+    )
+    await database_session.commit()
+
+    query_vector = make_vector(1.0, 0.05)
+    closest_first = select(Memory.content).order_by(Memory.embedding.cosine_distance(query_vector))
+
+    assert (await database_session.scalars(closest_first)).all() == [
+        "likes tea",
+        "likes green tea",
+        "lives in Pune",
+    ]
