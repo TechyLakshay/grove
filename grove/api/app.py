@@ -18,6 +18,9 @@ from grove.core.database import (
 )
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
+from grove.memory.extraction import MemoryExtractor
+from grove.memory.preferences import PreferenceFile
+from grove.memory.service import MemoryService
 from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
@@ -34,8 +37,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     model_router = ModelRouter(models_config, build_default_registry(), load_environment())
     engine = create_database_engine(settings.database_url)
     await check_database_connection(engine)
-    conversation_store = ConversationStore(create_session_factory(engine))
-    chat_service = ChatService(conversation_store, model_router)
+    session_factory = create_session_factory(engine)
+    memory_service = MemoryService(
+        session_factory, model_router, PreferenceFile(settings.grove_data_path)
+    )
+    chat_service = ChatService(
+        ConversationStore(session_factory),
+        model_router,
+        memory_service,
+        MemoryExtractor(model_router, memory_service),
+    )
     app.state.chat_service = chat_service
     telegram_bot = build_telegram_bot(settings, chat_service)
     if telegram_bot is not None:
@@ -44,6 +55,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     if telegram_bot is not None:
         await telegram_bot.stop()
+    # Let running extractions finish, so nothing learned from the last messages is lost.
+    await chat_service.wait_for_background_tasks()
     await engine.dispose()
 
 

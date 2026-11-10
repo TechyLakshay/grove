@@ -63,8 +63,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 2.5 `MemoryService` with: `add_memory`, `search_memories(query, k)`, `get_profile`, `upsert_preference`, `forget`
 - [x] 2.6 Memory extraction: after each conversation, the `extraction` model outputs new facts/preferences as JSON, validated with Pydantic (retry on invalid output)
 - [x] 2.7 Conflict handling: same preference key → update value, move old value to a `## History` section
-- [ ] 2.8 Run extraction asynchronously (background task for now; moves to Arq in Phase 4)
-- [ ] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
+- [x] 2.8 Run extraction asynchronously (background task for now; moves to Arq in Phase 4)
+- [x] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
 - [ ] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
 - [ ] 2.11 Tests: extraction parsing, conflict updates, retrieval relevance on sample data
 

@@ -108,3 +108,26 @@ async def test_wrong_embedding_size_gives_a_clear_error(
 
     with pytest.raises(EmbeddingSizeError, match="1536"):
         await service.add_memory(owner_id, "Owner drinks tea", MemoryKind.FACT)
+
+
+async def test_context_has_preferences_and_the_relevant_memory(
+    memory_service: MemoryService, owner_id: int
+) -> None:
+    """The prompt section lists preferences and puts the matching memory first, with its date."""
+    await memory_service.upsert_preference(Preference(key="reply_length", value="short"))
+    await memory_service.add_memory(owner_id, "Owner's sister lives in Pune", MemoryKind.FACT)
+    await memory_service.add_memory(owner_id, "Owner drinks green tea", MemoryKind.FACT)
+
+    context = await memory_service.build_context(owner_id, "Which tea should I buy?")
+
+    assert "- reply_length: short" in context
+    relevant_section = context.split("Relevant memories:")[1]
+    assert relevant_section.strip().splitlines()[0].endswith("Owner drinks green tea")
+    assert "(learned " in relevant_section
+
+
+async def test_context_is_none_when_nothing_is_known(
+    memory_service: MemoryService, owner_id: int
+) -> None:
+    """With no preferences and no memories, nothing is added to the prompt."""
+    assert await memory_service.build_context(owner_id, "hello") is None

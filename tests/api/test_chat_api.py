@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,13 +13,16 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.api.app import create_app
-from grove.api.chat import ChatService
-from grove.core.database import Channel
+from grove.api.chat import ChatService, build_chat_turns
+from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
+from grove.memory.preferences import PreferenceFile
+from grove.memory.service import MemoryService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
+from tests.fakes import KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 
@@ -62,17 +66,55 @@ def make_models_config() -> ModelsConfig:
     )
 
 
+class RecordingExtractor:
+    """Stands in for MemoryExtractor and records each exchange it was asked to learn from."""
+
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        self.exchanges: list[tuple[str, str]] = []
+
+    async def learn_from_exchange(
+        self,
+        user_id: int,
+        user_message: str,
+        assistant_reply: str,
+        source_message_id: int | None = None,
+    ) -> None:
+        """Record the exchange instead of calling a model."""
+        self.exchanges.append((user_message, assistant_reply))
+
+
 @pytest.fixture
-async def client(
+def extractor() -> RecordingExtractor:
+    """A memory extractor that only records what it receives."""
+    return RecordingExtractor()
+
+
+@pytest.fixture
+def chat_service(
     database_session_factory: async_sessionmaker[AsyncSession],
+    extractor: RecordingExtractor,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[httpx.AsyncClient]:
-    """An HTTP client for the app, wired to the test database and the echo model."""
+) -> ChatService:
+    """A ChatService on the test database with the echo model and fake embeddings."""
     monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: EchoChatModel())
+    monkeypatch.setattr(
+        router_module, "init_embeddings", lambda *_, **__: KeywordEmbeddings(["tea"])
+    )
     model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
+    memory_service = MemoryService(database_session_factory, model_router, PreferenceFile(tmp_path))
+    return ChatService(
+        ConversationStore(database_session_factory), model_router, memory_service, extractor
+    )
+
+
+@pytest.fixture
+async def client(chat_service: ChatService) -> AsyncIterator[httpx.AsyncClient]:
+    """An HTTP client for the app, wired to the test chat service."""
     app = create_app()
     # Set the service directly instead of running startup, which would read the real .env.
-    app.state.chat_service = ChatService(ConversationStore(database_session_factory), model_router)
+    app.state.chat_service = chat_service
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
@@ -156,15 +198,24 @@ async def test_health_says_ok(client: httpx.AsyncClient) -> None:
     assert response.json() == {"status": "ok"}
 
 
-@pytest.fixture
-def chat_service(
-    database_session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> ChatService:
-    """A ChatService on the test database with the echo model."""
-    monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: EchoChatModel())
-    model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
-    return ChatService(ConversationStore(database_session_factory), model_router)
+async def test_each_exchange_is_sent_for_learning(
+    client: httpx.AsyncClient, chat_service: ChatService, extractor: RecordingExtractor
+) -> None:
+    """After the reply, the exchange goes to memory extraction in the background."""
+    await send_chat(client, {"message": "hello"})
+    await chat_service.wait_for_background_tasks()
+
+    assert extractor.exchanges == [("hello", "got 2 messages, last: hello")]
+
+
+def test_memory_goes_into_the_single_system_prompt() -> None:
+    """What Grove remembers is added to the one system message, before the history."""
+    turns = build_chat_turns("Preferences:\n- drink: tea", [])
+
+    assert len(turns) == 1
+    assert turns[0].role == MessageRole.SYSTEM
+    assert turns[0].content.startswith("You are Grove")
+    assert turns[0].content.endswith("- drink: tea")
 
 
 async def test_latest_conversation_is_continued(chat_service: ChatService) -> None:

@@ -1,21 +1,29 @@
-"""The `/chat` endpoint: streams the model's reply and saves the conversation."""
+"""The `/chat` endpoint: streams the model's reply, using and growing long-term memory."""
 
+import asyncio
 from collections.abc import AsyncIterable, AsyncIterator
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
-from grove.core.database import Channel, MessageRole
+from grove.core.database import Channel, Message, MessageRole
+from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
+from grove.memory.extraction import MemoryExtractor
+from grove.memory.service import MemoryService
 from grove.models.config import TaskType
 from grove.models.router import ChatTurn, ModelRouter
 
+logger = get_logger(__name__)
+
 SYSTEM_PROMPT = (
     "You are Grove, a personal AI assistant for your owner. "
-    "Answer clearly and briefly. If you do not know something, say so."
+    "Answer clearly and briefly. If you do not know something, say so. Today is {today}."
 )
+TODAY_FORMAT = "%A, %Y-%m-%d"
 MAX_MESSAGE_LENGTH = 8000
 
 
@@ -26,13 +34,39 @@ class ChatRequest(BaseModel):
     conversation_id: int | None = None
 
 
-class ChatService:
-    """Runs one chat turn: save the message, ask the model with history, save the reply."""
+def build_chat_turns(memory_context: str | None, history: list[Message]) -> list[ChatTurn]:
+    """Put together the system prompt, what Grove remembers, and the recent messages."""
+    system_prompt = SYSTEM_PROMPT.format(today=date.today().strftime(TODAY_FORMAT))
+    # One system message: some providers reject a second one later in the list.
+    if memory_context is not None:
+        system_prompt = f"{system_prompt}\n\n{memory_context}"
+    turns = [ChatTurn(role=MessageRole.SYSTEM, content=system_prompt)]
+    turns += [ChatTurn(role=message.role, content=message.content) for message in history]
+    return turns
 
-    def __init__(self, conversation_store: ConversationStore, model_router: ModelRouter) -> None:
-        """Use the given store for history and router for the model."""
+
+class ChatService:
+    """Runs one chat turn: recall memories, reply with history, then learn from the exchange."""
+
+    def __init__(
+        self,
+        conversation_store: ConversationStore,
+        model_router: ModelRouter,
+        memory_service: MemoryService,
+        memory_extractor: MemoryExtractor,
+    ) -> None:
+        """Use the given store for history, router for the model, and services for memory."""
         self._conversation_store = conversation_store
         self._model_router = model_router
+        self._memory_service = memory_service
+        self._memory_extractor = memory_extractor
+        # Running extractions; kept here so Python does not garbage-collect them mid-run.
+        self._background_tasks: set[asyncio.Task[object]] = set()
+
+    async def get_owner_id(self) -> int:
+        """Return the owner's user ID."""
+        owner = await self._conversation_store.get_or_create_owner()
+        return owner.id
 
     async def open_conversation(self, conversation_id: int | None, channel: Channel) -> int:
         """Return the ID of an existing conversation, or start a new one for the owner."""
@@ -60,11 +94,16 @@ class ChatService:
         return "".join([text async for text in self.stream_reply(conversation_id, user_message)])
 
     async def stream_reply(self, conversation_id: int, user_message: str) -> AsyncIterator[str]:
-        """Yield the reply piece by piece, then save it once it is complete."""
-        await self._conversation_store.add_message(conversation_id, MessageRole.USER, user_message)
+        """Yield the reply piece by piece, save it, then learn from the exchange in background."""
+        conversation = await self._conversation_store.get_conversation(conversation_id)
+        saved_message = await self._conversation_store.add_message(
+            conversation_id, MessageRole.USER, user_message
+        )
+        memory_context = await self._memory_service.build_context(
+            conversation.user_id, user_message
+        )
         history = await self._conversation_store.recent_messages(conversation_id)
-        turns = [ChatTurn(role=MessageRole.SYSTEM, content=SYSTEM_PROMPT)]
-        turns += [ChatTurn(role=message.role, content=message.content) for message in history]
+        turns = build_chat_turns(memory_context, history)
 
         reply_parts: list[str] = []
         async for text in self._model_router.stream_reply(TaskType.CHAT, turns):
@@ -73,6 +112,31 @@ class ChatService:
         # Only a complete reply is saved; if the stream breaks, the history stays clean.
         reply = "".join(reply_parts)
         await self._conversation_store.add_message(conversation_id, MessageRole.ASSISTANT, reply)
+        self._learn_in_background(conversation.user_id, user_message, reply, saved_message.id)
+
+    async def wait_for_background_tasks(self) -> None:
+        """Wait for running memory extractions, e.g. before shutdown or in tests."""
+        if self._background_tasks:
+            await asyncio.gather(*self._background_tasks, return_exceptions=True)
+
+    def _learn_in_background(
+        self, user_id: int, user_message: str, reply: str, source_message_id: int
+    ) -> None:
+        """Start memory extraction without making the owner wait for it."""
+        task = asyncio.create_task(
+            self._memory_extractor.learn_from_exchange(
+                user_id, user_message, reply, source_message_id
+            )
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._finish_background_task)
+
+    def _finish_background_task(self, task: asyncio.Task[object]) -> None:
+        """Forget a finished extraction and log it if it failed."""
+        self._background_tasks.discard(task)
+        # A failed extraction only means nothing was learned; the reply was already sent.
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("memory_extraction_failed", error=repr(task.exception()))
 
 
 def get_chat_service(request: Request) -> ChatService:
