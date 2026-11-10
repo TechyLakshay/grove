@@ -45,8 +45,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 1.11 Save every message to the database; load recent history per conversation
 
 ### Interface
-- [ ] 1.12 Create Telegram bot via BotFather; implement bot in `grove/bots/telegram.py` calling `/chat`
-- [ ] 1.13 Restrict the bot to the owner's Telegram user ID
+- [x] 1.12 Create Telegram bot via BotFather; implement bot in `grove/bots/telegram.py` (runs inside the API process and calls `ChatService` directly)
+- [x] 1.13 Restrict the bot to the owner's Telegram user ID
 
 **Done when:** you chat through Telegram, switch providers/models (e.g. OpenAI → Groq) by editing `models.yaml`, and history survives a restart.
 
