@@ -21,6 +21,7 @@ from grove.memory.conversations import ConversationStore
 from grove.memory.extraction import MemoryExtractor
 from grove.memory.preferences import PreferenceFile
 from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService
 from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
@@ -41,14 +42,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     memory_service = MemoryService(
         session_factory, model_router, PreferenceFile(settings.grove_data_path)
     )
+    task_service = TaskService(session_factory)
     chat_service = ChatService(
         ConversationStore(session_factory),
         model_router,
         memory_service,
-        MemoryExtractor(model_router, memory_service),
+        task_service,
+        MemoryExtractor(model_router, memory_service, task_service),
     )
     app.state.chat_service = chat_service
-    telegram_bot = build_telegram_bot(settings, chat_service, memory_service)
+    telegram_bot = build_telegram_bot(settings, chat_service, memory_service, task_service)
     if telegram_bot is not None:
         await telegram_bot.start()
     logger.info("grove_started", environment=settings.app_env)
@@ -61,14 +64,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def build_telegram_bot(
-    settings: Settings, chat_service: ChatService, memory_service: MemoryService
+    settings: Settings,
+    chat_service: ChatService,
+    memory_service: MemoryService,
+    task_service: TaskService,
 ) -> TelegramBot | None:
     """Create the Telegram bot, or return None when no bot token is set."""
     if settings.telegram_bot_token is None:
         logger.info("telegram_bot_disabled", reason="TELEGRAM_BOT_TOKEN is not set")
         return None
     token = settings.telegram_bot_token.get_secret_value()
-    return TelegramBot(token, settings.telegram_owner_id, chat_service, memory_service)
+    return TelegramBot(
+        token, settings.telegram_owner_id, chat_service, memory_service, task_service
+    )
 
 
 def create_app() -> FastAPI:

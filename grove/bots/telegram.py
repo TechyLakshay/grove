@@ -17,14 +17,19 @@ from grove.core.database import Channel, Memory
 from grove.core.logging import get_logger
 from grove.memory.preferences import PreferenceProfile
 from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService, format_task
 
 logger = get_logger(__name__)
 
 WELCOME_REPLY = (
     "Hi, I'm Grove. Send me a message to chat.\n"
     "/new starts a fresh conversation, /memory shows what I remember, "
-    "/forget removes something."
+    "/forget removes something, /tasks lists your open tasks."
 )
+NO_OPEN_TASKS_REPLY = "No open tasks. Tell me what you need to do and I'll keep track."
+TASK_NUMBER_USAGE_REPLY = "Tell me which task by its number from /tasks, e.g. /{command} 3."
+TASK_CLOSED_REPLY = "{verb} #{task_id}."
+TASK_NOT_FOUND_REPLY = "I couldn't find an open task #{task_id}."
 NOTHING_REMEMBERED_REPLY = "I don't remember anything about you yet."
 FORGET_USAGE_REPLY = (
     "Tell me what to forget: /forget <preference key> (e.g. /forget reply_length) "
@@ -101,16 +106,21 @@ class TelegramBot:
         owner_id: int | None,
         chat_service: ChatService,
         memory_service: MemoryService,
+        task_service: TaskService,
     ) -> None:
         """Set up the bot and its handlers. Nothing connects to Telegram until `start()`."""
         self._owner_id = owner_id
         self._chat_service = chat_service
         self._memory_service = memory_service
+        self._task_service = task_service
         self._application = Application.builder().token(token).build()
         self._application.add_handler(CommandHandler("start", self.handle_start))
         self._application.add_handler(CommandHandler("new", self.handle_new))
         self._application.add_handler(CommandHandler("memory", self.handle_memory))
         self._application.add_handler(CommandHandler("forget", self.handle_forget))
+        self._application.add_handler(CommandHandler("tasks", self.handle_tasks))
+        self._application.add_handler(CommandHandler("done", self.handle_done))
+        self._application.add_handler(CommandHandler("drop", self.handle_drop))
         text_messages = filters.TEXT & ~filters.COMMAND
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
         self._application.add_error_handler(self.handle_error)
@@ -168,6 +178,49 @@ class TelegramBot:
             item = f"your preference '{target}'"
         reply = FORGOTTEN_REPLY if forgotten else NOT_FOUND_REPLY
         await update.message.reply_text(reply.format(item=item))
+
+    async def handle_tasks(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """List the owner's open tasks."""
+        if await self._reject_if_not_owner(update):
+            return
+        owner_id = await self._chat_service.get_owner_id()
+        tasks = await self._task_service.open_tasks(owner_id)
+        if not tasks:
+            await update.message.reply_text(NO_OPEN_TASKS_REPLY)
+            return
+        lines = ["Your open tasks:"] + [format_task(task) for task in tasks]
+        lines.append("Use /done <number> when one is finished, or /drop <number> to remove it.")
+        for piece in split_message("\n".join(lines)):
+            await update.message.reply_text(piece)
+
+    async def handle_done(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Mark a task done by its number."""
+        await self._close_task(update, context, "done")
+
+    async def handle_drop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Cancel a task by its number."""
+        await self._close_task(update, context, "drop")
+
+    async def _close_task(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, command: str
+    ) -> None:
+        """Handle /done and /drop: check the number, then close that task."""
+        if await self._reject_if_not_owner(update):
+            return
+        argument = " ".join(context.args or []).strip().lstrip("#")
+        if not argument.isdigit():
+            await update.message.reply_text(TASK_NUMBER_USAGE_REPLY.format(command=command))
+            return
+        task_id = int(argument)
+        owner_id = await self._chat_service.get_owner_id()
+        if command == "done":
+            closed = await self._task_service.complete_task(owner_id, task_id)
+            verb = "Nice work, marked done"
+        else:
+            closed = await self._task_service.cancel_task(owner_id, task_id)
+            verb = "Removed"
+        reply = TASK_CLOSED_REPLY if closed else TASK_NOT_FOUND_REPLY
+        await update.message.reply_text(reply.format(verb=verb, task_id=task_id))
 
     async def handle_message(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Answer a text message from the owner."""

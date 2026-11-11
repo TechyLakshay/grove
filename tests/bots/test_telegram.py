@@ -10,6 +10,7 @@ from telegram.error import BadRequest
 from grove.bots.telegram import (
     FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
+    NO_OPEN_TASKS_REPLY,
     PRIVATE_BOT_REPLY,
     TELEGRAM_PIECE_LENGTH,
     TelegramBot,
@@ -98,13 +99,53 @@ class FakeMemoryService:
         return found
 
 
+class FakeTaskService:
+    """Stands in for TaskService with two open tasks."""
+
+    def __init__(self) -> None:
+        """Start with two open tasks."""
+        self.tasks = [
+            SimpleNamespace(id=3, title="Finish the demo site", due="by Friday"),
+            SimpleNamespace(id=4, title="Book train to Mohali", due=None),
+        ]
+        self.completed: list[int] = []
+        self.cancelled: list[int] = []
+
+    async def open_tasks(self, user_id: int) -> list[SimpleNamespace]:
+        """Return the open tasks."""
+        return self.tasks
+
+    async def complete_task(self, user_id: int, task_id: int) -> bool:
+        """Record a completion if the task is open."""
+        return self._close(task_id, self.completed)
+
+    async def cancel_task(self, user_id: int, task_id: int) -> bool:
+        """Record a cancellation if the task is open."""
+        return self._close(task_id, self.cancelled)
+
+    def _close(self, task_id: int, closed_ids: list[int]) -> bool:
+        """Move an open task into the given list."""
+        if all(task.id != task_id for task in self.tasks):
+            return False
+        self.tasks = [task for task in self.tasks if task.id != task_id]
+        closed_ids.append(task_id)
+        return True
+
+
 def make_bot(
     chat_service: FakeChatService,
     owner_id: int | None = OWNER_ID,
     memory_service: FakeMemoryService | None = None,
+    task_service: FakeTaskService | None = None,
 ) -> TelegramBot:
     """A bot wired to the fake services."""
-    return TelegramBot(FAKE_TOKEN, owner_id, chat_service, memory_service or FakeMemoryService())
+    return TelegramBot(
+        FAKE_TOKEN,
+        owner_id,
+        chat_service,
+        memory_service or FakeMemoryService(),
+        task_service or FakeTaskService(),
+    )
 
 
 def with_args(*args: str) -> SimpleNamespace:
@@ -275,3 +316,61 @@ async def test_stranger_cannot_read_memories() -> None:
     await make_bot(FakeChatService()).handle_memory(update, None)
 
     assert sent_replies(update) == [PRIVATE_BOT_REPLY]
+
+
+async def test_tasks_command_lists_open_tasks() -> None:
+    """/tasks shows each open task with its number and due date."""
+    update = make_update(OWNER_ID, "/tasks")
+
+    await make_bot(FakeChatService()).handle_tasks(update, None)
+
+    listing = sent_replies(update)[0]
+    assert "#3 Finish the demo site (due: by Friday)" in listing
+    assert "#4 Book train to Mohali" in listing
+
+
+async def test_tasks_command_with_nothing_open() -> None:
+    """/tasks says so when there is nothing to do."""
+    task_service = FakeTaskService()
+    task_service.tasks = []
+    update = make_update(OWNER_ID, "/tasks")
+
+    await make_bot(FakeChatService(), task_service=task_service).handle_tasks(update, None)
+
+    assert sent_replies(update) == [NO_OPEN_TASKS_REPLY]
+
+
+async def test_done_marks_a_task_finished() -> None:
+    """/done 3 completes task #3."""
+    task_service = FakeTaskService()
+    update = make_update(OWNER_ID, "/done 3")
+
+    await make_bot(FakeChatService(), task_service=task_service).handle_done(update, with_args("3"))
+
+    assert task_service.completed == [3]
+    assert "marked done #3" in sent_replies(update)[0]
+
+
+async def test_drop_cancels_a_task() -> None:
+    """/drop #4 cancels task #4 (a leading # is fine)."""
+    task_service = FakeTaskService()
+    update = make_update(OWNER_ID, "/drop #4")
+
+    await make_bot(FakeChatService(), task_service=task_service).handle_drop(
+        update, with_args("#4")
+    )
+
+    assert task_service.cancelled == [4]
+
+
+async def test_done_with_unknown_or_missing_number() -> None:
+    """A wrong number is reported, and a missing one gets usage help."""
+    unknown = make_update(OWNER_ID, "/done 99")
+    missing = make_update(OWNER_ID, "/done")
+    bot = make_bot(FakeChatService())
+
+    await bot.handle_done(unknown, with_args("99"))
+    await bot.handle_done(missing, with_args())
+
+    assert sent_replies(unknown) == ["I couldn't find an open task #99."]
+    assert "/done 3" in sent_replies(missing)[0]

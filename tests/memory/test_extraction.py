@@ -18,6 +18,7 @@ from grove.memory.extraction import (
 )
 from grove.memory.preferences import Preference, PreferenceFile
 from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
@@ -139,7 +140,8 @@ async def test_learning_saves_facts_and_confident_preferences(
     memory_service = MemoryService(database_session_factory, router, PreferenceFile(tmp_path))
     owner = await ConversationStore(database_session_factory).get_or_create_owner()
 
-    result = await MemoryExtractor(router, memory_service).learn_from_exchange(
+    task_service = TaskService(database_session_factory)
+    result = await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
         owner.id, "My sister lives in Pune. I love green tea.", "Nice!"
     )
 
@@ -150,3 +152,45 @@ async def test_learning_saves_facts_and_confident_preferences(
     ]
     profile = await memory_service.get_profile()
     assert [(item.key, item.value) for item in profile.current] == [("drink", "green tea")]
+
+
+async def test_learning_tracks_tasks(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New tasks are added; only open tasks the model was shown can be marked done."""
+    owner = await ConversationStore(database_session_factory).get_or_create_owner()
+    task_service = TaskService(database_session_factory)
+    old_task = await task_service.add_task(owner.id, "Finish the demo site")
+    extraction_reply = json.dumps(
+        {
+            "new_tasks": [{"title": "Book train to Mohali", "due": "by Thursday"}],
+            # 999 was never shown to the model, so it must be ignored.
+            "completed_task_ids": [old_task.id, 999],
+        }
+    )
+    router = make_router([extraction_reply], monkeypatch)
+    memory_service = MemoryService(database_session_factory, router, PreferenceFile(tmp_path))
+
+    await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
+        owner.id, "Demo site is done! Now I need to book the train by Thursday.", "Great!"
+    )
+
+    open_tasks = await task_service.open_tasks(owner.id)
+    assert [(task.title, task.due) for task in open_tasks] == [
+        ("Book train to Mohali", "by Thursday")
+    ]
+
+
+def test_extractor_sees_open_tasks_with_numbers() -> None:
+    """Open tasks reach the model with their numbers, so it can say which one is done."""
+    context = ExchangeContext(
+        user_message="demo is done",
+        assistant_reply="Nice!",
+        open_tasks=["#3 Finish the demo site (due: by Friday)"],
+    )
+
+    data_turn = build_extraction_turns(context)[1].content
+
+    assert "<open_tasks>\n- #3 Finish the demo site (due: by Friday)\n</open_tasks>" in data_turn

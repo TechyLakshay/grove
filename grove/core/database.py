@@ -29,6 +29,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 MAX_NAME_LENGTH = 200
 DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
+MAX_TASK_TITLE_LENGTH = 300
+MAX_DUE_LENGTH = 100
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -159,6 +161,35 @@ class Memory(Base):
         ForeignKey("messages.id", ondelete="SET NULL")
     )
     created_at: Mapped[CreatedAt]
+
+
+class TaskStatus(StrEnum):
+    """Where a task stands. Phase 4 adds statuses for tasks Grove works on itself."""
+
+    OPEN = "open"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
+class Task(Base):
+    """Something the owner needs to do, tracked until it is done."""
+
+    __tablename__ = "tasks"
+    # The common question is "what is still open for this owner?".
+    __table_args__ = (Index("ix_tasks_user_id_status", "user_id", "status"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(MAX_TASK_TITLE_LENGTH))
+    status: Mapped[TaskStatus] = mapped_column(enum_column(TaskStatus), default=TaskStatus.OPEN)
+    # Kept as the owner said it ("by Friday"); small models get date arithmetic wrong.
+    due: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
+    source_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 def create_database_engine(database_url: str) -> AsyncEngine:

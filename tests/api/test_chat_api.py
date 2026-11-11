@@ -18,6 +18,7 @@ from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import PreferenceFile
 from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
@@ -108,7 +109,11 @@ def chat_service(
     model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
     memory_service = MemoryService(database_session_factory, model_router, PreferenceFile(tmp_path))
     return ChatService(
-        ConversationStore(database_session_factory), model_router, memory_service, extractor
+        ConversationStore(database_session_factory),
+        model_router,
+        memory_service,
+        TaskService(database_session_factory),
+        extractor,
     )
 
 
@@ -225,14 +230,14 @@ async def test_extraction_sees_the_earlier_messages(
     assert extractor.earlier_contents[1] == ["I watch Suits", "got 2 messages, last: I watch Suits"]
 
 
-def test_memory_goes_into_the_single_system_prompt() -> None:
-    """What Grove remembers is added to the one system message, before the history."""
-    turns = build_chat_turns("Preferences:\n- drink: tea", [])
+def test_memory_and_tasks_go_into_the_single_system_prompt() -> None:
+    """Memories and open tasks are added to the one system message; empty sections are skipped."""
+    turns = build_chat_turns(["Preferences:\n- drink: tea", None, "Open tasks:\n- #1 Demo"], [])
 
     assert len(turns) == 1
     assert turns[0].role == MessageRole.SYSTEM
     assert turns[0].content.startswith("You are Grove")
-    assert turns[0].content.endswith("- drink: tea")
+    assert turns[0].content.endswith("- drink: tea\n\nOpen tasks:\n- #1 Demo")
 
 
 async def test_latest_conversation_is_continued(chat_service: ChatService) -> None:

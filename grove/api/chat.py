@@ -14,6 +14,7 @@ from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
 from grove.memory.extraction import MemoryExtractor
 from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService, format_open_tasks
 from grove.models.config import TaskType
 from grove.models.router import ChatTurn, ModelRouter
 
@@ -53,13 +54,12 @@ class ChatRequest(BaseModel):
     conversation_id: int | None = None
 
 
-def build_chat_turns(memory_context: str | None, history: list[Message]) -> list[ChatTurn]:
-    """Put together the system prompt, what Grove remembers, and the recent messages."""
-    system_prompt = SYSTEM_PROMPT.format(today=date.today().strftime(TODAY_FORMAT))
+def build_chat_turns(context_sections: list[str | None], history: list[Message]) -> list[ChatTurn]:
+    """Put together the system prompt, what Grove knows (memories, tasks), and recent messages."""
+    sections = [SYSTEM_PROMPT.format(today=date.today().strftime(TODAY_FORMAT))]
+    sections += [section for section in context_sections if section is not None]
     # One system message: some providers reject a second one later in the list.
-    if memory_context is not None:
-        system_prompt = f"{system_prompt}\n\n{memory_context}"
-    turns = [ChatTurn(role=MessageRole.SYSTEM, content=system_prompt)]
+    turns = [ChatTurn(role=MessageRole.SYSTEM, content="\n\n".join(sections))]
     turns += [ChatTurn(role=message.role, content=message.content) for message in history]
     return turns
 
@@ -72,12 +72,14 @@ class ChatService:
         conversation_store: ConversationStore,
         model_router: ModelRouter,
         memory_service: MemoryService,
+        task_service: TaskService,
         memory_extractor: MemoryExtractor,
     ) -> None:
         """Use the given store for history, router for the model, and services for memory."""
         self._conversation_store = conversation_store
         self._model_router = model_router
         self._memory_service = memory_service
+        self._task_service = task_service
         self._memory_extractor = memory_extractor
         # Running extractions; kept here so Python does not garbage-collect them mid-run.
         self._background_tasks: set[asyncio.Task[object]] = set()
@@ -121,8 +123,9 @@ class ChatService:
         memory_context = await self._memory_service.build_context(
             conversation.user_id, user_message
         )
+        tasks_context = format_open_tasks(await self._task_service.open_tasks(conversation.user_id))
         history = await self._conversation_store.recent_messages(conversation_id)
-        turns = build_chat_turns(memory_context, history)
+        turns = build_chat_turns([memory_context, tasks_context], history)
 
         reply_parts: list[str] = []
         async for text in self._model_router.stream_reply(TaskType.CHAT, turns):
