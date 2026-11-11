@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.api.app import create_app
-from grove.api.chat import ChatService, build_chat_turns
+from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
 from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import PreferenceFile
@@ -26,6 +26,7 @@ from grove.models.router import ChatTurn, ModelRouter
 from tests.fakes import KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
+PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
 
 
 class EchoChatModel(BaseChatModel):
@@ -114,6 +115,7 @@ def chat_service(
         memory_service,
         TaskService(database_session_factory),
         extractor,
+        PROJECT_IDENTITY_FILE,
     )
 
 
@@ -230,14 +232,50 @@ async def test_extraction_sees_the_earlier_messages(
     assert extractor.earlier_contents[1] == ["I watch Suits", "got 2 messages, last: I watch Suits"]
 
 
-def test_memory_and_tasks_go_into_the_single_system_prompt() -> None:
-    """Memories and open tasks are added to the one system message; empty sections are skipped."""
-    turns = build_chat_turns(["Preferences:\n- drink: tea", None, "Open tasks:\n- #1 Demo"], [])
+def test_system_prompt_is_identity_then_rules_then_knowledge() -> None:
+    """One system message: the identity, the fixed rules, today, then memories and tasks."""
+    turns = build_chat_turns(
+        "You are TestGrove.", ["Preferences:\n- drink: tea", None, "Open tasks:\n- #1 Demo"], []
+    )
 
     assert len(turns) == 1
     assert turns[0].role == MessageRole.SYSTEM
-    assert turns[0].content.startswith("You are Grove")
-    assert turns[0].content.endswith("- drink: tea\n\nOpen tasks:\n- #1 Demo")
+    content = turns[0].content
+    assert content.startswith("You are TestGrove.\n\n## Rules that always apply")
+    assert "Today is " in content
+    assert content.endswith("- drink: tea\n\nOpen tasks:\n- #1 Demo")
+
+
+async def test_identity_edits_apply_without_restart(tmp_path: Path) -> None:
+    """The identity file is read fresh each time, so a change shows up on the next message."""
+    identity_file = tmp_path / "identity.md"
+    identity_file.write_text("You are Grove.", encoding="utf-8")
+    first = await load_identity(identity_file)
+
+    identity_file.write_text("You are Grove, and you speak like a pirate.", encoding="utf-8")
+
+    assert first == "You are Grove."
+    assert await load_identity(identity_file) == "You are Grove, and you speak like a pirate."
+
+
+@pytest.mark.parametrize(("file_name", "content"), [("missing.md", None), ("empty.md", "  \n")])
+async def test_bad_identity_file_gives_a_clear_error(
+    tmp_path: Path, file_name: str, content: str | None
+) -> None:
+    """A missing or empty identity file is reported plainly."""
+    identity_file = tmp_path / file_name
+    if content is not None:
+        identity_file.write_text(content, encoding="utf-8")
+
+    with pytest.raises(IdentityFileError, match=file_name):
+        await load_identity(identity_file)
+
+
+async def test_project_identity_file_loads() -> None:
+    """The real config/identity.md in the repo is present and describes Grove."""
+    identity = await load_identity(PROJECT_IDENTITY_FILE)
+
+    assert identity.startswith("# Grove")
 
 
 async def test_latest_conversation_is_continued(chat_service: ChatService) -> None:

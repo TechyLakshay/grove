@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from grove.api.chat import ChatService, chat_router
+from grove.api.chat import ChatService, chat_router, load_identity
 from grove.bots.telegram import TelegramBot
 from grove.core.config import Settings, load_environment, load_settings
 from grove.core.database import (
@@ -38,6 +38,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     model_router = ModelRouter(models_config, build_default_registry(), load_environment())
     engine = create_database_engine(settings.database_url)
     await check_database_connection(engine)
+    # Read once now, so a missing identity file stops startup instead of the first message.
+    await load_identity(settings.identity_path)
     session_factory = create_session_factory(engine)
     memory_service = MemoryService(
         session_factory, model_router, PreferenceFile(settings.grove_data_path)
@@ -49,6 +51,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         memory_service,
         task_service,
         MemoryExtractor(model_router, memory_service, task_service),
+        settings.identity_path,
     )
     app.state.chat_service = chat_service
     telegram_bot = build_telegram_bot(settings, chat_service, memory_service, task_service)
