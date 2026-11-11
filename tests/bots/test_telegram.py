@@ -4,12 +4,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from telegram.constants import ParseMode
+from telegram.error import BadRequest
 
 from grove.bots.telegram import (
     FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
     PRIVATE_BOT_REPLY,
+    TELEGRAM_PIECE_LENGTH,
     TelegramBot,
+    markdown_to_telegram_html,
     split_message,
 )
 from grove.core.database import Channel
@@ -159,7 +163,49 @@ async def test_long_reply_is_sent_in_pieces() -> None:
 
     await make_bot(chat_service).handle_message(update, None)
 
-    assert [len(reply) for reply in sent_replies(update)] == [4096, 904]
+    assert [len(reply) for reply in sent_replies(update)] == [
+        TELEGRAM_PIECE_LENGTH,
+        5000 - TELEGRAM_PIECE_LENGTH,
+    ]
+
+
+async def test_reply_markdown_is_shown_as_formatting() -> None:
+    """**bold** from the model is sent as Telegram HTML, not as raw stars."""
+    update = make_update(OWNER_ID)
+
+    await make_bot(FakeChatService(reply="You did **great** today")).handle_message(update, None)
+
+    call = update.message.reply_text.call_args
+    assert call.args[0] == "You did <b>great</b> today"
+    assert call.kwargs["parse_mode"] == ParseMode.HTML
+
+
+async def test_rejected_formatting_falls_back_to_plain_text() -> None:
+    """If Telegram refuses the formatted message, the plain text is sent instead."""
+    update = make_update(OWNER_ID)
+    update.message.reply_text.side_effect = [BadRequest("Can't parse entities"), None]
+
+    await make_bot(FakeChatService(reply="**odd")).handle_message(update, None)
+
+    assert sent_replies(update) == ["**odd", "**odd"]
+    assert "parse_mode" not in update.message.reply_text.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("**Plan** for today", "<b>Plan</b> for today"),
+        ("## Heading", "<b>Heading</b>"),
+        ("- first\n* second", "• first\n• second"),
+        ("use `uv sync` now", "use <code>uv sync</code> now"),
+        ("```python\nprint(1)\n```", "<pre>print(1)\n</pre>"),
+        ("1 < 2 & 3 > 2", "1 &lt; 2 &amp; 3 &gt; 2"),
+        ("snake_case_name stays", "snake_case_name stays"),
+    ],
+)
+def test_markdown_to_telegram_html(markdown: str, expected: str) -> None:
+    """Common Markdown becomes Telegram HTML, and special characters are escaped."""
+    assert markdown_to_telegram_html(markdown) == expected
 
 
 @pytest.mark.parametrize(

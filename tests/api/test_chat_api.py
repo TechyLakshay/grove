@@ -1,7 +1,7 @@
 """Tests for the `/chat` endpoint, using a fake model and the test database."""
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from pathlib import Path
 
 import httpx
@@ -21,7 +21,7 @@ from grove.memory.service import MemoryService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
-from grove.models.router import ModelRouter
+from grove.models.router import ChatTurn, ModelRouter
 from tests.fakes import KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
@@ -72,16 +72,19 @@ class RecordingExtractor:
     def __init__(self) -> None:
         """Start with nothing recorded."""
         self.exchanges: list[tuple[str, str]] = []
+        self.earlier_contents: list[list[str]] = []
 
     async def learn_from_exchange(
         self,
         user_id: int,
         user_message: str,
         assistant_reply: str,
+        earlier_turns: Sequence[ChatTurn] = (),
         source_message_id: int | None = None,
     ) -> None:
-        """Record the exchange instead of calling a model."""
+        """Record the exchange and its earlier messages instead of calling a model."""
         self.exchanges.append((user_message, assistant_reply))
+        self.earlier_contents.append([turn.content for turn in earlier_turns])
 
 
 @pytest.fixture
@@ -206,6 +209,20 @@ async def test_each_exchange_is_sent_for_learning(
     await chat_service.wait_for_background_tasks()
 
     assert extractor.exchanges == [("hello", "got 2 messages, last: hello")]
+    assert extractor.earlier_contents == [[]]
+
+
+async def test_extraction_sees_the_earlier_messages(
+    client: httpx.AsyncClient, chat_service: ChatService, extractor: RecordingExtractor
+) -> None:
+    """A follow-up's extraction gets the earlier exchange, to resolve words like "that"."""
+    first_events = await send_chat(client, {"message": "I watch Suits"})
+    conversation_id = first_events[0][1]["conversation_id"]
+
+    await send_chat(client, {"message": "I miss that series", "conversation_id": conversation_id})
+    await chat_service.wait_for_background_tasks()
+
+    assert extractor.earlier_contents[1] == ["I watch Suits", "got 2 messages, last: I watch Suits"]
 
 
 def test_memory_goes_into_the_single_system_prompt() -> None:

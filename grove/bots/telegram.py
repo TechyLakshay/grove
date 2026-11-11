@@ -4,8 +4,12 @@ It runs inside the API process (started by `grove/api/app.py`) and uses long pol
 so Grove needs no public URL.
 """
 
+import html
+import re
+
 from telegram import Update
-from telegram.constants import ChatAction, MessageLimit
+from telegram.constants import ChatAction, MessageLimit, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from grove.api.chat import ChatService
@@ -35,6 +39,15 @@ OWNER_SETUP_REPLY = (
     "TELEGRAM_OWNER_ID={user_id} in .env and restart Grove."
 )
 EMPTY_REPLY = "(The model returned an empty reply.)"
+
+# Leaves room for the HTML tags added when a piece is formatted.
+TELEGRAM_PIECE_LENGTH = MessageLimit.MAX_TEXT_LENGTH - 500
+# Markdown the models commonly write, matched after HTML escaping.
+CODE_BLOCK = re.compile(r"```[\w+-]*\n?(.*?)```", re.DOTALL)
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
+BOLD = re.compile(r"\*\*(.+?)\*\*")
+HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
+BULLET = re.compile(r"^(\s*)[-*]\s+", re.MULTILINE)
 ERROR_REPLY = "Sorry, something went wrong. Please try again."
 
 
@@ -51,6 +64,17 @@ def split_message(text: str, limit: int = MessageLimit.MAX_TEXT_LENGTH) -> list[
     if text:
         pieces.append(text)
     return pieces
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Turn the model's Markdown into the small set of HTML tags Telegram can display."""
+    # Escape first, so text like "a < b" can never be read as an HTML tag.
+    formatted = html.escape(text, quote=False)
+    formatted = CODE_BLOCK.sub(r"<pre>\1</pre>", formatted)
+    formatted = INLINE_CODE.sub(r"<code>\1</code>", formatted)
+    formatted = BOLD.sub(r"<b>\1</b>", formatted)
+    formatted = HEADING.sub(r"<b>\1</b>", formatted)
+    return BULLET.sub(r"\1• ", formatted)
 
 
 def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -> str:
@@ -152,8 +176,19 @@ class TelegramBot:
         await update.effective_chat.send_chat_action(ChatAction.TYPING)
         conversation_id = await self._chat_service.continue_latest_conversation(Channel.TELEGRAM)
         reply = await self._chat_service.reply(conversation_id, update.message.text)
-        for piece in split_message(reply) or [EMPTY_REPLY]:
-            await update.message.reply_text(piece)
+        for piece in split_message(reply, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
+            await self._send_formatted(update, piece)
+
+    async def _send_formatted(self, update: Update, text: str) -> None:
+        """Send text with bold, code, and bullets shown properly; plain text if that fails."""
+        try:
+            await update.message.reply_text(
+                markdown_to_telegram_html(text), parse_mode=ParseMode.HTML
+            )
+        except BadRequest:
+            # Telegram rejects badly nested formatting; the words matter more than the bold.
+            logger.warning("telegram_formatting_rejected")
+            await update.message.reply_text(text)
 
     async def handle_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Log any error from a handler and tell the owner something went wrong."""

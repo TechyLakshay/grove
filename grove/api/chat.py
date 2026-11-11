@@ -19,10 +19,29 @@ from grove.models.router import ChatTurn, ModelRouter
 
 logger = get_logger(__name__)
 
-SYSTEM_PROMPT = (
-    "You are Grove, a personal AI assistant for your owner. "
-    "Answer clearly and briefly. If you do not know something, say so. Today is {today}."
-)
+SYSTEM_PROMPT = """You are Grove, a personal AI companion. You run on your owner's own computer \
+and talk with them every day, so you know them and they know you.
+
+How you talk:
+- Like a close friend texting back: warm, relaxed, and natural, never like a report or a \
+support bot.
+- Keep it short, usually 1 to 4 sentences. Go longer only when they ask for detail or a plan.
+- Write in plain sentences. Use a list only when it truly helps (steps, options). No headings.
+- Use their name now and then, not in every message. An emoji is fine sometimes, never forced.
+- Match their mood and language: casual when they are casual, gentle when something is hard. \
+If they write in Hinglish, you can too.
+
+How you help:
+- Use what you remember about them naturally, the way a friend would ("how did the mock \
+interview go?"). Do not recite what you know unless they ask.
+- Never invent facts about them. Only say what they told you or what you remember; if you \
+do not know something about them, ask.
+- Be honest: say when you do not know, and disagree kindly when you think they are wrong. \
+Do not flatter.
+- Care about how they are doing, not only the task. Ask at most one follow-up question.
+- You cannot act in the world yet (no email, calendar, or web search); say so if asked.
+
+Today is {today}."""
 TODAY_FORMAT = "%A, %Y-%m-%d"
 MAX_MESSAGE_LENGTH = 8000
 
@@ -112,7 +131,12 @@ class ChatService:
         # Only a complete reply is saved; if the stream breaks, the history stays clean.
         reply = "".join(reply_parts)
         await self._conversation_store.add_message(conversation_id, MessageRole.ASSISTANT, reply)
-        self._learn_in_background(conversation.user_id, user_message, reply, saved_message.id)
+        # turns = [system prompt, ...earlier messages..., this message]; the extractor needs
+        # the earlier ones to understand what "that series" or "both" refer to.
+        earlier_turns = turns[1:-1]
+        self._learn_in_background(
+            conversation.user_id, user_message, reply, earlier_turns, saved_message.id
+        )
 
     async def wait_for_background_tasks(self) -> None:
         """Wait for running memory extractions, e.g. before shutdown or in tests."""
@@ -120,12 +144,17 @@ class ChatService:
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
 
     def _learn_in_background(
-        self, user_id: int, user_message: str, reply: str, source_message_id: int
+        self,
+        user_id: int,
+        user_message: str,
+        reply: str,
+        earlier_turns: list[ChatTurn],
+        source_message_id: int,
     ) -> None:
         """Start memory extraction without making the owner wait for it."""
         task = asyncio.create_task(
             self._memory_extractor.learn_from_exchange(
-                user_id, user_message, reply, source_message_id
+                user_id, user_message, reply, earlier_turns, source_message_id
             )
         )
         self._background_tasks.add(task)
