@@ -1,4 +1,4 @@
-"""Tests for the owner-editable `preferences.md` file."""
+"""Tests for the owner-editable `user.md` file: "About me" plus learned preferences."""
 
 from datetime import date
 from pathlib import Path
@@ -8,11 +8,12 @@ from pydantic import ValidationError
 
 from grove.memory.preferences import (
     Preference,
-    PreferenceFile,
     PreferenceProfile,
+    UserFile,
+    about_me_for_prompt,
     apply_preference,
-    parse_preferences,
-    render_preferences,
+    parse_user_file,
+    render_user_file,
 )
 
 TODAY = date(2026, 11, 11)
@@ -27,18 +28,19 @@ def make_preference(key: str, value: str, confidence: float = 0.8) -> Preference
 def test_file_round_trip_keeps_everything() -> None:
     """Writing a profile and reading it back gives the same profile."""
     profile = PreferenceProfile(
+        about_me="- Name: Test Owner",
         current=[make_preference("reply_length", "short")],
         history=[Preference(key="reply_length", value="detailed", updated_on=LAST_WEEK)],
     )
 
-    assert parse_preferences(render_preferences(profile)) == profile
+    assert parse_user_file(render_user_file(profile)) == profile
 
 
 def test_hand_written_lines_are_understood() -> None:
     """The owner can write plain lines; notes and headings are ignored."""
-    text = "# Preferences\nSome note.\n- Favourite Drink: green tea\n- diet: vegetarian\n"
+    text = "# Learned preferences\nSome note.\n- Favourite Drink: green tea\n- diet: vegetarian\n"
 
-    profile = parse_preferences(text)
+    profile = parse_user_file(text)
 
     assert [(item.key, item.value) for item in profile.current] == [
         ("favourite_drink", "green tea"),
@@ -78,18 +80,66 @@ def test_key_without_letters_is_rejected() -> None:
         Preference(key="!!!", value="short")
 
 
-async def test_preference_file_saves_and_forgets(tmp_path: Path) -> None:
+async def test_user_file_saves_and_forgets(tmp_path: Path) -> None:
     """Preferences are saved to disk, and forgetting removes them and their history."""
-    preference_file = PreferenceFile(tmp_path)
-    await preference_file.upsert(make_preference("reply_length", "detailed"))
-    await preference_file.upsert(make_preference("reply_length", "short"))
+    user_file = UserFile(tmp_path)
+    await user_file.upsert(make_preference("reply_length", "detailed"))
+    await user_file.upsert(make_preference("reply_length", "short"))
 
-    assert "reply_length: short" in preference_file.path.read_text(encoding="utf-8")
-    assert await preference_file.forget("Reply Length")
-    assert await preference_file.load() == PreferenceProfile()
-    assert not await preference_file.forget("reply_length")
+    assert "reply_length: short" in user_file.path.read_text(encoding="utf-8")
+    assert await user_file.forget("Reply Length")
+    profile = await user_file.load()
+    assert (profile.current, profile.history) == ([], [])
+    assert not await user_file.forget("reply_length")
 
 
 async def test_missing_file_means_no_preferences(tmp_path: Path) -> None:
     """Before anything is learned there is no file, and that is fine."""
-    assert await PreferenceFile(tmp_path / "new_folder").load() == PreferenceProfile()
+    assert await UserFile(tmp_path / "new_folder").load() == PreferenceProfile()
+
+
+async def test_about_me_survives_grove_writing_preferences(tmp_path: Path) -> None:
+    """Grove rewrites only the learned part; the owner's own text stays exactly as written."""
+    user_file = UserFile(tmp_path)
+    about_me = "- Name: Test Owner\n\nI like **short** replies.\n- Call me: boss"
+    user_file.path.write_text(f"# About me\n\n{about_me}\n", encoding="utf-8")
+
+    await user_file.upsert(make_preference("favourite_drink", "tea"))
+
+    profile = await user_file.load()
+    assert profile.about_me == about_me
+    assert [(item.key, item.value) for item in profile.current] == [("favourite_drink", "tea")]
+
+
+async def test_old_preferences_file_is_moved_into_user_md(tmp_path: Path) -> None:
+    """On first start, preferences from preferences.md move to user.md; the old file is kept."""
+    old_file = tmp_path / "preferences.md"
+    old_file.write_text("# Preferences\n- favourite_drink: chai\n", encoding="utf-8")
+    user_file = UserFile(tmp_path)
+
+    await user_file.create_if_missing()
+
+    profile = await user_file.load()
+    assert profile.find("favourite_drink").value == "chai"
+    assert "# About me" in user_file.path.read_text(encoding="utf-8")
+    assert not old_file.exists()
+    assert (tmp_path / "preferences.md.migrated").exists()
+
+
+async def test_existing_user_md_is_left_alone(tmp_path: Path) -> None:
+    """Creating the file never overwrites one the owner already has."""
+    user_file = UserFile(tmp_path)
+    user_file.path.write_text("# About me\n\n- Name: Test Owner\n", encoding="utf-8")
+
+    await user_file.create_if_missing()
+
+    assert user_file.path.read_text(encoding="utf-8") == "# About me\n\n- Name: Test Owner\n"
+
+
+def test_about_me_for_prompt_skips_comments_and_empty_template() -> None:
+    """Comments are hidden from the model, and an unfilled template adds nothing."""
+    untouched = parse_user_file(render_user_file(PreferenceProfile()))
+    filled = PreferenceProfile(about_me="<!-- my note -->\n- Name: Test Owner")
+
+    assert about_me_for_prompt(untouched) is None
+    assert about_me_for_prompt(filled) == "- Name: Test Owner"

@@ -16,7 +16,7 @@ from grove.memory.extraction import (
     MemoryExtractor,
     build_extraction_turns,
 )
-from grove.memory.preferences import Preference, PreferenceFile
+from grove.memory.preferences import Preference, UserFile
 from grove.memory.service import MemoryService
 from grove.memory.tasks import TaskService
 from grove.models import router as router_module
@@ -89,6 +89,7 @@ def make_context() -> ExchangeContext:
             ChatTurn(role=MessageRole.USER, content="I miss watching Suits"),
             ChatTurn(role=MessageRole.ASSISTANT, content="Suits is great."),
         ],
+        about_owner="- Name: Test Owner",
         preferences=[Preference(key="favourite_series", value="Suits")],
         known_memories=["Owner is preparing for AI engineer interviews."],
     )
@@ -108,6 +109,7 @@ def test_extractor_sees_what_grove_already_knows() -> None:
     data_turn = build_extraction_turns(make_context())[1].content
 
     assert "Owner: I miss watching Suits\nGrove: Suits is great." in data_turn
+    assert "<about_owner>\n- Name: Test Owner\n</about_owner>" in data_turn
     assert "- favourite_series: Suits" in data_turn
     assert "- Owner is preparing for AI engineer interviews." in data_turn
 
@@ -137,7 +139,7 @@ async def test_learning_saves_facts_and_confident_preferences(
         }
     )
     router = make_router([extraction_reply], monkeypatch)
-    memory_service = MemoryService(database_session_factory, router, PreferenceFile(tmp_path))
+    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path))
     owner = await ConversationStore(database_session_factory).get_or_create_owner()
 
     task_service = TaskService(database_session_factory)
@@ -171,7 +173,7 @@ async def test_learning_tracks_tasks(
         }
     )
     router = make_router([extraction_reply], monkeypatch)
-    memory_service = MemoryService(database_session_factory, router, PreferenceFile(tmp_path))
+    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path))
 
     await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
         owner.id, "Demo site is done! Now I need to book the train by Thursday.", "Great!"

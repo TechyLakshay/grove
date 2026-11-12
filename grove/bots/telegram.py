@@ -15,7 +15,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 from grove.api.chat import ChatService
 from grove.core.database import Channel, Memory
 from grove.core.logging import get_logger
-from grove.memory.preferences import PreferenceProfile
+from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
 from grove.memory.service import MemoryService
 from grove.memory.tasks import TaskService, format_task
 
@@ -84,9 +84,12 @@ def markdown_to_telegram_html(text: str) -> str:
 
 def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -> str:
     """Describe what Grove remembers, with numbers the owner can pass to /forget."""
-    if not profile.current and not memories:
+    about_me = about_me_for_prompt(profile)
+    if about_me is None and not profile.current and not memories:
         return NOTHING_REMEMBERED_REPLY
     lines = ["Here's what I remember about you."]
+    if about_me is not None:
+        lines += ["", "About you (you wrote this in user.md):", about_me]
     if profile.current:
         lines += ["", "Preferences:"]
         lines += [f"- {item.key}: {item.value}" for item in profile.current]

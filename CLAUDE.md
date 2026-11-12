@@ -64,7 +64,7 @@ small data the owner should be able to read and fix goes in Markdown files.
 | Postgres | LangGraph checkpoints | LangGraph's checkpointer needs a real database |
 | Postgres | `tasks` | Owner's to-dos now, background goals later; status changes need transactions |
 | Postgres | `feedback`, `audit_log` | Append-only records that get filtered and exported |
-| Markdown | `preferences.md` | Small profile the owner reads and corrects |
+| Markdown | `user.md` | Owner-written "About me" + preferences Grove learns; owner reads and corrects |
 | Markdown | `lessons.md` | Short rules from nightly reflection; owner deletes bad ones |
 | Markdown | `skills/<name>.md` | One step-by-step recipe per file |
 
@@ -114,7 +114,7 @@ config/       models.yaml and other config
 migrations/   Alembic
 tests/        pytest, including tests/evals/
 dashboard/    Streamlit app
-grove_data/   owner's Markdown data: preferences, lessons, skills (git-ignored)
+grove_data/   owner's Markdown data: user.md, lessons, skills (git-ignored)
 ```
 
 Optional theme names used in docs: Roots = memory, Branches = tools, Canopy = model router,

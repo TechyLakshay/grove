@@ -19,7 +19,7 @@ from grove.core.database import (
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
 from grove.memory.extraction import MemoryExtractor
-from grove.memory.preferences import PreferenceFile
+from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
 from grove.memory.tasks import TaskService
 from grove.models.config import load_models_config
@@ -41,9 +41,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Read once now, so a missing identity file stops startup instead of the first message.
     await load_identity(settings.identity_path)
     session_factory = create_session_factory(engine)
-    memory_service = MemoryService(
-        session_factory, model_router, PreferenceFile(settings.grove_data_path)
-    )
+    user_file = UserFile(settings.grove_data_path)
+    # Gives a new owner a user.md to fill in, and moves an old preferences.md into it.
+    await user_file.create_if_missing()
+    memory_service = MemoryService(session_factory, model_router, user_file)
     task_service = TaskService(session_factory)
     chat_service = ChatService(
         ConversationStore(session_factory),

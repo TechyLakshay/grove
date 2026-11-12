@@ -73,7 +73,9 @@ class FakeMemoryService:
 
     def __init__(self) -> None:
         """Start with a known preference and memory."""
-        self.profile = PreferenceProfile(current=[Preference(key="drink", value="tea")])
+        self.profile = PreferenceProfile(
+            about_me="- Call me: boss", current=[Preference(key="drink", value="tea")]
+        )
         self.memories = [SimpleNamespace(id=7, content="Owner's sister lives in Pune")]
 
     async def get_profile(self) -> PreferenceProfile:
@@ -270,6 +272,7 @@ async def test_memory_command_lists_what_grove_knows() -> None:
     await make_bot(FakeChatService()).handle_memory(update, None)
 
     overview = sent_replies(update)[0]
+    assert "About you (you wrote this in user.md):\n- Call me: boss" in overview
     assert "- drink: tea" in overview
     assert "#7 Owner's sister lives in Pune" in overview
 

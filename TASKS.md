@@ -67,6 +67,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
 - [x] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
 - [x] 2.11 Tests: extraction parsing, conflict updates, retrieval relevance on sample data
+- [x] 2.12 `grove_data/user.md` replaces `preferences.md`: owner-written "About me" (Grove never edits it) + learned preferences; old file moved in automatically
 
 **Done when:** you mention a preference once, and a new conversation uses it without reminders.
 

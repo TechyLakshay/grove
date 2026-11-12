@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.database import MemoryKind
 from grove.memory.conversations import ConversationStore
-from grove.memory.preferences import Preference, PreferenceFile
+from grove.memory.preferences import Preference, UserFile
 from grove.memory.service import EmbeddingSizeError, MemoryService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
@@ -42,7 +42,7 @@ def memory_service(
 ) -> MemoryService:
     """A MemoryService on the test database, a temporary data folder, and fake embeddings."""
     model_router = make_router(KeywordEmbeddings(VOCABULARY), monkeypatch)
-    return MemoryService(database_session_factory, model_router, PreferenceFile(tmp_path))
+    return MemoryService(database_session_factory, model_router, UserFile(tmp_path))
 
 
 @pytest.fixture
@@ -104,7 +104,7 @@ async def test_wrong_embedding_size_gives_a_clear_error(
 ) -> None:
     """An embedding model with the wrong vector size is reported, not silently stored."""
     model_router = make_router(KeywordEmbeddings(VOCABULARY, size=8), monkeypatch)
-    service = MemoryService(database_session_factory, model_router, PreferenceFile(tmp_path))
+    service = MemoryService(database_session_factory, model_router, UserFile(tmp_path))
 
     with pytest.raises(EmbeddingSizeError, match="1536"):
         await service.add_memory(owner_id, "Owner drinks tea", MemoryKind.FACT)
@@ -131,3 +131,16 @@ async def test_context_is_none_when_nothing_is_known(
 ) -> None:
     """With no preferences and no memories, nothing is added to the prompt."""
     assert await memory_service.build_context(owner_id, "hello") is None
+
+
+async def test_about_owner_context_uses_their_own_words(
+    memory_service: MemoryService, tmp_path: Path
+) -> None:
+    """The owner's "About me" text becomes its own prompt section; empty means no section."""
+    assert await memory_service.about_owner_context() is None
+
+    (tmp_path / "user.md").write_text("# About me\n\n- Call me: boss\n", encoding="utf-8")
+
+    context = await memory_service.about_owner_context()
+    assert context.startswith("About your owner, in their own words.")
+    assert context.endswith("- Call me: boss")

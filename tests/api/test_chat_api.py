@@ -16,7 +16,7 @@ from grove.api.app import create_app
 from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
 from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
-from grove.memory.preferences import PreferenceFile
+from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
 from grove.memory.tasks import TaskService
 from grove.models import router as router_module
@@ -108,7 +108,7 @@ def chat_service(
         router_module, "init_embeddings", lambda *_, **__: KeywordEmbeddings(["tea"])
     )
     model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
-    memory_service = MemoryService(database_session_factory, model_router, PreferenceFile(tmp_path))
+    memory_service = MemoryService(database_session_factory, model_router, UserFile(tmp_path))
     return ChatService(
         ConversationStore(database_session_factory),
         model_router,
