@@ -1,7 +1,6 @@
 """Memory extraction: after each exchange, an LLM picks out lasting facts and preferences."""
 
 from collections.abc import Sequence
-from datetime import date
 
 from pydantic import BaseModel, Field
 
@@ -54,7 +53,13 @@ new_tasks: things the owner says they need or plan to do ("I have to finish the 
   Friday"). Give a short title and the due date as they said it, or null. Skip tasks already in
   <open_tasks>, and do not also save a task as a fact.
 completed_task_ids: numbers from <open_tasks> that the owner says are done.
-Skip small talk, questions, one-off requests, and anything only Grove said.
+Only save what the OWNER said about their own life. Grove's reply is there only to help you
+understand the owner; nothing that appears only in Grove's reply is ever a fact.
+Skip small talk, questions, and one-off requests. A question from the owner ("what time is
+it?", "do I have a wishlist?") is never a fact, and neither is Grove's answer to it.
+Never save as facts: the current date or time, what Grove promised or said it would do, changes
+to the task list, whether a task exists (tasks are tracked separately), or opinions about
+Grove itself.
 Return empty lists when nothing new is worth remembering."""
 
 
@@ -181,7 +186,7 @@ class MemoryExtractor:
             about_owner=about_me_for_prompt(profile) or "",
             preferences=profile.current,
             known_memories=[memory.content for memory in related],
-            open_tasks=[format_task(task) for task in open_tasks],
+            open_tasks=[format_task(task, self._memory_service.clock) for task in open_tasks],
         )
         result = await self.extract(context)
         await self._save_memories(user_id, result, source_message_id)
@@ -227,6 +232,6 @@ class MemoryExtractor:
                     key=found.key,
                     value=found.value,
                     confidence=found.confidence,
-                    updated_on=date.today(),
+                    updated_on=self._memory_service.clock.today(),
                 )
             )

@@ -1,8 +1,17 @@
 """Fake models shared by several test files, so tests never call a paid API."""
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from langchain_core.embeddings import Embeddings
 
+from grove.core.config import Clock
 from grove.core.database import EMBEDDING_DIMENSIONS
+
+# A fixed "now" so date tests never depend on the real day: Thursday 12 Nov 2026, 9pm in India.
+TEST_TIMEZONE = ZoneInfo("Asia/Kolkata")
+TEST_NOW = datetime(2026, 11, 12, 21, 0, tzinfo=TEST_TIMEZONE)
+TEST_CLOCK = Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
 
 # Keeps every vector non-zero; cosine similarity is undefined for an all-zero vector.
 BASELINE_VALUE = 0.01

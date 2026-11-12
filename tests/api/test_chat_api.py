@@ -1,8 +1,11 @@
 """Tests for the `/chat` endpoint, using a fake model and the test database."""
 
 import json
+import re
 from collections.abc import AsyncIterator, Iterator, Sequence
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -23,10 +26,11 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
-from tests.fakes import KeywordEmbeddings
+from tests.fakes import TEST_CLOCK, TEST_NOW, KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
+SENT_STAMP = re.compile(r"^\[sent [^\]]+\] ")
 
 
 class EchoChatModel(BaseChatModel):
@@ -39,7 +43,9 @@ class EchoChatModel(BaseChatModel):
 
     def _reply_words(self, messages: list[BaseMessage]) -> list[str]:
         """The reply, split into words."""
-        return f"got {len(messages)} messages, last: {messages[-1].text}".split(" ")
+        # The owner's messages start with "[sent 13:06] "; dropped so tests stay readable.
+        last_message = SENT_STAMP.sub("", messages[-1].text)
+        return f"got {len(messages)} messages, last: {last_message}".split(" ")
 
     def _generate(self, messages: list[BaseMessage], *_: object, **__: object) -> ChatResult:
         """Return the whole reply at once."""
@@ -108,14 +114,17 @@ def chat_service(
         router_module, "init_embeddings", lambda *_, **__: KeywordEmbeddings(["tea"])
     )
     model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
-    memory_service = MemoryService(database_session_factory, model_router, UserFile(tmp_path))
+    memory_service = MemoryService(
+        database_session_factory, model_router, UserFile(tmp_path), TEST_CLOCK
+    )
     return ChatService(
         ConversationStore(database_session_factory),
         model_router,
         memory_service,
-        TaskService(database_session_factory),
+        TaskService(database_session_factory, TEST_CLOCK),
         extractor,
         PROJECT_IDENTITY_FILE,
+        TEST_CLOCK,
     )
 
 
@@ -235,15 +244,37 @@ async def test_extraction_sees_the_earlier_messages(
 def test_system_prompt_is_identity_then_rules_then_knowledge() -> None:
     """One system message: the identity, the fixed rules, today, then memories and tasks."""
     turns = build_chat_turns(
-        "You are TestGrove.", ["Preferences:\n- drink: tea", None, "Open tasks:\n- #1 Demo"], []
+        "You are TestGrove.",
+        ["Preferences:\n- drink: tea", None, "Open tasks:\n- #1 Demo"],
+        [],
+        TEST_NOW,
     )
 
     assert len(turns) == 1
     assert turns[0].role == MessageRole.SYSTEM
     content = turns[0].content
     assert content.startswith("You are TestGrove.\n\n## Rules that always apply")
-    assert "Today is " in content
+    assert "It is now Thursday, 2026-11-12, 21:00 IST where your owner is." in content
     assert content.endswith("- drink: tea\n\nOpen tasks:\n- #1 Demo")
+
+
+def test_owner_messages_show_when_they_were_sent() -> None:
+    """Today's messages get the time, older ones the day too; Grove's replies get nothing."""
+    history = [
+        SimpleNamespace(
+            role=MessageRole.USER, content="hi", created_at=TEST_NOW - timedelta(days=1)
+        ),
+        SimpleNamespace(role=MessageRole.ASSISTANT, content="hello", created_at=TEST_NOW),
+        SimpleNamespace(role=MessageRole.USER, content="what time is it?", created_at=TEST_NOW),
+    ]
+
+    turns = build_chat_turns("You are TestGrove.", [], history, TEST_NOW)
+
+    assert [turn.content for turn in turns[1:]] == [
+        "[sent Wed 11 Nov 21:00] hi",
+        "hello",
+        "[sent 21:00] what time is it?",
+    ]
 
 
 async def test_identity_edits_apply_without_restart(tmp_path: Path) -> None:

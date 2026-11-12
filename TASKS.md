@@ -84,6 +84,16 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 2.5.5 Telegram commands `/tasks`, `/done <number>`, `/drop <number>`
 - [x] 2.5.6 Tests: task service, task extraction, bot commands
 
+## Phase 2.6 — Built to last
+
+**Goal:** Grove stays correct after deployment and as its memory grows over years.
+
+- [x] 2.6.1 `TIMEZONE` setting and an injected `Clock`: "now", due dates, and memory dates use the owner's timezone, not the server's
+- [x] 2.6.2 `tasks.due_at`: the due date as said ("Saturday") is also worked out in code with dateparser (Hinglish aaj/kal/parso too); vague or past dates stay empty
+- [x] 2.6.3 Memory relevance cut-off: memories unrelated to the message stay out of the prompt
+- [x] 2.6.4 Events older than 30 days stay searchable but are no longer put in the prompt
+- [ ] 2.6.5 Backups: nightly `pg_dump` + `grove_data/` archive, restore tested, export command
+
 ---
 
 ## Phase 3 — Agent and tools (4–6 weeks)

@@ -1,13 +1,15 @@
 """Application settings, loaded from environment variables and the `.env` file."""
 
 import os
+from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE_PATH = ".env"
@@ -43,6 +45,9 @@ class Settings(BaseSettings):
     grove_data_path: Path = Path("grove_data")
     # Grove's persona. Edit it to change how Grove talks; changes apply on the next message.
     identity_path: Path = Path("config/identity.md")
+    # The owner's timezone, e.g. "Asia/Kolkata". Servers often run on UTC, so "today",
+    # due dates, and memory dates use this instead of the machine's clock.
+    timezone: str = "UTC"
 
     postgres_user: str = "grove"
     postgres_password: SecretStr
@@ -58,6 +63,19 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = None
 
+    @field_validator("timezone")
+    @classmethod
+    def check_timezone(cls, timezone: str) -> str:
+        """Reject a misspelled timezone at startup instead of on the first message."""
+        try:
+            ZoneInfo(timezone)
+        # A folder name like "Asia" raises an OS error (PermissionError on Windows).
+        except (ZoneInfoNotFoundError, ValueError, OSError) as error:
+            raise ValueError(
+                f"unknown timezone {timezone!r}; use a name like 'Asia/Kolkata' or 'UTC'"
+            ) from error
+        return timezone
+
     @property
     def database_url(self) -> str:
         """Postgres connection URL. Contains the password, so never log it."""
@@ -72,6 +90,29 @@ class Settings(BaseSettings):
         return f"{REDIS_URL_SCHEME}://{self.redis_host}:{self.redis_port}"
 
 
+class Clock:
+    """Tells the time in the owner's timezone. Tests pass a fixed time instead."""
+
+    def __init__(self, timezone: ZoneInfo, fixed_now: datetime | None = None) -> None:
+        """Use the owner's timezone; `fixed_now` freezes the clock, for tests."""
+        self.timezone = timezone
+        self._fixed_now = fixed_now
+
+    def now(self) -> datetime:
+        """The current date and time where the owner is."""
+        if self._fixed_now is not None:
+            return self._fixed_now.astimezone(self.timezone)
+        return datetime.now(self.timezone)
+
+    def today(self) -> date:
+        """Today's date where the owner is."""
+        return self.now().date()
+
+    def local(self, moment: datetime) -> datetime:
+        """Show a stored (UTC) time in the owner's timezone."""
+        return moment.astimezone(self.timezone)
+
+
 def load_environment(env_file_path: Path = Path(ENV_FILE_PATH)) -> dict[str, str]:
     """Return the `.env` file values merged with real env variables (real ones win)."""
     # Provider API keys are read from here, not from Settings, so a new provider
@@ -84,3 +125,8 @@ def load_environment(env_file_path: Path = Path(ENV_FILE_PATH)) -> dict[str, str
 def load_settings() -> Settings:
     """Load settings once at startup and pass them to the services that need them."""
     return Settings()
+
+
+def create_clock(settings: Settings) -> Clock:
+    """Create the clock for the owner's configured timezone."""
+    return Clock(ZoneInfo(settings.timezone))

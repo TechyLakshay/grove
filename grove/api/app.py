@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from grove.api.chat import ChatService, chat_router, load_identity
 from grove.bots.telegram import TelegramBot
-from grove.core.config import Settings, load_environment, load_settings
+from grove.core.config import Settings, create_clock, load_environment, load_settings
 from grove.core.database import (
     check_database_connection,
     create_database_engine,
@@ -44,8 +44,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     user_file = UserFile(settings.grove_data_path)
     # Gives a new owner a user.md to fill in, and moves an old preferences.md into it.
     await user_file.create_if_missing()
-    memory_service = MemoryService(session_factory, model_router, user_file)
-    task_service = TaskService(session_factory)
+    clock = create_clock(settings)
+    memory_service = MemoryService(session_factory, model_router, user_file, clock)
+    task_service = TaskService(session_factory, clock)
     chat_service = ChatService(
         ConversationStore(session_factory),
         model_router,
@@ -53,6 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         task_service,
         MemoryExtractor(model_router, memory_service, task_service),
         settings.identity_path,
+        clock,
     )
     app.state.chat_service = chat_service
     telegram_bot = build_telegram_bot(settings, chat_service, memory_service, task_service)

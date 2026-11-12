@@ -191,7 +191,8 @@ class TelegramBot:
         if not tasks:
             await update.message.reply_text(NO_OPEN_TASKS_REPLY)
             return
-        lines = ["Your open tasks:"] + [format_task(task) for task in tasks]
+        clock = self._task_service.clock
+        lines = ["Your open tasks:"] + [format_task(task, clock) for task in tasks]
         lines.append("Use /done <number> when one is finished, or /drop <number> to remove it.")
         for piece in split_message("\n".join(lines)):
             await update.message.reply_text(piece)

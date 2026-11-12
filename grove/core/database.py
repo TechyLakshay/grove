@@ -184,6 +184,8 @@ class Task(Base):
     status: Mapped[TaskStatus] = mapped_column(enum_column(TaskStatus), default=TaskStatus.OPEN)
     # Kept as the owner said it ("by Friday"); small models get date arithmetic wrong.
     due: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
+    # The same due date worked out in code, so reminders can use it; None when too vague.
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_message_id: Mapped[int | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL")
     )

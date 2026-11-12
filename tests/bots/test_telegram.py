@@ -19,6 +19,7 @@ from grove.bots.telegram import (
 )
 from grove.core.database import Channel
 from grove.memory.preferences import Preference, PreferenceProfile
+from tests.fakes import TEST_CLOCK
 
 OWNER_ID = 1001
 STRANGER_ID = 2002
@@ -107,9 +108,10 @@ class FakeTaskService:
     def __init__(self) -> None:
         """Start with two open tasks."""
         self.tasks = [
-            SimpleNamespace(id=3, title="Finish the demo site", due="by Friday"),
-            SimpleNamespace(id=4, title="Book train to Mohali", due=None),
+            SimpleNamespace(id=3, title="Finish the demo site", due="by Friday", due_at=None),
+            SimpleNamespace(id=4, title="Book train to Mohali", due=None, due_at=None),
         ]
+        self.clock = TEST_CLOCK
         self.completed: list[int] = []
         self.cancelled: list[int] = []
 
