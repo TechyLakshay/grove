@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     app_env: AppEnvironment = AppEnvironment.DEVELOPMENT
     log_level: LogLevel = "INFO"
     models_config_path: Path = Path("config/models.yaml")
+    # Owner-editable Markdown data (preferences, later lessons and skills). Git-ignored.
+    grove_data_path: Path = Path("grove_data")
+    # Grove's persona. Edit it to change how Grove talks; changes apply on the next message.
+    identity_path: Path = Path("config/identity.md")
 
     postgres_user: str = "grove"
     postgres_password: SecretStr

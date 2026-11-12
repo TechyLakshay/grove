@@ -4,7 +4,20 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, MetaData, String, Text, func
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    MetaData,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -14,7 +27,13 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 MAX_NAME_LENGTH = 200
+DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
+MAX_TASK_TITLE_LENGTH = 300
+MAX_DUE_LENGTH = 100
+# Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
+# pgvector's fast HNSW index supports at most 2000 dimensions.
+EMBEDDING_DIMENSIONS = 1536
 
 # Fixed names for keys and indexes, so Alembic migrations stay readable and repeatable.
 NAMING_CONVENTION = {
@@ -31,6 +50,10 @@ UpdatedAt = Annotated[
     datetime,
     mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now()),
 ]
+
+
+class DatabaseUnavailableError(Exception):
+    """Grove cannot connect to Postgres."""
 
 
 class Channel(StrEnum):
@@ -89,6 +112,15 @@ class Conversation(Base):
     updated_at: Mapped[UpdatedAt]
 
 
+class MemoryKind(StrEnum):
+    """What a memory is about."""
+
+    # A lasting fact, e.g. "Owner's sister lives in Pune".
+    FACT = "fact"
+    # Something that happened at a point in time, e.g. "Owner had an interview on 3 Nov".
+    EVENT = "event"
+
+
 class Message(Base):
     """One message in a conversation."""
 
@@ -105,6 +137,61 @@ class Message(Base):
     created_at: Mapped[CreatedAt]
 
 
+class Memory(Base):
+    """Something Grove learned about its owner, stored with an embedding for search."""
+
+    __tablename__ = "memories"
+    # HNSW makes "find the most similar memories" fast; cosine matches how embeddings are compared.
+    __table_args__ = (
+        Index(
+            "ix_memories_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    kind: Mapped[MemoryKind] = mapped_column(enum_column(MemoryKind))
+    # The message it was learned from; kept even if that message is later deleted.
+    source_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[CreatedAt]
+
+
+class TaskStatus(StrEnum):
+    """Where a task stands. Phase 4 adds statuses for tasks Grove works on itself."""
+
+    OPEN = "open"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
+class Task(Base):
+    """Something the owner needs to do, tracked until it is done."""
+
+    __tablename__ = "tasks"
+    # The common question is "what is still open for this owner?".
+    __table_args__ = (Index("ix_tasks_user_id_status", "user_id", "status"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(MAX_TASK_TITLE_LENGTH))
+    status: Mapped[TaskStatus] = mapped_column(enum_column(TaskStatus), default=TaskStatus.OPEN)
+    # Kept as the owner said it ("by Friday"); small models get date arithmetic wrong.
+    due: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
+    source_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 def create_database_engine(database_url: str) -> AsyncEngine:
     """Create the connection pool. Nothing connects until the first query."""
     # pre_ping replaces connections that died, e.g. after Postgres restarts.
@@ -115,3 +202,14 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     """Create the factory that opens database sessions."""
     # Keep loaded objects usable after commit instead of reloading them on next access.
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def check_database_connection(engine: AsyncEngine) -> None:
+    """Fail at startup with a clear message if Postgres cannot be reached."""
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except (OSError, OperationalError) as error:
+        raise DatabaseUnavailableError(
+            f"Cannot connect to Postgres. {DATABASE_DOWN_HINT} Details: {error}"
+        ) from error

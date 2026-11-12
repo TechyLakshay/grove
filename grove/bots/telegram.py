@@ -4,17 +4,39 @@ It runs inside the API process (started by `grove/api/app.py`) and uses long pol
 so Grove needs no public URL.
 """
 
+import html
+import re
+
 from telegram import Update
-from telegram.constants import ChatAction, MessageLimit
+from telegram.constants import ChatAction, MessageLimit, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from grove.api.chat import ChatService
-from grove.core.database import Channel
+from grove.core.database import Channel, Memory
 from grove.core.logging import get_logger
+from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
+from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService, format_task
 
 logger = get_logger(__name__)
 
-WELCOME_REPLY = "Hi, I'm Grove. Send me a message to chat. Use /new to start a fresh conversation."
+WELCOME_REPLY = (
+    "Hi, I'm Grove. Send me a message to chat.\n"
+    "/new starts a fresh conversation, /memory shows what I remember, "
+    "/forget removes something, /tasks lists your open tasks."
+)
+NO_OPEN_TASKS_REPLY = "No open tasks. Tell me what you need to do and I'll keep track."
+TASK_NUMBER_USAGE_REPLY = "Tell me which task by its number from /tasks, e.g. /{command} 3."
+TASK_CLOSED_REPLY = "{verb} #{task_id}."
+TASK_NOT_FOUND_REPLY = "I couldn't find an open task #{task_id}."
+NOTHING_REMEMBERED_REPLY = "I don't remember anything about you yet."
+FORGET_USAGE_REPLY = (
+    "Tell me what to forget: /forget <preference key> (e.g. /forget reply_length) "
+    "or /forget <memory number> from /memory."
+)
+FORGOTTEN_REPLY = "Done, I've forgotten {item}."
+NOT_FOUND_REPLY = "I couldn't find {item} to forget."
 NEW_CONVERSATION_REPLY = "Started a new conversation."
 PRIVATE_BOT_REPLY = "Sorry, this is a private bot."
 OWNER_SETUP_REPLY = (
@@ -22,6 +44,15 @@ OWNER_SETUP_REPLY = (
     "TELEGRAM_OWNER_ID={user_id} in .env and restart Grove."
 )
 EMPTY_REPLY = "(The model returned an empty reply.)"
+
+# Leaves room for the HTML tags added when a piece is formatted.
+TELEGRAM_PIECE_LENGTH = MessageLimit.MAX_TEXT_LENGTH - 500
+# Markdown the models commonly write, matched after HTML escaping.
+CODE_BLOCK = re.compile(r"```[\w+-]*\n?(.*?)```", re.DOTALL)
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
+BOLD = re.compile(r"\*\*(.+?)\*\*")
+HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
+BULLET = re.compile(r"^(\s*)[-*]\s+", re.MULTILINE)
 ERROR_REPLY = "Sorry, something went wrong. Please try again."
 
 
@@ -40,16 +71,59 @@ def split_message(text: str, limit: int = MessageLimit.MAX_TEXT_LENGTH) -> list[
     return pieces
 
 
+def markdown_to_telegram_html(text: str) -> str:
+    """Turn the model's Markdown into the small set of HTML tags Telegram can display."""
+    # Escape first, so text like "a < b" can never be read as an HTML tag.
+    formatted = html.escape(text, quote=False)
+    formatted = CODE_BLOCK.sub(r"<pre>\1</pre>", formatted)
+    formatted = INLINE_CODE.sub(r"<code>\1</code>", formatted)
+    formatted = BOLD.sub(r"<b>\1</b>", formatted)
+    formatted = HEADING.sub(r"<b>\1</b>", formatted)
+    return BULLET.sub(r"\1• ", formatted)
+
+
+def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -> str:
+    """Describe what Grove remembers, with numbers the owner can pass to /forget."""
+    about_me = about_me_for_prompt(profile)
+    if about_me is None and not profile.current and not memories:
+        return NOTHING_REMEMBERED_REPLY
+    lines = ["Here's what I remember about you."]
+    if about_me is not None:
+        lines += ["", "About you (you wrote this in user.md):", about_me]
+    if profile.current:
+        lines += ["", "Preferences:"]
+        lines += [f"- {item.key}: {item.value}" for item in profile.current]
+    if memories:
+        lines += ["", "Recent memories:"]
+        lines += [f"#{memory.id} {memory.content}" for memory in memories]
+    lines += ["", "Use /forget <key> or /forget <number> to remove something."]
+    return "\n".join(lines)
+
+
 class TelegramBot:
     """Receives the owner's Telegram messages and answers them through ChatService."""
 
-    def __init__(self, token: str, owner_id: int | None, chat_service: ChatService) -> None:
+    def __init__(
+        self,
+        token: str,
+        owner_id: int | None,
+        chat_service: ChatService,
+        memory_service: MemoryService,
+        task_service: TaskService,
+    ) -> None:
         """Set up the bot and its handlers. Nothing connects to Telegram until `start()`."""
         self._owner_id = owner_id
         self._chat_service = chat_service
+        self._memory_service = memory_service
+        self._task_service = task_service
         self._application = Application.builder().token(token).build()
         self._application.add_handler(CommandHandler("start", self.handle_start))
         self._application.add_handler(CommandHandler("new", self.handle_new))
+        self._application.add_handler(CommandHandler("memory", self.handle_memory))
+        self._application.add_handler(CommandHandler("forget", self.handle_forget))
+        self._application.add_handler(CommandHandler("tasks", self.handle_tasks))
+        self._application.add_handler(CommandHandler("done", self.handle_done))
+        self._application.add_handler(CommandHandler("drop", self.handle_drop))
         text_messages = filters.TEXT & ~filters.COMMAND
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
         self._application.add_error_handler(self.handle_error)
@@ -80,6 +154,77 @@ class TelegramBot:
         await self._chat_service.start_new_conversation(Channel.TELEGRAM)
         await update.message.reply_text(NEW_CONVERSATION_REPLY)
 
+    async def handle_memory(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """Show the owner's preferences and recent memories."""
+        if await self._reject_if_not_owner(update):
+            return
+        owner_id = await self._chat_service.get_owner_id()
+        profile = await self._memory_service.get_profile()
+        memories = await self._memory_service.recent_memories(owner_id)
+        for piece in split_message(format_memory_overview(profile, memories)):
+            await update.message.reply_text(piece)
+
+    async def handle_forget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Forget a memory by its number, or a preference by its key."""
+        if await self._reject_if_not_owner(update):
+            return
+        target = " ".join(context.args or []).strip().lstrip("#")
+        if not target:
+            await update.message.reply_text(FORGET_USAGE_REPLY)
+            return
+        if target.isdigit():
+            owner_id = await self._chat_service.get_owner_id()
+            forgotten = await self._memory_service.forget_memory(owner_id, int(target))
+            item = f"memory #{target}"
+        else:
+            forgotten = await self._memory_service.forget_preference(target)
+            item = f"your preference '{target}'"
+        reply = FORGOTTEN_REPLY if forgotten else NOT_FOUND_REPLY
+        await update.message.reply_text(reply.format(item=item))
+
+    async def handle_tasks(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """List the owner's open tasks."""
+        if await self._reject_if_not_owner(update):
+            return
+        owner_id = await self._chat_service.get_owner_id()
+        tasks = await self._task_service.open_tasks(owner_id)
+        if not tasks:
+            await update.message.reply_text(NO_OPEN_TASKS_REPLY)
+            return
+        lines = ["Your open tasks:"] + [format_task(task) for task in tasks]
+        lines.append("Use /done <number> when one is finished, or /drop <number> to remove it.")
+        for piece in split_message("\n".join(lines)):
+            await update.message.reply_text(piece)
+
+    async def handle_done(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Mark a task done by its number."""
+        await self._close_task(update, context, "done")
+
+    async def handle_drop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Cancel a task by its number."""
+        await self._close_task(update, context, "drop")
+
+    async def _close_task(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, command: str
+    ) -> None:
+        """Handle /done and /drop: check the number, then close that task."""
+        if await self._reject_if_not_owner(update):
+            return
+        argument = " ".join(context.args or []).strip().lstrip("#")
+        if not argument.isdigit():
+            await update.message.reply_text(TASK_NUMBER_USAGE_REPLY.format(command=command))
+            return
+        task_id = int(argument)
+        owner_id = await self._chat_service.get_owner_id()
+        if command == "done":
+            closed = await self._task_service.complete_task(owner_id, task_id)
+            verb = "Nice work, marked done"
+        else:
+            closed = await self._task_service.cancel_task(owner_id, task_id)
+            verb = "Removed"
+        reply = TASK_CLOSED_REPLY if closed else TASK_NOT_FOUND_REPLY
+        await update.message.reply_text(reply.format(verb=verb, task_id=task_id))
+
     async def handle_message(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Answer a text message from the owner."""
         if await self._reject_if_not_owner(update):
@@ -87,8 +232,19 @@ class TelegramBot:
         await update.effective_chat.send_chat_action(ChatAction.TYPING)
         conversation_id = await self._chat_service.continue_latest_conversation(Channel.TELEGRAM)
         reply = await self._chat_service.reply(conversation_id, update.message.text)
-        for piece in split_message(reply) or [EMPTY_REPLY]:
-            await update.message.reply_text(piece)
+        for piece in split_message(reply, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
+            await self._send_formatted(update, piece)
+
+    async def _send_formatted(self, update: Update, text: str) -> None:
+        """Send text with bold, code, and bullets shown properly; plain text if that fails."""
+        try:
+            await update.message.reply_text(
+                markdown_to_telegram_html(text), parse_mode=ParseMode.HTML
+            )
+        except BadRequest:
+            # Telegram rejects badly nested formatting; the words matter more than the bold.
+            logger.warning("telegram_formatting_rejected")
+            await update.message.reply_text(text)
 
     async def handle_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Log any error from a handler and tell the owner something went wrong."""

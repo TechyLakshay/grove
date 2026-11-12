@@ -60,11 +60,13 @@ class ConversationStore:
             raise ConversationNotFoundError(f"Conversation {conversation_id} does not exist.")
         return conversation
 
-    async def add_message(self, conversation_id: int, role: MessageRole, content: str) -> None:
-        """Save one message to a conversation."""
+    async def add_message(self, conversation_id: int, role: MessageRole, content: str) -> Message:
+        """Save one message to a conversation and return it (with its new ID)."""
         async with self._session_factory() as session:
-            session.add(Message(conversation_id=conversation_id, role=role, content=content))
+            message = Message(conversation_id=conversation_id, role=role, content=content)
+            session.add(message)
             await session.commit()
+            return message
 
     async def recent_messages(
         self, conversation_id: int, limit: int = HISTORY_MESSAGE_LIMIT

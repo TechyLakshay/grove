@@ -16,6 +16,7 @@ from grove.models.config import (
 )
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter, WrongTaskTypeError
+from tests.fakes import KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 GOOGLE_FALLBACK = ProviderModel(provider="google", model="fake-fallback")
@@ -152,3 +153,16 @@ def test_error_is_raised_when_every_model_fails(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(FakeProviderDownError):
         router.get_model(TaskType.CHAT).invoke("hello")
+
+
+async def test_embed_texts_returns_one_vector_per_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each text becomes one vector, and the same text always gives the same vector."""
+    fake_embeddings = KeywordEmbeddings(vocabulary=["tea", "pune"], size=8)
+    monkeypatch.setattr(router_module, "init_embeddings", lambda *_, **__: fake_embeddings)
+    router = make_router()
+
+    vectors = await router.embed_texts(["likes tea", "lives in Pune", "likes tea"])
+
+    assert [len(vector) for vector in vectors] == [8, 8, 8]
+    assert vectors[0] == vectors[2]
+    assert await router.embed_query("likes tea") == vectors[0]

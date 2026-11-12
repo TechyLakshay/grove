@@ -12,6 +12,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.162.0",
     "langchain>=1.4.7",
+    "pgvector>=0.5.1",
     "pydantic-settings>=2.16.2",
     "python-dotenv>=1.2.4",
     "python-telegram-bot>=22.8",

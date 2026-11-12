@@ -1,6 +1,9 @@
 """The ModelRouter: the one place the app gets LLM and embedding models from."""
 
+import json
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import TypeVar
 
 from langchain.chat_models import init_chat_model
 from langchain.embeddings import init_embeddings
@@ -8,7 +11,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import Runnable
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from grove.core.database import MessageRole
 from grove.models.config import ModelsConfig, ProviderModel, TaskType, check_models_setup
@@ -17,10 +20,23 @@ from grove.models.providers import ProviderAdapter, ProviderRegistry
 # A chat model, possibly wrapped with fallbacks. Either way it supports invoke, stream,
 # and bind_tools.
 ChatModel = Runnable[LanguageModelInput, BaseMessage]
+OutputModel = TypeVar("OutputModel", bound=BaseModel)
+
+MAX_STRUCTURED_ATTEMPTS = 3
+JSON_INSTRUCTION = (
+    "Reply with only one JSON object, no other text, matching this JSON schema:\n{schema}"
+)
+INVALID_JSON_FEEDBACK = "That reply was not valid. Fix it and reply with only the JSON object."
+# Models often wrap JSON in ```json ... ``` even when told not to.
+CODE_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
 
 class WrongTaskTypeError(Exception):
     """A task type was used with the wrong kind of model."""
+
+
+class StructuredOutputError(Exception):
+    """The model kept returning JSON that did not match the expected shape."""
 
 
 class ChatTurn(BaseModel):
@@ -67,6 +83,42 @@ class ModelRouter:
             text = str(chunk.text)
             if text:
                 yield text
+
+    async def generate_structured(
+        self,
+        task_type: TaskType,
+        turns: Sequence[ChatTurn],
+        output_type: type[OutputModel],
+        max_attempts: int = MAX_STRUCTURED_ATTEMPTS,
+    ) -> OutputModel:
+        """Ask the model for JSON matching `output_type`, retrying with the error if invalid."""
+        schema = json.dumps(output_type.model_json_schema())
+        messages = [("system", JSON_INSTRUCTION.format(schema=schema))]
+        messages += [(turn.role.value, turn.content) for turn in turns]
+        model = self.get_model(task_type)
+        last_error = ""
+        for _ in range(max_attempts):
+            reply = await model.ainvoke(messages)
+            reply_text = CODE_FENCE.sub("", str(reply.text).strip())
+            try:
+                return output_type.model_validate_json(reply_text)
+            except ValidationError as error:
+                last_error = str(error)
+                # Showing the model its own mistake usually gets a valid reply next time.
+                messages.append(("assistant", reply_text))
+                messages.append(("user", f"{INVALID_JSON_FEEDBACK}\n{error}"))
+        raise StructuredOutputError(
+            f"The {task_type} model gave invalid JSON {max_attempts} times. "
+            f"Last error: {last_error}"
+        )
+
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        """Turn texts into vectors for storing, one vector per text."""
+        return await self.get_embeddings().aembed_documents(list(texts))
+
+    async def embed_query(self, text: str) -> list[float]:
+        """Turn a search query into a vector to compare with stored ones."""
+        return await self.get_embeddings().aembed_query(text)
 
     def get_embeddings(self) -> Embeddings:
         """Return the embeddings model, building it on first use."""

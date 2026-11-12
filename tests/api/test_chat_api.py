@@ -1,7 +1,8 @@
 """Tests for the `/chat` endpoint, using a fake model and the test database."""
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,15 +13,20 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.api.app import create_app
-from grove.api.chat import ChatService
-from grove.core.database import Channel
+from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
+from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
+from grove.memory.preferences import UserFile
+from grove.memory.service import MemoryService
+from grove.memory.tasks import TaskService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
-from grove.models.router import ModelRouter
+from grove.models.router import ChatTurn, ModelRouter
+from tests.fakes import KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
+PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
 
 
 class EchoChatModel(BaseChatModel):
@@ -62,17 +68,63 @@ def make_models_config() -> ModelsConfig:
     )
 
 
+class RecordingExtractor:
+    """Stands in for MemoryExtractor and records each exchange it was asked to learn from."""
+
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        self.exchanges: list[tuple[str, str]] = []
+        self.earlier_contents: list[list[str]] = []
+
+    async def learn_from_exchange(
+        self,
+        user_id: int,
+        user_message: str,
+        assistant_reply: str,
+        earlier_turns: Sequence[ChatTurn] = (),
+        source_message_id: int | None = None,
+    ) -> None:
+        """Record the exchange and its earlier messages instead of calling a model."""
+        self.exchanges.append((user_message, assistant_reply))
+        self.earlier_contents.append([turn.content for turn in earlier_turns])
+
+
 @pytest.fixture
-async def client(
+def extractor() -> RecordingExtractor:
+    """A memory extractor that only records what it receives."""
+    return RecordingExtractor()
+
+
+@pytest.fixture
+def chat_service(
     database_session_factory: async_sessionmaker[AsyncSession],
+    extractor: RecordingExtractor,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[httpx.AsyncClient]:
-    """An HTTP client for the app, wired to the test database and the echo model."""
+) -> ChatService:
+    """A ChatService on the test database with the echo model and fake embeddings."""
     monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: EchoChatModel())
+    monkeypatch.setattr(
+        router_module, "init_embeddings", lambda *_, **__: KeywordEmbeddings(["tea"])
+    )
     model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
+    memory_service = MemoryService(database_session_factory, model_router, UserFile(tmp_path))
+    return ChatService(
+        ConversationStore(database_session_factory),
+        model_router,
+        memory_service,
+        TaskService(database_session_factory),
+        extractor,
+        PROJECT_IDENTITY_FILE,
+    )
+
+
+@pytest.fixture
+async def client(chat_service: ChatService) -> AsyncIterator[httpx.AsyncClient]:
+    """An HTTP client for the app, wired to the test chat service."""
     app = create_app()
     # Set the service directly instead of running startup, which would read the real .env.
-    app.state.chat_service = ChatService(ConversationStore(database_session_factory), model_router)
+    app.state.chat_service = chat_service
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
@@ -156,15 +208,74 @@ async def test_health_says_ok(client: httpx.AsyncClient) -> None:
     assert response.json() == {"status": "ok"}
 
 
-@pytest.fixture
-def chat_service(
-    database_session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> ChatService:
-    """A ChatService on the test database with the echo model."""
-    monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: EchoChatModel())
-    model_router = ModelRouter(make_models_config(), build_default_registry(), FAKE_ENVIRONMENT)
-    return ChatService(ConversationStore(database_session_factory), model_router)
+async def test_each_exchange_is_sent_for_learning(
+    client: httpx.AsyncClient, chat_service: ChatService, extractor: RecordingExtractor
+) -> None:
+    """After the reply, the exchange goes to memory extraction in the background."""
+    await send_chat(client, {"message": "hello"})
+    await chat_service.wait_for_background_tasks()
+
+    assert extractor.exchanges == [("hello", "got 2 messages, last: hello")]
+    assert extractor.earlier_contents == [[]]
+
+
+async def test_extraction_sees_the_earlier_messages(
+    client: httpx.AsyncClient, chat_service: ChatService, extractor: RecordingExtractor
+) -> None:
+    """A follow-up's extraction gets the earlier exchange, to resolve words like "that"."""
+    first_events = await send_chat(client, {"message": "I watch Suits"})
+    conversation_id = first_events[0][1]["conversation_id"]
+
+    await send_chat(client, {"message": "I miss that series", "conversation_id": conversation_id})
+    await chat_service.wait_for_background_tasks()
+
+    assert extractor.earlier_contents[1] == ["I watch Suits", "got 2 messages, last: I watch Suits"]
+
+
+def test_system_prompt_is_identity_then_rules_then_knowledge() -> None:
+    """One system message: the identity, the fixed rules, today, then memories and tasks."""
+    turns = build_chat_turns(
+        "You are TestGrove.", ["Preferences:\n- drink: tea", None, "Open tasks:\n- #1 Demo"], []
+    )
+
+    assert len(turns) == 1
+    assert turns[0].role == MessageRole.SYSTEM
+    content = turns[0].content
+    assert content.startswith("You are TestGrove.\n\n## Rules that always apply")
+    assert "Today is " in content
+    assert content.endswith("- drink: tea\n\nOpen tasks:\n- #1 Demo")
+
+
+async def test_identity_edits_apply_without_restart(tmp_path: Path) -> None:
+    """The identity file is read fresh each time, so a change shows up on the next message."""
+    identity_file = tmp_path / "identity.md"
+    identity_file.write_text("You are Grove.", encoding="utf-8")
+    first = await load_identity(identity_file)
+
+    identity_file.write_text("You are Grove, and you speak like a pirate.", encoding="utf-8")
+
+    assert first == "You are Grove."
+    assert await load_identity(identity_file) == "You are Grove, and you speak like a pirate."
+
+
+@pytest.mark.parametrize(("file_name", "content"), [("missing.md", None), ("empty.md", "  \n")])
+async def test_bad_identity_file_gives_a_clear_error(
+    tmp_path: Path, file_name: str, content: str | None
+) -> None:
+    """A missing or empty identity file is reported plainly."""
+    identity_file = tmp_path / file_name
+    if content is not None:
+        identity_file.write_text(content, encoding="utf-8")
+
+    with pytest.raises(IdentityFileError, match=file_name):
+        await load_identity(identity_file)
+
+
+async def test_project_identity_file_loads() -> None:
+    """The real config/identity.md in the repo is present and describes Grove."""
+    identity = await load_identity(PROJECT_IDENTITY_FILE)
+
+    assert identity.startswith("# Grove")
 
 
 async def test_latest_conversation_is_continued(chat_service: ChatService) -> None:

@@ -4,14 +4,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from telegram.constants import ParseMode
+from telegram.error import BadRequest
 
 from grove.bots.telegram import (
+    FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
+    NO_OPEN_TASKS_REPLY,
     PRIVATE_BOT_REPLY,
+    TELEGRAM_PIECE_LENGTH,
     TelegramBot,
+    markdown_to_telegram_html,
     split_message,
 )
 from grove.core.database import Channel
+from grove.memory.preferences import Preference, PreferenceProfile
 
 OWNER_ID = 1001
 STRANGER_ID = 2002
@@ -42,6 +49,10 @@ class FakeChatService:
         self.received_messages.append(user_message)
         return self.reply_text
 
+    async def get_owner_id(self) -> int:
+        """Pretend the owner is user 1."""
+        return 1
+
 
 def make_update(user_id: int, text: str = "hi") -> SimpleNamespace:
     """A fake Telegram update with a message from the given user."""
@@ -57,9 +68,91 @@ def sent_replies(update: SimpleNamespace) -> list[str]:
     return [call.args[0] for call in update.message.reply_text.call_args_list]
 
 
-def make_bot(chat_service: FakeChatService, owner_id: int | None = OWNER_ID) -> TelegramBot:
-    """A bot wired to the fake chat service."""
-    return TelegramBot(FAKE_TOKEN, owner_id, chat_service)
+class FakeMemoryService:
+    """Stands in for MemoryService with one preference and one memory."""
+
+    def __init__(self) -> None:
+        """Start with a known preference and memory."""
+        self.profile = PreferenceProfile(
+            about_me="- Call me: boss", current=[Preference(key="drink", value="tea")]
+        )
+        self.memories = [SimpleNamespace(id=7, content="Owner's sister lives in Pune")]
+
+    async def get_profile(self) -> PreferenceProfile:
+        """Return the fake profile."""
+        return self.profile
+
+    async def recent_memories(self, user_id: int) -> list[SimpleNamespace]:
+        """Return the fake memories."""
+        return self.memories
+
+    async def forget_memory(self, user_id: int, memory_id: int) -> bool:
+        """Forget a memory if the ID matches."""
+        found = any(memory.id == memory_id for memory in self.memories)
+        self.memories = [memory for memory in self.memories if memory.id != memory_id]
+        return found
+
+    async def forget_preference(self, key: str) -> bool:
+        """Forget a preference if the key matches."""
+        found = self.profile.find(key) is not None
+        self.profile = PreferenceProfile(
+            current=[item for item in self.profile.current if item.key != key]
+        )
+        return found
+
+
+class FakeTaskService:
+    """Stands in for TaskService with two open tasks."""
+
+    def __init__(self) -> None:
+        """Start with two open tasks."""
+        self.tasks = [
+            SimpleNamespace(id=3, title="Finish the demo site", due="by Friday"),
+            SimpleNamespace(id=4, title="Book train to Mohali", due=None),
+        ]
+        self.completed: list[int] = []
+        self.cancelled: list[int] = []
+
+    async def open_tasks(self, user_id: int) -> list[SimpleNamespace]:
+        """Return the open tasks."""
+        return self.tasks
+
+    async def complete_task(self, user_id: int, task_id: int) -> bool:
+        """Record a completion if the task is open."""
+        return self._close(task_id, self.completed)
+
+    async def cancel_task(self, user_id: int, task_id: int) -> bool:
+        """Record a cancellation if the task is open."""
+        return self._close(task_id, self.cancelled)
+
+    def _close(self, task_id: int, closed_ids: list[int]) -> bool:
+        """Move an open task into the given list."""
+        if all(task.id != task_id for task in self.tasks):
+            return False
+        self.tasks = [task for task in self.tasks if task.id != task_id]
+        closed_ids.append(task_id)
+        return True
+
+
+def make_bot(
+    chat_service: FakeChatService,
+    owner_id: int | None = OWNER_ID,
+    memory_service: FakeMemoryService | None = None,
+    task_service: FakeTaskService | None = None,
+) -> TelegramBot:
+    """A bot wired to the fake services."""
+    return TelegramBot(
+        FAKE_TOKEN,
+        owner_id,
+        chat_service,
+        memory_service or FakeMemoryService(),
+        task_service or FakeTaskService(),
+    )
+
+
+def with_args(*args: str) -> SimpleNamespace:
+    """A fake handler context carrying command arguments, like `/forget drink`."""
+    return SimpleNamespace(args=list(args))
 
 
 async def test_owner_message_gets_the_model_reply() -> None:
@@ -113,7 +206,49 @@ async def test_long_reply_is_sent_in_pieces() -> None:
 
     await make_bot(chat_service).handle_message(update, None)
 
-    assert [len(reply) for reply in sent_replies(update)] == [4096, 904]
+    assert [len(reply) for reply in sent_replies(update)] == [
+        TELEGRAM_PIECE_LENGTH,
+        5000 - TELEGRAM_PIECE_LENGTH,
+    ]
+
+
+async def test_reply_markdown_is_shown_as_formatting() -> None:
+    """**bold** from the model is sent as Telegram HTML, not as raw stars."""
+    update = make_update(OWNER_ID)
+
+    await make_bot(FakeChatService(reply="You did **great** today")).handle_message(update, None)
+
+    call = update.message.reply_text.call_args
+    assert call.args[0] == "You did <b>great</b> today"
+    assert call.kwargs["parse_mode"] == ParseMode.HTML
+
+
+async def test_rejected_formatting_falls_back_to_plain_text() -> None:
+    """If Telegram refuses the formatted message, the plain text is sent instead."""
+    update = make_update(OWNER_ID)
+    update.message.reply_text.side_effect = [BadRequest("Can't parse entities"), None]
+
+    await make_bot(FakeChatService(reply="**odd")).handle_message(update, None)
+
+    assert sent_replies(update) == ["**odd", "**odd"]
+    assert "parse_mode" not in update.message.reply_text.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("**Plan** for today", "<b>Plan</b> for today"),
+        ("## Heading", "<b>Heading</b>"),
+        ("- first\n* second", "• first\n• second"),
+        ("use `uv sync` now", "use <code>uv sync</code> now"),
+        ("```python\nprint(1)\n```", "<pre>print(1)\n</pre>"),
+        ("1 < 2 & 3 > 2", "1 &lt; 2 &amp; 3 &gt; 2"),
+        ("snake_case_name stays", "snake_case_name stays"),
+    ],
+)
+def test_markdown_to_telegram_html(markdown: str, expected: str) -> None:
+    """Common Markdown becomes Telegram HTML, and special characters are escaped."""
+    assert markdown_to_telegram_html(markdown) == expected
 
 
 @pytest.mark.parametrize(
@@ -128,3 +263,117 @@ async def test_long_reply_is_sent_in_pieces() -> None:
 def test_split_message(text: str, limit: int, expected: list[str]) -> None:
     """Text is split at line breaks when possible, otherwise at the limit."""
     assert split_message(text, limit=limit) == expected
+
+
+async def test_memory_command_lists_what_grove_knows() -> None:
+    """/memory shows preferences and numbered memories."""
+    update = make_update(OWNER_ID, "/memory")
+
+    await make_bot(FakeChatService()).handle_memory(update, None)
+
+    overview = sent_replies(update)[0]
+    assert "About you (you wrote this in user.md):\n- Call me: boss" in overview
+    assert "- drink: tea" in overview
+    assert "#7 Owner's sister lives in Pune" in overview
+
+
+async def test_forget_by_number_removes_a_memory() -> None:
+    """/forget 7 deletes memory #7."""
+    memory_service = FakeMemoryService()
+    update = make_update(OWNER_ID, "/forget 7")
+
+    await make_bot(FakeChatService(), memory_service=memory_service).handle_forget(
+        update, with_args("7")
+    )
+
+    assert memory_service.memories == []
+    assert "forgotten memory #7" in sent_replies(update)[0]
+
+
+async def test_forget_by_key_removes_a_preference() -> None:
+    """/forget drink deletes the drink preference."""
+    memory_service = FakeMemoryService()
+    update = make_update(OWNER_ID, "/forget drink")
+
+    await make_bot(FakeChatService(), memory_service=memory_service).handle_forget(
+        update, with_args("drink")
+    )
+
+    assert memory_service.profile.current == []
+    assert "forgotten your preference 'drink'" in sent_replies(update)[0]
+
+
+async def test_forget_without_argument_explains_usage() -> None:
+    """/forget on its own tells the owner how to use it."""
+    update = make_update(OWNER_ID, "/forget")
+
+    await make_bot(FakeChatService()).handle_forget(update, with_args())
+
+    assert sent_replies(update) == [FORGET_USAGE_REPLY]
+
+
+async def test_stranger_cannot_read_memories() -> None:
+    """Only the owner can see what Grove remembers."""
+    update = make_update(STRANGER_ID, "/memory")
+
+    await make_bot(FakeChatService()).handle_memory(update, None)
+
+    assert sent_replies(update) == [PRIVATE_BOT_REPLY]
+
+
+async def test_tasks_command_lists_open_tasks() -> None:
+    """/tasks shows each open task with its number and due date."""
+    update = make_update(OWNER_ID, "/tasks")
+
+    await make_bot(FakeChatService()).handle_tasks(update, None)
+
+    listing = sent_replies(update)[0]
+    assert "#3 Finish the demo site (due: by Friday)" in listing
+    assert "#4 Book train to Mohali" in listing
+
+
+async def test_tasks_command_with_nothing_open() -> None:
+    """/tasks says so when there is nothing to do."""
+    task_service = FakeTaskService()
+    task_service.tasks = []
+    update = make_update(OWNER_ID, "/tasks")
+
+    await make_bot(FakeChatService(), task_service=task_service).handle_tasks(update, None)
+
+    assert sent_replies(update) == [NO_OPEN_TASKS_REPLY]
+
+
+async def test_done_marks_a_task_finished() -> None:
+    """/done 3 completes task #3."""
+    task_service = FakeTaskService()
+    update = make_update(OWNER_ID, "/done 3")
+
+    await make_bot(FakeChatService(), task_service=task_service).handle_done(update, with_args("3"))
+
+    assert task_service.completed == [3]
+    assert "marked done #3" in sent_replies(update)[0]
+
+
+async def test_drop_cancels_a_task() -> None:
+    """/drop #4 cancels task #4 (a leading # is fine)."""
+    task_service = FakeTaskService()
+    update = make_update(OWNER_ID, "/drop #4")
+
+    await make_bot(FakeChatService(), task_service=task_service).handle_drop(
+        update, with_args("#4")
+    )
+
+    assert task_service.cancelled == [4]
+
+
+async def test_done_with_unknown_or_missing_number() -> None:
+    """A wrong number is reported, and a missing one gets usage help."""
+    unknown = make_update(OWNER_ID, "/done 99")
+    missing = make_update(OWNER_ID, "/done")
+    bot = make_bot(FakeChatService())
+
+    await bot.handle_done(unknown, with_args("99"))
+    await bot.handle_done(missing, with_args())
+
+    assert sent_replies(unknown) == ["I couldn't find an open task #99."]
+    assert "/done 3" in sent_replies(missing)[0]

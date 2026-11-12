@@ -45,8 +45,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 1.11 Save every message to the database; load recent history per conversation
 
 ### Interface
-- [ ] 1.12 Create Telegram bot via BotFather; implement bot in `grove/bots/telegram.py` calling `/chat`
-- [ ] 1.13 Restrict the bot to the owner's Telegram user ID
+- [x] 1.12 Create Telegram bot via BotFather; implement bot in `grove/bots/telegram.py` (runs inside the API process and calls `ChatService` directly)
+- [x] 1.13 Restrict the bot to the owner's Telegram user ID
 
 **Done when:** you chat through Telegram, switch providers/models (e.g. OpenAI → Groq) by editing `models.yaml`, and history survives a restart.
 
@@ -56,19 +56,33 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 **Goal:** Grove remembers you across conversations. (Own code: memories in Postgres, preferences in `grove_data/preferences.md` — no LangGraph Store.)
 
-- [ ] 2.1 Enable pgvector extension via Alembic migration
-- [ ] 2.2 Embedding helper using the router's `embedding` model
-- [ ] 2.3 `memories` table: id, user_id, content, embedding, type (episodic/semantic), source, created_at
-- [ ] 2.4 `grove_data/preferences.md`: one line per preference (key, value, confidence, date); read/write helpers with atomic save
-- [ ] 2.5 `MemoryService` with: `add_memory`, `search_memories(query, k)`, `get_profile`, `upsert_preference`, `forget`
-- [ ] 2.6 Memory extraction: after each conversation, the `extraction` model outputs new facts/preferences as JSON, validated with Pydantic (retry on invalid output)
-- [ ] 2.7 Conflict handling: same preference key → update value, move old value to a `## History` section
-- [ ] 2.8 Run extraction asynchronously (background task for now; moves to Arq in Phase 4)
-- [ ] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
-- [ ] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
-- [ ] 2.11 Tests: extraction parsing, conflict updates, retrieval relevance on sample data
+- [x] 2.1 Enable pgvector extension via Alembic migration
+- [x] 2.2 Embedding helper using the router's `embedding` model
+- [x] 2.3 `memories` table: id, user_id, content, embedding, type (episodic/semantic), source, created_at
+- [x] 2.4 `grove_data/preferences.md`: one line per preference (key, value, confidence, date); read/write helpers with atomic save
+- [x] 2.5 `MemoryService` with: `add_memory`, `search_memories(query, k)`, `get_profile`, `upsert_preference`, `forget`
+- [x] 2.6 Memory extraction: after each conversation, the `extraction` model outputs new facts/preferences as JSON, validated with Pydantic (retry on invalid output)
+- [x] 2.7 Conflict handling: same preference key → update value, move old value to a `## History` section
+- [x] 2.8 Run extraction asynchronously (background task for now; moves to Arq in Phase 4)
+- [x] 2.9 Prompt builder: preference profile + top-5 relevant memories + recent messages
+- [x] 2.10 Telegram commands `/memory` (show profile and recent memories) and `/forget <key>`
+- [x] 2.11 Tests: extraction parsing, conflict updates, retrieval relevance on sample data
+- [x] 2.12 `grove_data/user.md` replaces `preferences.md`: owner-written "About me" (Grove never edits it) + learned preferences; old file moved in automatically
 
 **Done when:** you mention a preference once, and a new conversation uses it without reminders.
+
+---
+
+## Phase 2.5 — Task tracking
+
+**Goal:** Grove keeps track of what you need to do. (Phase 4 extends the same `tasks` table so Grove can work on tasks itself.)
+
+- [x] 2.5.1 `tasks` table: title, status (open/done/cancelled), due (as said), source message, created/updated/completed times
+- [x] 2.5.2 `TaskService` in `grove/memory/tasks.py`: add, list open, complete, cancel (owner-only, open tasks only)
+- [x] 2.5.3 Extraction also finds new tasks and tasks the owner says are done (only numbers it was shown)
+- [x] 2.5.4 Open tasks go into the chat prompt, so Grove can ask how they are going
+- [x] 2.5.5 Telegram commands `/tasks`, `/done <number>`, `/drop <number>`
+- [x] 2.5.6 Tests: task service, task extraction, bot commands
 
 ---
 
@@ -79,7 +93,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 ### Agent layer (LangGraph)
 - [ ] 3.1 Define agent state schema (messages, goal, step count, pending approval)
 - [ ] 3.2 Build `StateGraph` in `grove/agent/` with nodes: `load_memory` (calls `MemoryService`), `call_model` (calls `ModelRouter`), `run_tools`, `should_continue`
-- [ ] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per conversation/goal)
+- [ ] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per conversation/task)
 - [ ] 3.4 `AgentRunner` service: the only entry point the API, bot, and workers use to run the agent
 - [ ] 3.5 Set recursion limit (max steps) and retry handling for malformed tool calls
 - [ ] 3.6 Approval gate: write tools trigger `interrupt()`; Telegram inline buttons resume with approve/reject
@@ -112,16 +126,16 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 - [ ] 4.1 Set up Arq worker (`grove/workers/`) using existing Redis; add worker to Docker Compose
 - [ ] 4.2 Move memory extraction from Phase 2 into an Arq job
-- [ ] 4.3 `goals` table: description, status, plan, schedule, LangGraph thread_id, last_run, result
-- [ ] 4.4 `GoalService`: create, pause, resume, cancel goals; Telegram commands for each
-- [ ] 4.5 Worker job that runs a goal through `AgentRunner`
-- [ ] 4.6 Crash recovery: on worker start, resume interrupted goals from their LangGraph checkpoint
+- [ ] 4.3 Extend the `tasks` table for background work: statuses (running/failed/paused), plan, schedule, LangGraph thread_id, last_run, result
+- [ ] 4.4 Extend `TaskService`: pause and resume tasks Grove works on; Telegram commands for each
+- [ ] 4.5 Worker job that runs a task through `AgentRunner`
+- [ ] 4.6 Crash recovery: on worker start, resume interrupted tasks from their LangGraph checkpoint
 - [ ] 4.7 Idempotency keys on all write actions
 - [ ] 4.8 Arq cron jobs for recurring routines (e.g. morning briefing)
 - [ ] 4.9 Trigger: Gmail polling every N minutes
 - [ ] 4.10 Trigger: watchdog folder watcher
 - [ ] 4.11 Trigger: `/webhook` endpoint (with a secret token)
-- [ ] 4.12 Telegram notifications for finished goals and pending approvals
+- [ ] 4.12 Telegram notifications for finished tasks and pending approvals
 
 **Done when:** "send me a summary of my calendar and unread emails every morning at 8" keeps working after restarts.
 
@@ -151,7 +165,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 - [ ] 6.1 README: pitch, features, architecture diagram, setup, choosing/switching providers, screenshots
 - [ ] 6.2 One-command `docker compose up` for the full stack
-- [ ] 6.3 Streamlit dashboard: goals, memories, preferences, costs, audit log, eval scores
+- [ ] 6.3 Streamlit dashboard: tasks, memories, preferences, costs, audit log, eval scores
 - [ ] 6.4 Two-minute demo video or GIF
 - [ ] 6.5 (Optional) Voice: faster-whisper (speech-to-text) + Piper (text-to-speech) via Telegram voice notes
 - [ ] 6.6 CONTRIBUTING.md, issue templates, changelog
