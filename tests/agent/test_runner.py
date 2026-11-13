@@ -19,7 +19,7 @@ from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.builtin.basic import build_basic_tools
-from grove.tools.registry import Tool, ToolRegistry
+from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
 from tests.fakes import TEST_CLOCK, ScriptedChatModel, make_test_settings, tool_call
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
@@ -47,7 +47,9 @@ def tool_registry(
     database_session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
 ) -> ToolRegistry:
     """Grove's real tools (the time tool), logging to the test database."""
-    return build_tool_registry(database_session_factory, TEST_CLOCK, make_test_settings(tmp_path))
+    return build_tool_registry(
+        database_session_factory, TEST_CLOCK, make_test_settings(tmp_path), ToolOutbox()
+    )
 
 
 async def run_agent(runner: AgentRunner, run_id: str = "test-run") -> str:

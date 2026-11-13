@@ -42,7 +42,7 @@ from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
 from grove.models.router import ChatTurn, ModelRouter
-from grove.tools.registry import Tool, ToolRegistry, ToolResult
+from grove.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
 
 logger = get_logger(__name__)
 
@@ -144,9 +144,12 @@ def wants_tools(state: AgentState) -> str:
     return END
 
 
-def run_config(run_id: str) -> RunnableConfig:
-    """The LangGraph settings for one run: its thread ID (for checkpoints) and step limit."""
-    return {"configurable": {"thread_id": run_id}, "recursion_limit": MAX_AGENT_STEPS}
+def run_config(run_id: str, conversation_key: str | None = None) -> RunnableConfig:
+    """LangGraph settings for one run: thread ID (for checkpoints), step limit, conversation."""
+    return {
+        "configurable": {"thread_id": run_id, "conversation_key": conversation_key},
+        "recursion_limit": MAX_AGENT_STEPS,
+    }
 
 
 class AgentRunner:
@@ -174,18 +177,26 @@ class AgentRunner:
         graph.add_edge(RUN_TOOLS, CALL_MODEL)
         return graph.compile(checkpointer=checkpointer)
 
-    async def stream_reply(self, run_id: str, turns: Sequence[ChatTurn]) -> AsyncIterator[str]:
-        """Run the agent on a conversation and yield the reply text piece by piece."""
+    async def stream_reply(
+        self, run_id: str, turns: Sequence[ChatTurn], conversation_key: str | None = None
+    ) -> AsyncIterator[str]:
+        """Run the agent on a conversation and yield the reply text piece by piece.
+
+        `conversation_key` lets tools keep state (e.g. a browser tab) across its messages.
+        """
         # Sizes and counts only: message text is the owner's personal data, so it is not logged.
         logger.info("agent_run_started", run_id=run_id, prompt_messages=len(turns))
         start_state = {"messages": [to_langchain_message(turn) for turn in turns]}
-        async for text in self._run(run_id, start_state):
+        async for text in self._run(run_config(run_id, conversation_key), start_state):
             yield text
 
-    async def resume_reply(self, run_id: str, approved: bool) -> AsyncIterator[str]:
+    async def resume_reply(
+        self, run_id: str, approved: bool, conversation_key: str | None = None
+    ) -> AsyncIterator[str]:
         """Continue a paused run with the owner's decision, and yield the rest of the reply."""
         logger.info("agent_run_resumed", run_id=run_id, approved=approved)
-        async for text in self._run(run_id, Command(resume={"approved": approved})):
+        resume = Command(resume={"approved": approved})
+        async for text in self._run(run_config(run_id, conversation_key), resume):
             yield text
 
     async def pending_actions(self, run_id: str) -> list[PendingAction]:
@@ -195,13 +206,18 @@ class AgentRunner:
             PendingAction(interrupt_id=pause.id, **pause.value) for pause in saved_state.interrupts
         ]
 
-    async def preview_action(self, run_id: str, action: PendingAction) -> bytes | None:
+    async def preview_action(
+        self, run_id: str, action: PendingAction, conversation_key: str | None = None
+    ) -> bytes | None:
         """A picture of what a pending action will act on (e.g. a marked screenshot), if any."""
-        return await self._tool_registry.preview_call(run_id, action.tool_name, action.arguments)
+        context = ToolContext(run_id=run_id, conversation_key=conversation_key)
+        return await self._tool_registry.preview_call(context, action.tool_name, action.arguments)
 
-    async def _run(self, run_id: str, graph_input: AgentState | Command) -> AsyncIterator[str]:
+    async def _run(
+        self, config: RunnableConfig, graph_input: AgentState | Command
+    ) -> AsyncIterator[str]:
         """Run or resume the graph, yield its text, and log how the run ended."""
-        config = run_config(run_id)
+        run_id = config["configurable"]["thread_id"]
         started = time.perf_counter()
         reply_length = 0
         try:
@@ -286,6 +302,7 @@ class AgentRunner:
         """Get the owner's decision on every write call, then run the tools."""
         last_message = state["messages"][-1]
         run_id = config["configurable"]["thread_id"]
+        conversation_key = config["configurable"].get("conversation_key")
         # On resume LangGraph runs this node again from the top, so all approvals are asked
         # for before any tool runs; otherwise a tool could run twice.
         decisions = self._ask_owner(last_message.tool_calls)
@@ -298,7 +315,8 @@ class AgentRunner:
             for call in last_message.invalid_tool_calls
         ]
         for call in last_message.tool_calls:
-            result = await self._run_one_tool(run_id, call, decisions.get(call["id"], True))
+            approved = decisions.get(call["id"], True)
+            result = await self._run_one_tool(run_id, conversation_key, call, approved)
             status = "success" if result.status == ToolCallStatus.OK else "error"
             results.append(
                 ToolMessage(content=result.output, tool_call_id=call["id"], status=status)
@@ -325,8 +343,10 @@ class AgentRunner:
             decisions[call["id"]] = bool(decision["approved"])
         return decisions
 
-    async def _run_one_tool(self, run_id: str, call: ToolCall, approved: bool) -> ToolResult:
+    async def _run_one_tool(
+        self, run_id: str, conversation_key: str | None, call: ToolCall, approved: bool
+    ) -> ToolResult:
         """Run one call, or record that the owner rejected it."""
         if not approved:
             return await self._tool_registry.record_rejection(run_id, call["name"], call["args"])
-        return await self._tool_registry.call(run_id, call["name"], call["args"])
+        return await self._tool_registry.call(run_id, call["name"], call["args"], conversation_key)

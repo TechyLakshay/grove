@@ -21,6 +21,7 @@ from grove.bots.telegram import (
 )
 from grove.core.database import Channel
 from grove.memory.preferences import Preference, PreferenceProfile
+from grove.tools.registry import Attachment
 from tests.fakes import TEST_CLOCK
 
 OWNER_ID = 1001
@@ -503,3 +504,68 @@ async def test_deciding_on_a_photo_prompt_updates_its_caption() -> None:
         caption="🔐 Save a note: buy milk\n\n❌ Rejected"
     )
     tap.callback_query.edit_message_text.assert_not_awaited()
+
+
+class FakeBrowserClient:
+    """Stands in for BrowserClient and records which pages were shown to the owner."""
+
+    def __init__(self, sites: list[str]) -> None:
+        """Allow the given sites."""
+        self.signed_in_sites = sites
+        self.shown: list[str] = []
+
+    async def show_to_owner(self, url: str) -> None:
+        """Record the page instead of opening a browser."""
+        self.shown.append(url)
+
+
+async def test_signin_opens_the_site_and_explains_the_viewer() -> None:
+    """/signin opens the first allowed site and points the owner to the viewer."""
+    browser = FakeBrowserClient(["amazon.in"])
+    bot = TelegramBot(
+        FAKE_TOKEN,
+        OWNER_ID,
+        FakeChatService(),
+        FakeMemoryService(),
+        FakeTaskService(),
+        browser,
+        "http://localhost:6080",
+    )
+    update = make_update(OWNER_ID, "/signin")
+
+    await bot.handle_signin(update, with_args())
+
+    assert browser.shown == ["https://www.amazon.in/"]
+    assert "open http://localhost:6080" in sent_replies(update)[0]
+
+
+async def test_signin_refuses_sites_not_in_the_list() -> None:
+    """Only sites in LOGGED_IN_SITES can be signed in to."""
+    browser = FakeBrowserClient(["amazon.in"])
+    bot = TelegramBot(
+        FAKE_TOKEN, OWNER_ID, FakeChatService(), FakeMemoryService(), FakeTaskService(), browser
+    )
+    update = make_update(OWNER_ID, "/signin flipkart.com")
+
+    await bot.handle_signin(update, with_args("flipkart.com"))
+
+    assert browser.shown == []
+    assert sent_replies(update) == ["flipkart.com is not in LOGGED_IN_SITES (amazon.in)."]
+
+
+async def test_pictures_from_tools_are_sent_as_photos() -> None:
+    """A screenshot Grove took comes right after its text, as a captioned photo."""
+    chat_service = FakeChatService(reply="Here it is.")
+    update = make_update(OWNER_ID, "send me a screenshot")
+    update.message.reply_photo = AsyncMock()
+
+    async def reply_with_picture(conversation_id: int, user_message: str) -> ChatReply:
+        """Answer with text and one screenshot."""
+        picture = Attachment(image=b"png-bytes", caption="📸 Amazon.in")
+        return ChatReply(text="Here it is.", attachments=[picture])
+
+    chat_service.reply = reply_with_picture
+    await make_bot(chat_service).handle_message(update, None)
+
+    assert "Here it is." in sent_replies(update)[0]
+    update.message.reply_photo.assert_awaited_once_with(b"png-bytes", caption="📸 Amazon.in")

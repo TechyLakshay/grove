@@ -43,9 +43,20 @@ services:
       - browser
     ports:
       - "127.0.0.1:${BROWSER_PORT:-3010}:3010"
+      # The viewer for the owner's signed-in browser: http://localhost:6080 (this PC only).
+      - "127.0.0.1:${BROWSER_VIEWER_PORT:-6080}:6080"
+    environment:
+      # Sites Grove may use while signed in as the owner, e.g. "amazon.in". Empty = none.
+      LOGGED_IN_SITES: ${LOGGED_IN_SITES:-}
+    volumes:
+      # The owner's browser profile (their logins). Delete the volume to sign out everywhere.
+      - browser_profiles:/profiles
     # Chromium needs more shared memory than Docker's 64 MB default, or pages crash.
     shm_size: "1gb"
-    mem_limit: "1g"
+    # Room for the visible signed-in browser next to the headless one.
+    mem_limit: "2g"
+    # Time to close the signed-in browser cleanly on stop, so logins are saved.
+    stop_grace_period: 20s
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3010/health')"]
       interval: 10s
@@ -58,3 +69,4 @@ networks:
 volumes:
   postgres_data:
   redis_data:
+  browser_profiles:

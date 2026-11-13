@@ -34,7 +34,7 @@ from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.web import build_web_tools
-from grove.tools.registry import ToolRegistry
+from grove.tools.registry import ToolOutbox, ToolRegistry
 
 logger = get_logger(__name__)
 
@@ -96,13 +96,18 @@ async def build_services(
     await user_file.create_if_missing()
     memory_service = MemoryService(session_factory, model_router, user_file, clock)
     task_service = TaskService(session_factory, clock)
+    # Pictures tools make for the owner (screenshots), delivered with Grove's replies.
+    tool_outbox = ToolOutbox()
     agent_runner = AgentRunner(
-        model_router, build_tool_registry(session_factory, clock, settings), checkpointer
+        model_router,
+        build_tool_registry(session_factory, clock, settings, tool_outbox),
+        checkpointer,
     )
     chat_service = ChatService(
         ConversationStore(session_factory),
         agent_runner,
         ApprovalStore(session_factory, clock),
+        tool_outbox,
         memory_service,
         task_service,
         MemoryExtractor(model_router, memory_service, task_service),
@@ -113,7 +118,10 @@ async def build_services(
 
 
 def build_tool_registry(
-    session_factory: async_sessionmaker[AsyncSession], clock: Clock, settings: Settings
+    session_factory: async_sessionmaker[AsyncSession],
+    clock: Clock,
+    settings: Settings,
+    tool_outbox: ToolOutbox,
 ) -> ToolRegistry:
     """Create the registry with every tool Grove's agent may use."""
     registry = ToolRegistry(session_factory)
@@ -121,7 +129,9 @@ def build_tool_registry(
         *build_basic_tools(clock),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
-        *build_browser_tools(BrowserClient(settings.browser_service_url)),
+        *build_browser_tools(
+            BrowserClient(settings.browser_service_url, settings.signed_in_sites), tool_outbox
+        ),
     ]
     for tool in tools:
         registry.register(tool)
@@ -140,7 +150,13 @@ def build_telegram_bot(
         return None
     token = settings.telegram_bot_token.get_secret_value()
     return TelegramBot(
-        token, settings.telegram_owner_id, chat_service, memory_service, task_service
+        token,
+        settings.telegram_owner_id,
+        chat_service,
+        memory_service,
+        task_service,
+        BrowserClient(settings.browser_service_url, settings.signed_in_sites),
+        settings.browser_viewer_url,
     )
 
 

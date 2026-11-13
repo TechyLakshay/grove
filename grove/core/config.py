@@ -56,6 +56,16 @@ class Settings(BaseSettings):
     search_region: str = "wt-wt"
     # Grove's browser service (browser/ in Docker) for pages that need JavaScript.
     browser_service_url: str = "http://127.0.0.1:3010"
+    # Sites Grove may use while signed in as the owner, comma-separated, e.g. "amazon.in".
+    # The browser service reads the same variable and enforces it too.
+    logged_in_sites: str = ""
+    # Where the owner watches (and signs in to) Grove's signed-in browser.
+    browser_viewer_url: str = "http://localhost:6080"
+
+    @property
+    def signed_in_sites(self) -> list[str]:
+        """The LOGGED_IN_SITES setting as a list, e.g. ["amazon.in"]."""
+        return [site.strip().lower() for site in self.logged_in_sites.split(",") if site.strip()]
 
     postgres_user: str = "grove"
     postgres_password: SecretStr

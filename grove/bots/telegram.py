@@ -26,13 +26,16 @@ from grove.core.logging import get_logger
 from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
 from grove.memory.service import MemoryService
 from grove.memory.tasks import TaskService, format_task
+from grove.tools.builtin.browser import BrowserClient
+from grove.tools.registry import ToolError
 
 logger = get_logger(__name__)
 
 WELCOME_REPLY = (
     "Hi, I'm Grove. Send me a message to chat.\n"
     "/new starts a fresh conversation, /memory shows what I remember, "
-    "/forget removes something, /tasks lists your open tasks."
+    "/forget removes something, /tasks lists your open tasks, "
+    "/signin lets you sign Grove's browser in to a site (e.g. Amazon)."
 )
 NO_OPEN_TASKS_REPLY = "No open tasks. Tell me what you need to do and I'll keep track."
 TASK_NUMBER_USAGE_REPLY = "Tell me which task by its number from /tasks, e.g. /{command} 3."
@@ -62,6 +65,16 @@ BOLD = re.compile(r"\*\*(.+?)\*\*")
 HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 BULLET = re.compile(r"^(\s*)[-*]\s+", re.MULTILINE)
 ERROR_REPLY = "Sorry, something went wrong. Please try again."
+NO_SIGNED_IN_SITES_REPLY = (
+    "No sites are set up for signing in. Add them to .env, e.g. LOGGED_IN_SITES=amazon.in, "
+    "then restart Grove and the browser (docker compose up -d browser)."
+)
+SITE_NOT_ALLOWED_REPLY = "{site} is not in LOGGED_IN_SITES ({sites})."
+SIGN_IN_REPLY = (
+    "I've opened {site} in my browser. On your computer, open {viewer} and click Connect. "
+    "Sign in there yourself (password and OTP); I never see them. When you're signed in, "
+    "just close that page. You can also open it any time to watch what I'm doing."
+)
 # Button data looks like "approval:12:yes"; Telegram allows at most 64 bytes.
 APPROVAL_BUTTON_PREFIX = "approval"
 APPROVE_ANSWER = "yes"
@@ -127,12 +140,16 @@ class TelegramBot:
         chat_service: ChatService,
         memory_service: MemoryService,
         task_service: TaskService,
+        browser_client: BrowserClient | None = None,
+        viewer_url: str = "",
     ) -> None:
         """Set up the bot and its handlers. Nothing connects to Telegram until `start()`."""
         self._owner_id = owner_id
         self._chat_service = chat_service
         self._memory_service = memory_service
         self._task_service = task_service
+        self._browser_client = browser_client
+        self._viewer_url = viewer_url
         self._application = Application.builder().token(token).build()
         self._application.add_handler(CommandHandler("start", self.handle_start))
         self._application.add_handler(CommandHandler("new", self.handle_new))
@@ -141,6 +158,7 @@ class TelegramBot:
         self._application.add_handler(CommandHandler("tasks", self.handle_tasks))
         self._application.add_handler(CommandHandler("done", self.handle_done))
         self._application.add_handler(CommandHandler("drop", self.handle_drop))
+        self._application.add_handler(CommandHandler("signin", self.handle_signin))
         text_messages = filters.TEXT & ~filters.COMMAND
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
         self._application.add_handler(
@@ -201,6 +219,27 @@ class TelegramBot:
             item = f"your preference '{target}'"
         reply = FORGOTTEN_REPLY if forgotten else NOT_FOUND_REPLY
         await update.message.reply_text(reply.format(item=item))
+
+    async def handle_signin(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Open a site's page in Grove's signed-in browser, for the owner to sign in themselves."""
+        if await self._reject_if_not_owner(update):
+            return
+        sites = self._browser_client.signed_in_sites if self._browser_client else []
+        if not sites:
+            await update.message.reply_text(NO_SIGNED_IN_SITES_REPLY)
+            return
+        site = context.args[0].lower() if context.args else sites[0]
+        if site not in sites:
+            await update.message.reply_text(
+                SITE_NOT_ALLOWED_REPLY.format(site=site, sites=", ".join(sites))
+            )
+            return
+        try:
+            await self._browser_client.show_to_owner(f"https://www.{site}/")
+        except ToolError as error:
+            await update.message.reply_text(f"I couldn't open the browser: {error}")
+            return
+        await update.message.reply_text(SIGN_IN_REPLY.format(site=site, viewer=self._viewer_url))
 
     async def handle_tasks(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """List the owner's open tasks."""
@@ -288,9 +327,11 @@ class TelegramBot:
 
     async def _send_reply(self, message: Message, reply: ChatReply) -> None:
         """Send Grove's text, then one Approve/Reject prompt per action it wants to take."""
-        if reply.text or not reply.approvals:
+        if reply.text or not (reply.approvals or reply.attachments):
             for piece in split_message(reply.text, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
                 await self._send_formatted(message, piece)
+        for attachment in reply.attachments:
+            await message.reply_photo(attachment.image, caption=attachment.caption)
         for request in reply.approvals:
             await self._send_approval_request(message, request)
 

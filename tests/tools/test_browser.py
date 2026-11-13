@@ -14,9 +14,11 @@ from grove.tools.builtin.browser import (
     build_browser_tools,
     format_snapshot,
 )
-from grove.tools.registry import ToolRegistry
+from grove.tools.registry import ToolContext, ToolOutbox, ToolRegistry
 
 SERVICE_URL = "http://browser.test"
+# A public IP the owner "signed in" to (IPs need no DNS in tests), and the fake page's site.
+SIGNED_IN_SITES = ["93.184.215.14", "shop.example"]
 SNAPSHOT = {
     "url": "https://shop.example/mirror",
     "title": "Bar End Mirror",
@@ -46,10 +48,11 @@ class FakeBrowserService:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         """Record the request and return the prepared reply."""
-        self.requests.append((request.url.path, json.loads(request.content)))
+        body = json.loads(request.content) if request.content else {}
+        self.requests.append((request.url.path, body))
         if self.status != 200:
             return httpx.Response(self.status, json={"detail": self.detail})
-        if request.url.path.endswith("/preview"):
+        if request.url.path.endswith(("/preview", "/screenshot")):
             return httpx.Response(200, content=b"png-bytes", headers={"content-type": "image/png"})
         return httpx.Response(200, json=SNAPSHOT)
 
@@ -59,8 +62,10 @@ def make_registry(
 ) -> ToolRegistry:
     """A registry with the browser tools, talking to the fake service."""
     registry = ToolRegistry(database_session_factory)
-    client = BrowserClient(SERVICE_URL, transport=httpx.MockTransport(service.handle))
-    for tool in build_browser_tools(client):
+    client = BrowserClient(
+        SERVICE_URL, SIGNED_IN_SITES, transport=httpx.MockTransport(service.handle)
+    )
+    for tool in build_browser_tools(client, ToolOutbox()):
         registry.register(tool)
     return registry
 
@@ -79,13 +84,14 @@ def test_snapshot_lists_numbered_elements_and_marks_text_as_data() -> None:
 def test_looking_is_free_but_clicking_and_typing_need_approval(
     database_session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """browser_open only reads; browser_click and browser_type change things."""
+    """Looking and screenshots are free; browser_click and browser_type change things."""
     registry = make_registry(database_session_factory, FakeBrowserService())
 
     access = {tool.name: tool.access for tool in registry.tools()}
 
     assert access == {
         "browser_open": ToolAccess.READ,
+        "browser_screenshot": ToolAccess.READ,
         "browser_click": ToolAccess.WRITE,
         "browser_type": ToolAccess.WRITE,
     }
@@ -118,7 +124,7 @@ async def test_owner_sees_a_summary_and_a_marked_screenshot(
     typing = {"element": 1, "label": "Search", "text": "bar end mirror", "press_enter": True}
 
     summary = registry.summarize_call("browser_type", typing)
-    preview = await registry.preview_call("chat-7", "browser_type", typing)
+    preview = await registry.preview_call(ToolContext(run_id="chat-7"), "browser_type", typing)
 
     assert summary == 'Type "bar end mirror" into "Search" and press Enter in the browser'
     assert preview == b"png-bytes"
@@ -151,7 +157,7 @@ async def test_private_addresses_and_a_stopped_browser_give_clear_errors(
     service = FakeBrowserService()
     registry = make_registry(database_session_factory, service)
     stopped = ToolRegistry(database_session_factory)
-    for tool in build_browser_tools(BrowserClient("http://127.0.0.1:1")):
+    for tool in build_browser_tools(BrowserClient("http://127.0.0.1:1"), ToolOutbox()):
         stopped.register(tool)
 
     private = await registry.call("chat-1", "browser_open", {"url": "http://192.168.1.1/"})
@@ -160,3 +166,43 @@ async def test_private_addresses_and_a_stopped_browser_give_clear_errors(
     assert "not a public internet address" in private.output
     assert service.requests == []
     assert BROWSER_DOWN_MESSAGE in down.output
+
+
+async def test_only_allowed_sites_open_in_the_owners_signed_in_browser(
+    database_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A site in the owner's list opens signed in; any other site opens in a fresh browser."""
+    service = FakeBrowserService()
+    registry = make_registry(database_session_factory, service)
+
+    signed_in = await registry.call("chat-1", "browser_open", {"url": "https://93.184.215.14/"})
+    await registry.call("chat-2", "browser_open", {"url": "https://93.184.215.15/"})
+
+    assert [body["signed_in"] for _, body in service.requests] == [True, False]
+    assert "signed in to the owner's account" in signed_in.output
+
+
+async def test_one_tab_per_conversation_and_screenshots_go_to_the_owner(
+    database_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Messages of one conversation share a tab; a screenshot is queued for that run's reply."""
+    service = FakeBrowserService()
+    outbox = ToolOutbox()
+    registry = ToolRegistry(database_session_factory)
+    client = BrowserClient(SERVICE_URL, transport=httpx.MockTransport(service.handle))
+    for tool in build_browser_tools(client, outbox):
+        registry.register(tool)
+
+    await registry.call("chat-1", "browser_open", {"url": "https://93.184.215.14/"}, "conv-5")
+    result = await registry.call("chat-2", "browser_screenshot", {}, "conv-5")
+
+    assert [path for path, _ in service.requests] == [
+        "/sessions/conv-5/open",
+        "/sessions/conv-5/screenshot",
+        "/sessions/conv-5/snapshot",
+    ]
+    assert "will be sent to the owner" in result.output
+    [picture] = outbox.take("chat-2")
+    assert picture.image == b"png-bytes"
+    assert picture.caption == "📸 Bar End Mirror\nhttps://shop.example/mirror"
+    assert outbox.take("chat-2") == []

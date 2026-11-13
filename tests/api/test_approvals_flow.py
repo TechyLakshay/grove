@@ -24,6 +24,7 @@ from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.builtin.notes import NOTES_FILE_NAME
+from grove.tools.registry import ToolOutbox
 from tests.fakes import (
     TEST_CLOCK,
     KeywordEmbeddings,
@@ -85,13 +86,16 @@ def make_chat_service(
         }
     )
     router = ModelRouter(models_config, build_default_registry(), FAKE_ENVIRONMENT)
+    # Shared, as in the app: tools put pictures in, ChatService takes them out for the reply.
+    outbox = ToolOutbox()
     registry = build_tool_registry(
-        database_session_factory, TEST_CLOCK, make_test_settings(tmp_path)
+        database_session_factory, TEST_CLOCK, make_test_settings(tmp_path), outbox
     )
     return ChatService(
         ConversationStore(database_session_factory),
         AgentRunner(router, registry, InMemorySaver()),
         ApprovalStore(database_session_factory, TEST_CLOCK),
+        outbox,
         MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK),
         TaskService(database_session_factory, TEST_CLOCK),
         SilentExtractor(),
