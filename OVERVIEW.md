@@ -78,7 +78,7 @@ Switching a provider means editing this file and adding that provider's key to `
 - `grove/core/database.py`: the `users`, `conversations`, `messages` tables and the async DB connection.
 - `grove/memory/conversations.py`: `ConversationStore`, which saves messages and loads the last 20 of a conversation.
 - `grove/api/chat.py`: `POST /chat`, which streams the reply as Server-Sent Events, plus `ChatService`.
-- `grove/api/app.py`: the FastAPI app; builds all services at startup. Run: `uv run uvicorn grove.api.app:create_app --factory`.
+- `grove/api/app.py`: the FastAPI app; builds all services at startup. Run: `uv run grove`.
 - `migrations/`: Alembic migrations. Run `uv run alembic upgrade head` after pulling new ones.
 - `grove/models/providers.py`: the list of supported providers and a registry to look them up.
 - `grove/models/config.py`: task types, loading `models.yaml`, startup checks.

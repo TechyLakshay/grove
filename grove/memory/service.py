@@ -4,9 +4,12 @@ Facts and events live in Postgres with embeddings (found by meaning); the owner'
 and preferences live in `user.md` (small, always used, and editable by the owner).
 """
 
-from sqlalchemy import delete, select
+from datetime import timedelta
+
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from grove.core.config import Clock
 from grove.core.database import EMBEDDING_DIMENSIONS, Memory, MemoryKind
 from grove.memory.preferences import Preference, PreferenceProfile, UserFile, about_me_for_prompt
 from grove.models.router import ModelRouter
@@ -15,6 +18,12 @@ SEARCH_RESULT_LIMIT = 5
 RECENT_MEMORY_LIMIT = 10
 # Cosine distance below this means two memories say the same thing (similarity above 0.9).
 DUPLICATE_DISTANCE = 0.1
+# Memories further than this from the message are left out of the prompt. Measured on real
+# data (text-embedding-3-small): related memories were 0.48-0.74 away, unrelated ones 0.78+.
+RELEVANT_DISTANCE = 0.75
+# Events ("Owner just celebrated Diwali") go stale; after this they stay searchable but are
+# no longer put in the prompt as if they were news.
+EVENT_PROMPT_DAYS = 30
 # Memories are background facts; saying so stops the model treating them as orders.
 MEMORY_CONTEXT_INTRO = (
     "What you remember about your owner from earlier conversations. Use it when relevant. "
@@ -33,7 +42,9 @@ class EmbeddingSizeError(Exception):
     """The embedding model returned vectors of a size the database cannot store."""
 
 
-def format_memory_context(profile: PreferenceProfile, memories: list[Memory]) -> str | None:
+def format_memory_context(
+    profile: PreferenceProfile, memories: list[Memory], clock: Clock
+) -> str | None:
     """Write preferences and memories as a prompt section, or None if there is nothing."""
     if not profile.current and not memories:
         return None
@@ -43,9 +54,9 @@ def format_memory_context(profile: PreferenceProfile, memories: list[Memory]) ->
         lines += [f"- {item.key}: {item.value}" for item in profile.current]
     if memories:
         lines += ["", "Relevant memories:"]
-        # Stored in UTC; shown in local time so "said on Wednesday" matches the owner's week.
+        # Stored in UTC; shown in the owner's timezone so "said on Wednesday" matches their week.
         lines += [
-            f"- (learned {memory.created_at.astimezone():{LEARNED_DATE_FORMAT}}) {memory.content}"
+            f"- (learned {clock.local(memory.created_at):{LEARNED_DATE_FORMAT}}) {memory.content}"
             for memory in memories
         ]
     return "\n".join(lines)
@@ -59,11 +70,13 @@ class MemoryService:
         session_factory: async_sessionmaker[AsyncSession],
         model_router: ModelRouter,
         user_file: UserFile,
+        clock: Clock,
     ) -> None:
-        """Use the given database, embedding model, and the owner's user.md."""
+        """Use the given database, embedding model, the owner's user.md, and their clock."""
         self._session_factory = session_factory
         self._model_router = model_router
         self._user_file = user_file
+        self.clock = clock
 
     async def add_memory(
         self,
@@ -103,6 +116,26 @@ class MemoryService:
         async with self._session_factory() as session:
             return list((await session.scalars(closest_first)).all())
 
+    async def relevant_memories(
+        self, user_id: int, message: str, limit: int = SEARCH_RESULT_LIMIT
+    ) -> list[Memory]:
+        """Return memories that really relate to a message, skipping old events, for the prompt."""
+        query_embedding = await self._model_router.embed_query(message)
+        distance = Memory.embedding.cosine_distance(query_embedding)
+        event_cutoff = self.clock.now() - timedelta(days=EVENT_PROMPT_DAYS)
+        closest_first = (
+            select(Memory)
+            .where(
+                Memory.user_id == user_id,
+                distance < RELEVANT_DISTANCE,
+                or_(Memory.kind == MemoryKind.FACT, Memory.created_at >= event_cutoff),
+            )
+            .order_by(distance)
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(closest_first)).all())
+
     async def recent_memories(self, user_id: int, limit: int = RECENT_MEMORY_LIMIT) -> list[Memory]:
         """Return the newest memories, newest first, e.g. for the /memory command."""
         newest_first = (
@@ -122,8 +155,8 @@ class MemoryService:
     async def build_context(self, user_id: int, message: str) -> str | None:
         """Return the preferences and the memories most relevant to a message, for the prompt."""
         profile = await self.get_profile()
-        memories = await self.search_memories(user_id, message)
-        return format_memory_context(profile, memories)
+        memories = await self.relevant_memories(user_id, message)
+        return format_memory_context(profile, memories, self.clock)
 
     async def about_owner_context(self) -> str | None:
         """Return the owner's "About me" text as a prompt section, or None if it is empty."""

@@ -1,11 +1,13 @@
 """Tests for MemoryService, using fake keyword embeddings and the test database."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from grove.core.database import MemoryKind
+from grove.core.database import Memory, MemoryKind
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import Preference, UserFile
 from grove.memory.service import EmbeddingSizeError, MemoryService
@@ -13,7 +15,7 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
-from tests.fakes import KeywordEmbeddings
+from tests.fakes import TEST_CLOCK, TEST_NOW, KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 VOCABULARY = ["tea", "coffee", "pune", "sister", "python", "interview"]
@@ -42,7 +44,7 @@ def memory_service(
 ) -> MemoryService:
     """A MemoryService on the test database, a temporary data folder, and fake embeddings."""
     model_router = make_router(KeywordEmbeddings(VOCABULARY), monkeypatch)
-    return MemoryService(database_session_factory, model_router, UserFile(tmp_path))
+    return MemoryService(database_session_factory, model_router, UserFile(tmp_path), TEST_CLOCK)
 
 
 @pytest.fixture
@@ -104,7 +106,7 @@ async def test_wrong_embedding_size_gives_a_clear_error(
 ) -> None:
     """An embedding model with the wrong vector size is reported, not silently stored."""
     model_router = make_router(KeywordEmbeddings(VOCABULARY, size=8), monkeypatch)
-    service = MemoryService(database_session_factory, model_router, UserFile(tmp_path))
+    service = MemoryService(database_session_factory, model_router, UserFile(tmp_path), TEST_CLOCK)
 
     with pytest.raises(EmbeddingSizeError, match="1536"):
         await service.add_memory(owner_id, "Owner drinks tea", MemoryKind.FACT)
@@ -131,6 +133,40 @@ async def test_context_is_none_when_nothing_is_known(
 ) -> None:
     """With no preferences and no memories, nothing is added to the prompt."""
     assert await memory_service.build_context(owner_id, "hello") is None
+
+
+async def test_unrelated_memories_stay_out_of_the_prompt(
+    memory_service: MemoryService, owner_id: int
+) -> None:
+    """Only memories that share meaning with the message are used, not the nearest at any cost."""
+    await memory_service.add_memory(owner_id, "Owner drinks green tea", MemoryKind.FACT)
+    await memory_service.add_memory(owner_id, "Owner's sister lives in Pune", MemoryKind.FACT)
+
+    memories = await memory_service.relevant_memories(owner_id, "Which tea should I buy?")
+
+    assert [memory.content for memory in memories] == ["Owner drinks green tea"]
+
+
+async def test_old_events_stay_out_of_the_prompt(
+    memory_service: MemoryService,
+    owner_id: int,
+    database_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """An event from 40 days ago is no longer news; a fact that old still counts."""
+    event = await memory_service.add_memory(owner_id, "Owner had tea with sister", MemoryKind.EVENT)
+    fact = await memory_service.add_memory(owner_id, "Owner drinks green tea", MemoryKind.FACT)
+    forty_days_ago = TEST_NOW - timedelta(days=40)
+    async with database_session_factory() as session:
+        await session.execute(
+            update(Memory)
+            .where(Memory.id.in_([event.id, fact.id]))
+            .values(created_at=forty_days_ago)
+        )
+        await session.commit()
+
+    memories = await memory_service.relevant_memories(owner_id, "tea")
+
+    assert [memory.content for memory in memories] == ["Owner drinks green tea"]
 
 
 async def test_about_owner_context_uses_their_own_words(

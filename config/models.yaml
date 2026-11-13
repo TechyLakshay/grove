@@ -20,10 +20,11 @@ tasks:
     provider: openai
     model: gpt-6.1-sol
 
-  # Pulling facts and preferences out of conversations: small and cheap.
+  # Pulling facts, preferences, and tasks out of conversations. The 20b model saved junk
+  # (the current time, its own promises) in about 1 of 3 runs; 120b got 18/18 right.
   extraction:
     provider: groq
-    model: openai/gpt-oss-20b
+    model: openai/gpt-oss-120b
 
   # Turning text into vectors for memory search. Changing this later means re-embedding
   # all stored memories, so pick once. Groq and Anthropic do not offer embeddings.

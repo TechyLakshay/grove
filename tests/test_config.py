@@ -54,7 +54,22 @@ def test_database_url_escapes_special_characters() -> None:
     """Special characters in the password do not break the URL."""
     settings = make_settings(postgres_password="p@ss/word", postgres_port=5434)
 
-    assert settings.database_url == "postgresql+asyncpg://grove:p%40ss%2Fword@localhost:5434/grove"
+    assert settings.database_url == "postgresql+asyncpg://grove:p%40ss%2Fword@127.0.0.1:5434/grove"
+
+
+def test_checkpointer_url_is_plain_postgres_with_a_timeout() -> None:
+    """LangGraph's checkpointer gets the same database as a psycopg URL that cannot hang."""
+    settings = make_settings(postgres_password="secret", postgres_port=5434)
+
+    assert settings.checkpointer_database_url == (
+        "postgresql://grove:secret@127.0.0.1:5434/grove?connect_timeout=10"
+    )
+
+
+def test_unknown_timezone_is_rejected_at_startup() -> None:
+    """A misspelled or partial timezone stops Grove with a clear message."""
+    with pytest.raises(ValidationError, match="unknown timezone 'Asia'"):
+        make_settings(timezone="Asia")
 
 
 def test_password_is_hidden_when_printed() -> None:

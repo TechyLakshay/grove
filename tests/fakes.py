@@ -1,8 +1,37 @@
 """Fake models shared by several test files, so tests never call a paid API."""
 
-from langchain_core.embeddings import Embeddings
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from langchain_core.embeddings import Embeddings
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from grove.core.config import Clock, Settings
 from grove.core.database import EMBEDDING_DIMENSIONS
+
+# A fixed "now" so date tests never depend on the real day: Thursday 12 Nov 2026, 9pm in India.
+TEST_TIMEZONE = ZoneInfo("Asia/Kolkata")
+TEST_NOW = datetime(2026, 11, 12, 21, 0, tzinfo=TEST_TIMEZONE)
+TEST_CLOCK = Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
+TEST_SEARCH_REGION = "wt-wt"
+# Never reached in tests: they replace the browser service with a fake.
+TEST_BROWSER_URL = "http://browser.invalid"
+
+
+def make_test_settings(data_folder: Path) -> Settings:
+    """Settings for tests: fake values only, never the real .env file."""
+    return Settings(
+        _env_file=None,
+        postgres_password="test-password",
+        grove_data_path=data_folder,
+        search_region=TEST_SEARCH_REGION,
+        browser_service_url=TEST_BROWSER_URL,
+    )
+
 
 # Keeps every vector non-zero; cosine similarity is undefined for an all-zero vector.
 BASELINE_VALUE = 0.01
@@ -29,3 +58,31 @@ class KeywordEmbeddings(Embeddings):
             if word in lowered:
                 vector[position] = 1.0
         return vector
+
+
+class ScriptedChatModel(BaseChatModel):
+    """Fake chat model that gives prepared replies in order, e.g. a tool call, then an answer."""
+
+    replies: list[AIMessage]
+    # Every list of messages the model was called with, to check what it was shown.
+    calls: list[list[BaseMessage]] = []
+
+    @property
+    def _llm_type(self) -> str:
+        """Name LangChain uses for this model type."""
+        return "scripted"
+
+    def bind_tools(self, tools: Sequence[object], **_: object) -> "ScriptedChatModel":
+        """Accept tools like a real model; the script already decides what to call."""
+        return self
+
+    def _generate(self, messages: list[BaseMessage], *_: object, **__: object) -> ChatResult:
+        """Return the next prepared reply."""
+        self.calls.append(list(messages))
+        reply = self.replies[len(self.calls) - 1]
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+def tool_call(name: str, arguments: dict[str, object], call_id: str = "call-1") -> AIMessage:
+    """A model reply that asks for one tool call."""
+    return AIMessage(content="", tool_calls=[{"name": name, "args": arguments, "id": call_id}])

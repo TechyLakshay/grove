@@ -1,18 +1,24 @@
 """Application settings, loaded from environment variables and the `.env` file."""
 
 import os
+from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE_PATH = ".env"
 # asyncpg is the async Postgres driver SQLAlchemy will use.
 DATABASE_URL_SCHEME = "postgresql+asyncpg"
+# LangGraph's checkpointer uses psycopg, which takes a plain Postgres URL.
+CHECKPOINTER_URL_SCHEME = "postgresql"
+# Fail with a clear error instead of hanging when Postgres cannot be reached.
+CHECKPOINTER_CONNECT_TIMEOUT_SECONDS = 10
 REDIS_URL_SCHEME = "redis"
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -43,11 +49,20 @@ class Settings(BaseSettings):
     grove_data_path: Path = Path("grove_data")
     # Grove's persona. Edit it to change how Grove talks; changes apply on the next message.
     identity_path: Path = Path("config/identity.md")
+    # The owner's timezone, e.g. "Asia/Kolkata". Servers often run on UTC, so "today",
+    # due dates, and memory dates use this instead of the machine's clock.
+    timezone: str = "UTC"
+    # Where web search results should come from, e.g. "in-en" (India) or "wt-wt" (no region).
+    search_region: str = "wt-wt"
+    # Grove's browser service (browser/ in Docker) for pages that need JavaScript.
+    browser_service_url: str = "http://127.0.0.1:3010"
 
     postgres_user: str = "grove"
     postgres_password: SecretStr
     postgres_db: str = "grove"
-    postgres_host: str = "localhost"
+    # 127.0.0.1, not "localhost": psycopg tries IPv6 (::1) first, and Docker on Windows
+    # silently drops that, so every connection waited minutes for a timeout.
+    postgres_host: str = "127.0.0.1"
     postgres_port: int = 5432
 
     redis_host: str = "localhost"
@@ -58,18 +73,64 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = None
 
+    @field_validator("timezone")
+    @classmethod
+    def check_timezone(cls, timezone: str) -> str:
+        """Reject a misspelled timezone at startup instead of on the first message."""
+        try:
+            ZoneInfo(timezone)
+        # A folder name like "Asia" raises an OS error (PermissionError on Windows).
+        except (ZoneInfoNotFoundError, ValueError, OSError) as error:
+            raise ValueError(
+                f"unknown timezone {timezone!r}; use a name like 'Asia/Kolkata' or 'UTC'"
+            ) from error
+        return timezone
+
     @property
     def database_url(self) -> str:
-        """Postgres connection URL. Contains the password, so never log it."""
+        """Postgres connection URL for SQLAlchemy. Contains the password, so never log it."""
+        return self._postgres_url(DATABASE_URL_SCHEME)
+
+    @property
+    def checkpointer_database_url(self) -> str:
+        """The same database, as a URL for LangGraph's checkpointer. Never log it either."""
+        url = self._postgres_url(CHECKPOINTER_URL_SCHEME)
+        return f"{url}?connect_timeout={CHECKPOINTER_CONNECT_TIMEOUT_SECONDS}"
+
+    def _postgres_url(self, scheme: str) -> str:
+        """Build a Postgres URL with the given scheme."""
         user = quote(self.postgres_user, safe="")
         password = quote(self.postgres_password.get_secret_value(), safe="")
         host_and_port = f"{self.postgres_host}:{self.postgres_port}"
-        return f"{DATABASE_URL_SCHEME}://{user}:{password}@{host_and_port}/{self.postgres_db}"
+        return f"{scheme}://{user}:{password}@{host_and_port}/{self.postgres_db}"
 
     @property
     def redis_url(self) -> str:
         """Redis connection URL."""
         return f"{REDIS_URL_SCHEME}://{self.redis_host}:{self.redis_port}"
+
+
+class Clock:
+    """Tells the time in the owner's timezone. Tests pass a fixed time instead."""
+
+    def __init__(self, timezone: ZoneInfo, fixed_now: datetime | None = None) -> None:
+        """Use the owner's timezone; `fixed_now` freezes the clock, for tests."""
+        self.timezone = timezone
+        self._fixed_now = fixed_now
+
+    def now(self) -> datetime:
+        """The current date and time where the owner is."""
+        if self._fixed_now is not None:
+            return self._fixed_now.astimezone(self.timezone)
+        return datetime.now(self.timezone)
+
+    def today(self) -> date:
+        """Today's date where the owner is."""
+        return self.now().date()
+
+    def local(self, moment: datetime) -> datetime:
+        """Show a stored (UTC) time in the owner's timezone."""
+        return moment.astimezone(self.timezone)
 
 
 def load_environment(env_file_path: Path = Path(ENV_FILE_PATH)) -> dict[str, str]:
@@ -84,3 +145,8 @@ def load_environment(env_file_path: Path = Path(ENV_FILE_PATH)) -> dict[str, str
 def load_settings() -> Settings:
     """Load settings once at startup and pass them to the services that need them."""
     return Settings()
+
+
+def create_clock(settings: Settings) -> Clock:
+    """Create the clock for the owner's configured timezone."""
+    return Clock(ZoneInfo(settings.timezone))

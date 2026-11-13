@@ -64,3 +64,20 @@ def test_http_request_urls_are_not_logged_at_debug(capsys: pytest.CaptureFixture
     logging.getLogger("httpx").info("HTTP Request: POST https://api.telegram.org/botSECRET/x")
 
     assert "SECRET" not in capsys.readouterr().out
+
+
+def test_library_debug_logs_stay_hidden_but_grove_debug_shows(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """At DEBUG, model clients would print whole prompts, so only Grove's own debug shows."""
+    configure_logging("DEBUG", AppEnvironment.DEVELOPMENT)
+
+    logging.getLogger("openai._base_client").debug("Request options: PRIVATE PROMPT")
+    logging.getLogger("groq._base_client").debug("Request options: PRIVATE PROMPT")
+    logging.getLogger("openai._base_client").warning("Retrying request")
+    get_logger("grove.tests").debug("grove_debug_detail")
+
+    output = capsys.readouterr().out
+    assert "PRIVATE PROMPT" not in output
+    assert "Retrying request" in output
+    assert "grove_debug_detail" in output

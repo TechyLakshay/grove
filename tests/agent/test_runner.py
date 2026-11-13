@@ -1,0 +1,287 @@
+"""Tests for the agent loop, with a scripted fake model so every step is predictable."""
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+import structlog
+from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from grove.agent.runner import STEP_LIMIT_REPLY, AgentRunner, open_checkpointer
+from grove.api.app import build_tool_registry
+from grove.core.database import AuditLogEntry, MessageRole, ToolAccess, ToolCallStatus
+from grove.models import router as router_module
+from grove.models.config import ModelChoice, ModelsConfig, TaskType
+from grove.models.providers import build_default_registry
+from grove.models.router import ChatTurn, ModelRouter
+from grove.tools.builtin.basic import build_basic_tools
+from grove.tools.registry import Tool, ToolRegistry
+from tests.fakes import TEST_CLOCK, ScriptedChatModel, make_test_settings, tool_call
+
+FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
+QUESTION = [ChatTurn(role=MessageRole.USER, content="What time is it?")]
+TEST_TIME = "Thursday, 2026-11-12, 09:00 PM IST"
+
+
+def make_router(model: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch) -> ModelRouter:
+    """A router whose chat model is the given scripted fake."""
+    monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: model)
+    chat_choice = ModelChoice(provider="groq", model="fake-chat")
+    models_config = ModelsConfig(
+        tasks={
+            TaskType.CHAT: chat_choice,
+            TaskType.PLANNING: chat_choice,
+            TaskType.EXTRACTION: chat_choice,
+            TaskType.EMBEDDING: ModelChoice(provider="openai", model="fake-embedding"),
+        }
+    )
+    return ModelRouter(models_config, build_default_registry(), FAKE_ENVIRONMENT)
+
+
+@pytest.fixture
+def tool_registry(
+    database_session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> ToolRegistry:
+    """Grove's real tools (the time tool), logging to the test database."""
+    return build_tool_registry(database_session_factory, TEST_CLOCK, make_test_settings(tmp_path))
+
+
+async def run_agent(runner: AgentRunner, run_id: str = "test-run") -> str:
+    """Run the agent on the time question and return the whole reply."""
+    return "".join([text async for text in runner.stream_reply(run_id, QUESTION)])
+
+
+async def test_model_uses_a_tool_then_answers(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch, database_session: AsyncSession
+) -> None:
+    """The model asks for the time tool, gets its result as data, then answers."""
+    model = ScriptedChatModel(
+        replies=[tool_call("current_time", {}), AIMessage(content="It is 9 PM.")]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    reply = await run_agent(runner)
+
+    assert reply == "It is 9 PM."
+    tool_result = model.calls[1][-1]
+    assert isinstance(tool_result, ToolMessage)
+    assert tool_result.content == TEST_TIME
+    [audit_row] = (await database_session.scalars(select(AuditLogEntry))).all()
+    assert (audit_row.run_id, audit_row.tool_name) == ("test-run", "current_time")
+
+
+async def test_each_run_step_is_logged_without_message_text(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run logs its start, each model call, the tool call, and a summary, but no message text."""
+    model = ScriptedChatModel(
+        replies=[tool_call("current_time", {}), AIMessage(content="It is 9 PM.")]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    with structlog.testing.capture_logs() as logs:
+        await run_agent(runner)
+
+    assert [log["event"] for log in logs] == [
+        "agent_run_started",
+        "agent_model_call",
+        "tool_called",
+        "agent_model_call",
+        "agent_run_finished",
+    ]
+    assert logs[1]["tools_requested"] == ["current_time"]
+    summary = logs[-1]
+    assert (summary["model_calls"], summary["tool_calls"], summary["reply_chars"]) == (2, 1, 11)
+    assert all(log["run_id"] == "test-run" for log in logs)
+    assert "What time is it?" not in str(logs)
+
+
+async def test_plain_answer_needs_one_model_call(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without tool calls the loop ends after the first answer."""
+    model = ScriptedChatModel(replies=[AIMessage(content="Hi there!")])
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    assert await run_agent(runner) == "Hi there!"
+    assert len(model.calls) == 1
+
+
+async def test_text_before_and_after_a_tool_is_split_into_paragraphs(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text from the model call before a tool and the one after it do not run together."""
+    asks_with_text = tool_call("current_time", {}).model_copy(update={"content": "Let me check."})
+    model = ScriptedChatModel(replies=[asks_with_text, AIMessage(content="It is 9 PM.")])
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    assert await run_agent(runner) == "Let me check.\n\nIt is 9 PM."
+
+
+async def test_endless_tool_calls_stop_at_the_step_limit(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model that never stops calling tools is cut off with a plain message."""
+    model = ScriptedChatModel(
+        replies=[tool_call("current_time", {}, call_id=f"call-{i}") for i in range(20)]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    assert await run_agent(runner) == STEP_LIMIT_REPLY
+
+
+async def test_malformed_tool_call_is_sent_back_to_the_model(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Broken tool-call JSON becomes an error the model sees, so it can try again."""
+    broken_call = AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {"name": "current_time", "args": "{oops", "id": "call-1", "error": "bad JSON"}
+        ],
+    )
+    model = ScriptedChatModel(replies=[broken_call, AIMessage(content="Sorry, it is 9 PM.")])
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    assert await run_agent(runner) == "Sorry, it is 9 PM."
+    feedback = model.calls[1][-1]
+    assert isinstance(feedback, ToolMessage)
+    assert "not valid JSON (bad JSON)" in feedback.content
+
+
+class EmailInput(BaseModel):
+    """Input for the fake email tool."""
+
+    to: str
+
+
+class EmailSetup:
+    """A registry with a fake send_email write tool and the time tool, recording every run."""
+
+    def __init__(self, database_session_factory: async_sessionmaker[AsyncSession]) -> None:
+        """Register the tools; nothing has been sent or read yet."""
+        self.sent: list[str] = []
+        self.time_reads = 0
+        self.registry = ToolRegistry(database_session_factory)
+        self.registry.register(
+            Tool(
+                name="send_email",
+                description="Send an email.",
+                input_model=EmailInput,
+                access=ToolAccess.WRITE,
+                run=self.send_email,
+                approval_summary=lambda email: f"Email {email.to}",
+            )
+        )
+        [time_tool] = build_basic_tools(TEST_CLOCK)
+        self.registry.register(time_tool.model_copy(update={"run": self.read_time}))
+
+    async def send_email(self, email: EmailInput) -> str:
+        """Record the email instead of sending it."""
+        self.sent.append(email.to)
+        return "sent"
+
+    async def read_time(self, _: BaseModel) -> str:
+        """Count time reads, to check read tools do not run twice on resume."""
+        self.time_reads += 1
+        return TEST_TIME
+
+
+async def collect(pieces: AsyncIterator[str]) -> str:
+    """Join streamed text."""
+    return "".join([piece async for piece in pieces])
+
+
+async def test_write_tool_waits_for_approval_then_runs(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    database_session: AsyncSession,
+) -> None:
+    """The run pauses before sending; after approval the email is sent exactly once."""
+    setup = EmailSetup(database_session_factory)
+    model = ScriptedChatModel(
+        replies=[tool_call("send_email", {"to": "boss@example.com"}), AIMessage(content="Sent!")]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
+
+    await run_agent(runner)
+
+    [pending] = await runner.pending_actions("test-run")
+    assert (pending.tool_name, pending.summary) == ("send_email", "Email boss@example.com")
+    assert setup.sent == []
+    assert await collect(runner.resume_reply("test-run", approved=True)) == "Sent!"
+    assert setup.sent == ["boss@example.com"]
+    assert await runner.pending_actions("test-run") == []
+    [audit_row] = (await database_session.scalars(select(AuditLogEntry))).all()
+    assert (audit_row.tool_name, audit_row.status) == ("send_email", ToolCallStatus.OK)
+
+
+async def test_rejected_write_tool_never_runs(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    database_session: AsyncSession,
+) -> None:
+    """On rejection the tool is skipped, the model is told, and the audit log records it."""
+    setup = EmailSetup(database_session_factory)
+    model = ScriptedChatModel(
+        replies=[tool_call("send_email", {"to": "boss@example.com"}), AIMessage(content="OK.")]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
+    await run_agent(runner)
+
+    await collect(runner.resume_reply("test-run", approved=False))
+
+    assert setup.sent == []
+    assert "owner rejected this action" in model.calls[1][-1].content
+    [audit_row] = (await database_session.scalars(select(AuditLogEntry))).all()
+    assert audit_row.status == ToolCallStatus.REJECTED
+
+
+async def test_each_write_call_is_approved_separately_and_reads_run_once(
+    database_session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two emails in one step: two pauses, then only the approved one is sent, reads once."""
+    setup = EmailSetup(database_session_factory)
+    three_calls = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "current_time", "args": {}, "id": "time"},
+            {"name": "send_email", "args": {"to": "a@example.com"}, "id": "first"},
+            {"name": "send_email", "args": {"to": "b@example.com"}, "id": "second"},
+        ],
+    )
+    model = ScriptedChatModel(replies=[three_calls, AIMessage(content="Done.")])
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
+    await run_agent(runner)
+
+    [first] = await runner.pending_actions("test-run")
+    await collect(runner.resume_reply("test-run", approved=True))
+    [second] = await runner.pending_actions("test-run")
+    assert (first.summary, second.summary) == ("Email a@example.com", "Email b@example.com")
+    assert setup.sent == []
+    await collect(runner.resume_reply("test-run", approved=False))
+
+    assert setup.sent == ["a@example.com"]
+    assert setup.time_reads == 1
+
+
+async def test_postgres_checkpointer_saves_each_step(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch, test_checkpointer_url: str
+) -> None:
+    """With the real Postgres checkpointer, the finished run's messages are saved by run ID."""
+    model = ScriptedChatModel(
+        replies=[tool_call("current_time", {}), AIMessage(content="It is 9 PM.")]
+    )
+    async with open_checkpointer(test_checkpointer_url) as checkpointer:
+        runner = AgentRunner(make_router(model, monkeypatch), tool_registry, checkpointer)
+        run_id = f"checkpoint-test-{id(model)}"
+        await run_agent(runner, run_id)
+
+        saved = await checkpointer.aget_tuple({"configurable": {"thread_id": run_id}})
+
+    saved_messages = saved.checkpoint["channel_values"]["messages"]
+    assert [message.type for message in saved_messages] == ["human", "ai", "tool", "ai"]

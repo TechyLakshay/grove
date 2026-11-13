@@ -23,7 +23,7 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter, StructuredOutputError
-from tests.fakes import KeywordEmbeddings
+from tests.fakes import TEST_CLOCK, KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 VOCABULARY = ["tea", "pune", "sister", "python"]
@@ -139,10 +139,10 @@ async def test_learning_saves_facts_and_confident_preferences(
         }
     )
     router = make_router([extraction_reply], monkeypatch)
-    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path))
+    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK)
     owner = await ConversationStore(database_session_factory).get_or_create_owner()
 
-    task_service = TaskService(database_session_factory)
+    task_service = TaskService(database_session_factory, TEST_CLOCK)
     result = await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
         owner.id, "My sister lives in Pune. I love green tea.", "Nice!"
     )
@@ -163,7 +163,7 @@ async def test_learning_tracks_tasks(
 ) -> None:
     """New tasks are added; only open tasks the model was shown can be marked done."""
     owner = await ConversationStore(database_session_factory).get_or_create_owner()
-    task_service = TaskService(database_session_factory)
+    task_service = TaskService(database_session_factory, TEST_CLOCK)
     old_task = await task_service.add_task(owner.id, "Finish the demo site")
     extraction_reply = json.dumps(
         {
@@ -173,7 +173,7 @@ async def test_learning_tracks_tasks(
         }
     )
     router = make_router([extraction_reply], monkeypatch)
-    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path))
+    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK)
 
     await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
         owner.id, "Demo site is done! Now I need to book the train by Thursday.", "Great!"

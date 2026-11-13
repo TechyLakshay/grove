@@ -11,12 +11,14 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
+    Integer,
     MetaData,
     String,
     Text,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -31,6 +33,9 @@ DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
 MAX_TASK_TITLE_LENGTH = 300
 MAX_DUE_LENGTH = 100
+MAX_TOOL_NAME_LENGTH = 100
+MAX_RUN_ID_LENGTH = 100
+MAX_ACTION_KEY_LENGTH = 200
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -184,12 +189,82 @@ class Task(Base):
     status: Mapped[TaskStatus] = mapped_column(enum_column(TaskStatus), default=TaskStatus.OPEN)
     # Kept as the owner said it ("by Friday"); small models get date arithmetic wrong.
     due: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
+    # The same due date worked out in code, so reminders can use it; None when too vague.
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_message_id: Mapped[int | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL")
     )
     created_at: Mapped[CreatedAt]
     updated_at: Mapped[UpdatedAt]
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ToolAccess(StrEnum):
+    """Whether a tool only looks at things or changes something in the world."""
+
+    READ = "read"
+    # Write tools (send, delete, buy) will always need the owner's approval first.
+    WRITE = "write"
+
+
+class ToolCallStatus(StrEnum):
+    """How a tool call ended."""
+
+    OK = "ok"
+    ERROR = "error"
+    # The owner said no, so the tool never ran.
+    REJECTED = "rejected"
+
+
+class ApprovalStatus(StrEnum):
+    """Where a request to run a write tool stands."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    # Not answered in time; old requests are not run, because the situation may have changed.
+    EXPIRED = "expired"
+
+
+class Approval(Base):
+    """A write action the agent wants to take, waiting for (or decided by) the owner."""
+
+    __tablename__ = "approvals"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # The paused agent run, so the right run is resumed.
+    run_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), index=True)
+    # Which action this is: LangGraph's pause ID plus the tool call's ID. The pause ID alone
+    # is not enough, because every pause within one step shares it.
+    action_key: Mapped[str] = mapped_column(String(MAX_ACTION_KEY_LENGTH), unique=True)
+    # Where the rest of the reply goes once the owner decides.
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    tool_name: Mapped[str] = mapped_column(String(MAX_TOOL_NAME_LENGTH))
+    arguments: Mapped[dict[str, object]] = mapped_column(JSONB)
+    # What the owner is shown, e.g. "Save a note: buy milk".
+    summary: Mapped[str] = mapped_column(Text)
+    status: Mapped[ApprovalStatus] = mapped_column(
+        enum_column(ApprovalStatus), default=ApprovalStatus.PENDING
+    )
+    created_at: Mapped[CreatedAt]
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditLogEntry(Base):
+    """One tool call: what was asked, what came back, and how long it took. Never edited."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # The agent run (LangGraph thread ID) that made the call, to see all steps of one run.
+    run_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), index=True)
+    tool_name: Mapped[str] = mapped_column(String(MAX_TOOL_NAME_LENGTH))
+    access: Mapped[ToolAccess] = mapped_column(enum_column(ToolAccess))
+    arguments: Mapped[dict[str, object]] = mapped_column(JSONB)
+    output: Mapped[str] = mapped_column(Text)
+    status: Mapped[ToolCallStatus] = mapped_column(enum_column(ToolCallStatus))
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[CreatedAt]
 
 
 def create_database_engine(database_url: str) -> AsyncEngine:

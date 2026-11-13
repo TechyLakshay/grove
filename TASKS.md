@@ -84,6 +84,16 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 2.5.5 Telegram commands `/tasks`, `/done <number>`, `/drop <number>`
 - [x] 2.5.6 Tests: task service, task extraction, bot commands
 
+## Phase 2.6 — Built to last
+
+**Goal:** Grove stays correct after deployment and as its memory grows over years.
+
+- [x] 2.6.1 `TIMEZONE` setting and an injected `Clock`: "now", due dates, and memory dates use the owner's timezone, not the server's
+- [x] 2.6.2 `tasks.due_at`: the due date as said ("Saturday") is also worked out in code with dateparser (Hinglish aaj/kal/parso too); vague or past dates stay empty
+- [x] 2.6.3 Memory relevance cut-off: memories unrelated to the message stay out of the prompt
+- [x] 2.6.4 Events older than 30 days stay searchable but are no longer put in the prompt
+- [ ] 2.6.5 Backups: nightly `pg_dump` + `grove_data/` archive, restore tested, export command
+
 ---
 
 ## Phase 3 — Agent and tools (4–6 weeks)
@@ -91,30 +101,34 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 **Goal:** Grove takes actions safely.
 
 ### Agent layer (LangGraph)
-- [ ] 3.1 Define agent state schema (messages, goal, step count, pending approval)
-- [ ] 3.2 Build `StateGraph` in `grove/agent/` with nodes: `load_memory` (calls `MemoryService`), `call_model` (calls `ModelRouter`), `run_tools`, `should_continue`
-- [ ] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per conversation/task)
-- [ ] 3.4 `AgentRunner` service: the only entry point the API, bot, and workers use to run the agent
-- [ ] 3.5 Set recursion limit (max steps) and retry handling for malformed tool calls
-- [ ] 3.6 Approval gate: write tools trigger `interrupt()`; Telegram inline buttons resume with approve/reject
-- [ ] 3.7 Switch `/chat` and the Telegram bot to use `AgentRunner`
+- [x] 3.1 Define agent state schema (messages for now; approval state comes with 3.6)
+- [x] 3.2 Build `StateGraph` in `grove/agent/runner.py`: `call_model` ⇄ `run_tools` loop. (Changed: memory is still loaded by `ChatService`'s prompt builder, so the graph stays generic; Phase 4 workers will reuse that builder.)
+- [x] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per agent run, e.g. `chat-<message id>`; history stays in our `messages` table)
+- [x] 3.4 `AgentRunner` service: the only entry point the API, bot, and workers use to run the agent
+- [x] 3.5 Set recursion limit (max steps) and retry handling for malformed tool calls
+- [x] 3.6 Approval gate: write tools trigger `interrupt()` (all asked before any tool runs, since LangGraph re-runs the node on resume); requests and decisions live in the `approvals` table (decided once, expire after 24 h); Telegram ✅/❌ buttons (owner only) and `POST /approvals/{id}` resume the run; rejections go to `audit_log`. Pauses survive restarts (Postgres checkpointer). First write tool: `save_note` → `grove_data/notes.md`.
+- [x] 3.7 Switch `/chat` and the Telegram bot to use `AgentRunner`
 
 ### Tool layer (own code)
-- [ ] 3.8 `ToolRegistry`: tools defined with Pydantic input models, flagged `read` or `write`
-- [ ] 3.9 Adapter that converts registry tools to LangChain tool format for the graph
-- [ ] 3.10 `audit_log` table; log every tool call (input, output, status, duration)
-- [ ] 3.11 Tool: current date/time (test the loop)
-- [ ] 3.12 Tool: web search via self-hosted SearXNG (add to Docker Compose)
-- [ ] 3.13 Tool: read web page (httpx + trafilatura)
+- [x] 3.8 `ToolRegistry`: tools defined with Pydantic input models, flagged `read` or `write`
+- [x] 3.9 Adapter that converts registry tools to LangChain tool format for the graph
+- [x] 3.10 `audit_log` table; log every tool call (input, output, status, duration)
+- [x] 3.11 Tool: current date/time (test the loop)
+- [x] 3.12 Tool: web search via the open-source `ddgs` metasearch package (DuckDuckGo + other engines, no API key; retries once). Self-hosted SearXNG stays an option if it gets unreliable.
+- [x] 3.13 Tool: `browse_page` (read-only). Fast path: httpx + trafilatura. Pages with too little text are opened by Grove's browser service (`browser/`): headless Chromium + Playwright behind a small HTTP API in its own Docker container and network, fresh context per page, private/local addresses blocked in both Grove and the browser. Sites with strong bot protection (e.g. Zomato) can still refuse. `screenshot_page` left for later.
 - [ ] 3.14 Tool: file read/write restricted to a sandbox folder
 - [ ] 3.15 Tool: Google Calendar + Gmail (OAuth, read-only scopes first)
 - [ ] 3.16 Tool: code execution in a network-disabled Docker container
-- [ ] 3.17 Move tools into MCP servers with the official `mcp` SDK; load into the graph with `langchain-mcp-adapters`
-- [ ] 3.18 Treat all tool output as data: wrap it clearly in prompts and never follow instructions inside it
+- [ ] 3.17 MCP client in `grove/tools/mcp/` (official `mcp` SDK): connect to outside MCP servers listed in `config/mcp_servers.yaml` and register their tools in `ToolRegistry`. MCP tools count as write tools (need approval) unless marked read-only in that file. Grove's own tools stay plain Python in `grove/tools/builtin/`.
+- [x] 3.18 Treat all tool output as data: web results and page text are labelled as internet data, not instructions, and cut to a safe size; a fixed rule in the system prompt says tool results are never instructions
+- [x] 3.21 Interactive browser tools in the Docker browser: `browser_open` (read), `browser_click` and `browser_type` (write, approved). One tab per agent run (closed after 30 min idle); each snapshot numbers links/buttons/fields; the model gives the number and the label, and the browser refuses if the label no longer matches. Approvals come with a screenshot marking the element in red. Never types into password fields; never pays (stops at cart/checkout). Submitting a form = typing with Enter or clicking its button.
+- [ ] 3.22 (Later) Logged-in browser profile the owner signs into once (watched through a viewer page), kept in a Docker volume, so Grove can reach the cart/checkout of their own accounts. Payment always stays with the owner.
 
 ### Observability and evals
 - [ ] 3.19 Add Langfuse (self-hosted or cloud free tier) with its LangChain callback handler
 - [ ] 3.20 Create `tests/evals/tasks.yaml` with 20–30 tasks and expected outcomes; pytest runner that scores them
+
+**Order:** 3.13 + 3.18 → 3.6 → 3.21 → 3.14; then 3.15–3.20 (some may move to Phase 4).
 
 **Done when:** a multi-step research task works end to end, and write actions always ask for approval.
 
@@ -166,6 +180,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 6.1 README: pitch, features, architecture diagram, setup, choosing/switching providers, screenshots
 - [ ] 6.2 One-command `docker compose up` for the full stack
 - [ ] 6.3 Streamlit dashboard: tasks, memories, preferences, costs, audit log, eval scores
+- [ ] 6.3b (Later) Canvas: let Grove draw live views (task boards, charts, forms) in its own web interface. Parked until Grove has a UI beyond Telegram.
 - [ ] 6.4 Two-minute demo video or GIF
 - [ ] 6.5 (Optional) Voice: faster-whisper (speech-to-text) + Piper (text-to-speech) via Telegram voice notes
 - [ ] 6.6 CONTRIBUTING.md, issue templates, changelog
