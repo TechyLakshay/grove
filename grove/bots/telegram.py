@@ -7,12 +7,20 @@ so Grove needs no public URL.
 import html
 import re
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, MessageLimit, ParseMode
 from telegram.error import BadRequest
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
-from grove.api.chat import ChatService
+from grove.agent.approvals import ApprovalNotPendingError
+from grove.api.chat import ApprovalRequest, ChatReply, ChatService
 from grove.core.database import Channel, Memory
 from grove.core.logging import get_logger
 from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
@@ -54,6 +62,15 @@ BOLD = re.compile(r"\*\*(.+?)\*\*")
 HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 BULLET = re.compile(r"^(\s*)[-*]\s+", re.MULTILINE)
 ERROR_REPLY = "Sorry, something went wrong. Please try again."
+# Button data looks like "approval:12:yes"; Telegram allows at most 64 bytes.
+APPROVAL_BUTTON_PREFIX = "approval"
+APPROVE_ANSWER = "yes"
+REJECT_ANSWER = "no"
+APPROVAL_BUTTON_PATTERN = rf"^{APPROVAL_BUTTON_PREFIX}:\d+:({APPROVE_ANSWER}|{REJECT_ANSWER})$"
+APPROVAL_PROMPT = "🔐 Grove wants to:\n{summary}\n\nApprove?"
+APPROVED_LABEL = "✅ Approved"
+REJECTED_LABEL = "❌ Rejected"
+DECIDED_TEMPLATE = "🔐 {summary}\n\n{outcome}"
 
 
 def split_message(text: str, limit: int = MessageLimit.MAX_TEXT_LENGTH) -> list[str]:
@@ -126,6 +143,9 @@ class TelegramBot:
         self._application.add_handler(CommandHandler("drop", self.handle_drop))
         text_messages = filters.TEXT & ~filters.COMMAND
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
+        self._application.add_handler(
+            CallbackQueryHandler(self.handle_approval_button, pattern=APPROVAL_BUTTON_PATTERN)
+        )
         self._application.add_error_handler(self.handle_error)
 
     async def start(self) -> None:
@@ -233,19 +253,66 @@ class TelegramBot:
         await update.effective_chat.send_chat_action(ChatAction.TYPING)
         conversation_id = await self._chat_service.continue_latest_conversation(Channel.TELEGRAM)
         reply = await self._chat_service.reply(conversation_id, update.message.text)
-        for piece in split_message(reply, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
-            await self._send_formatted(update, piece)
+        await self._send_reply(update.message, reply)
 
-    async def _send_formatted(self, update: Update, text: str) -> None:
+    async def handle_approval_button(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """Record the owner's ✅ or ❌ on an action, then continue Grove's reply."""
+        query = update.callback_query
+        if query.from_user.id != self._owner_id:
+            logger.warning("telegram_approval_from_stranger", user_id=query.from_user.id)
+            await query.answer(PRIVATE_BOT_REPLY)
+            return
+        # Stops the button's loading spinner straight away.
+        await query.answer()
+        _, approval_id, answer = query.data.split(":")
+        try:
+            approval = await self._chat_service.decide(int(approval_id), answer == APPROVE_ANSWER)
+        except ApprovalNotPendingError as error:
+            await query.edit_message_text(f"{query.message.text}\n\n{error}")
+            return
+        outcome = APPROVED_LABEL if answer == APPROVE_ANSWER else REJECTED_LABEL
+        # The buttons are removed, so the message shows what was decided.
+        await query.edit_message_text(
+            DECIDED_TEMPLATE.format(summary=approval.summary, outcome=outcome)
+        )
+        await query.message.chat.send_action(ChatAction.TYPING)
+        await self._send_reply(query.message, await self._chat_service.continue_after(approval))
+
+    async def _send_reply(self, message: Message, reply: ChatReply) -> None:
+        """Send Grove's text, then one Approve/Reject prompt per action it wants to take."""
+        if reply.text or not reply.approvals:
+            for piece in split_message(reply.text, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
+                await self._send_formatted(message, piece)
+        for request in reply.approvals:
+            await self._send_approval_request(message, request)
+
+    async def _send_approval_request(self, message: Message, request: ApprovalRequest) -> None:
+        """Ask the owner to approve one action, with ✅ and ❌ buttons."""
+        button_data = f"{APPROVAL_BUTTON_PREFIX}:{request.approval_id}"
+        buttons = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "✅ Approve", callback_data=f"{button_data}:{APPROVE_ANSWER}"
+                    ),
+                    InlineKeyboardButton(
+                        "❌ Reject", callback_data=f"{button_data}:{REJECT_ANSWER}"
+                    ),
+                ]
+            ]
+        )
+        await message.reply_text(
+            APPROVAL_PROMPT.format(summary=request.summary), reply_markup=buttons
+        )
+
+    async def _send_formatted(self, message: Message, text: str) -> None:
         """Send text with bold, code, and bullets shown properly; plain text if that fails."""
         try:
-            await update.message.reply_text(
-                markdown_to_telegram_html(text), parse_mode=ParseMode.HTML
-            )
+            await message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
         except BadRequest:
             # Telegram rejects badly nested formatting; the words matter more than the bold.
             logger.warning("telegram_formatting_rejected")
-            await update.message.reply_text(text)
+            await message.reply_text(text)
 
     async def handle_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Log any error from a handler and tell the owner something went wrong."""

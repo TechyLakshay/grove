@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from langchain_core.embeddings import Embeddings
@@ -9,7 +10,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from grove.core.config import Clock
+from grove.core.config import Clock, Settings
 from grove.core.database import EMBEDDING_DIMENSIONS
 
 # A fixed "now" so date tests never depend on the real day: Thursday 12 Nov 2026, 9pm in India.
@@ -19,6 +20,18 @@ TEST_CLOCK = Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
 TEST_SEARCH_REGION = "wt-wt"
 # Never reached in tests: they replace the browser service with a fake.
 TEST_BROWSER_URL = "http://browser.invalid"
+
+
+def make_test_settings(data_folder: Path) -> Settings:
+    """Settings for tests: fake values only, never the real .env file."""
+    return Settings(
+        _env_file=None,
+        postgres_password="test-password",
+        grove_data_path=data_folder,
+        search_region=TEST_SEARCH_REGION,
+        browser_service_url=TEST_BROWSER_URL,
+    )
+
 
 # Keeps every vector non-zero; cosine similarity is undefined for an all-zero vector.
 BASELINE_VALUE = 0.01

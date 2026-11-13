@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner
 from grove.api.app import build_tool_registry, create_app
 from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
@@ -28,13 +29,7 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
-from tests.fakes import (
-    TEST_BROWSER_URL,
-    TEST_CLOCK,
-    TEST_NOW,
-    TEST_SEARCH_REGION,
-    KeywordEmbeddings,
-)
+from tests.fakes import TEST_CLOCK, TEST_NOW, KeywordEmbeddings, make_test_settings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
@@ -131,14 +126,13 @@ def chat_service(
     )
     agent_runner = AgentRunner(
         model_router,
-        build_tool_registry(
-            database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION, TEST_BROWSER_URL
-        ),
+        build_tool_registry(database_session_factory, TEST_CLOCK, make_test_settings(tmp_path)),
         InMemorySaver(),
     )
     return ChatService(
         ConversationStore(database_session_factory),
         agent_runner,
+        ApprovalStore(database_session_factory, TEST_CLOCK),
         memory_service,
         TaskService(database_session_factory, TEST_CLOCK),
         extractor,
@@ -353,4 +347,5 @@ async def test_reply_returns_the_whole_text(chat_service: ChatService) -> None:
 
     reply = await chat_service.reply(conversation_id, "hello")
 
-    assert reply == "got 2 messages, last: hello"
+    assert reply.text == "got 2 messages, last: hello"
+    assert reply.approvals == []

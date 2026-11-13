@@ -11,6 +11,7 @@ import uvicorn
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner, Checkpointer, open_checkpointer
 from grove.api.chat import ChatService, chat_router, load_identity
 from grove.bots.telegram import TelegramBot
@@ -30,6 +31,7 @@ from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
 from grove.tools.builtin.basic import build_basic_tools
+from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.web import build_web_tools
 from grove.tools.registry import ToolRegistry
 
@@ -94,15 +96,12 @@ async def build_services(
     memory_service = MemoryService(session_factory, model_router, user_file, clock)
     task_service = TaskService(session_factory, clock)
     agent_runner = AgentRunner(
-        model_router,
-        build_tool_registry(
-            session_factory, clock, settings.search_region, settings.browser_service_url
-        ),
-        checkpointer,
+        model_router, build_tool_registry(session_factory, clock, settings), checkpointer
     )
     chat_service = ChatService(
         ConversationStore(session_factory),
         agent_runner,
+        ApprovalStore(session_factory, clock),
         memory_service,
         task_service,
         MemoryExtractor(model_router, memory_service, task_service),
@@ -113,14 +112,16 @@ async def build_services(
 
 
 def build_tool_registry(
-    session_factory: async_sessionmaker[AsyncSession],
-    clock: Clock,
-    search_region: str,
-    browser_service_url: str,
+    session_factory: async_sessionmaker[AsyncSession], clock: Clock, settings: Settings
 ) -> ToolRegistry:
     """Create the registry with every tool Grove's agent may use."""
     registry = ToolRegistry(session_factory)
-    for tool in [*build_basic_tools(clock), *build_web_tools(search_region, browser_service_url)]:
+    tools = [
+        *build_basic_tools(clock),
+        *build_web_tools(settings.search_region, settings.browser_service_url),
+        *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
+    ]
+    for tool in tools:
         registry.register(tool)
     return registry
 

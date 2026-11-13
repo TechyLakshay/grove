@@ -106,7 +106,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per agent run, e.g. `chat-<message id>`; history stays in our `messages` table)
 - [x] 3.4 `AgentRunner` service: the only entry point the API, bot, and workers use to run the agent
 - [x] 3.5 Set recursion limit (max steps) and retry handling for malformed tool calls
-- [ ] 3.6 Approval gate: write tools trigger `interrupt()`; Telegram inline buttons (✅/❌) resume the run with approve/reject. Every request and decision goes to `audit_log`. Proved with one harmless write tool (e.g. add a task) before any real ones.
+- [x] 3.6 Approval gate: write tools trigger `interrupt()` (all asked before any tool runs, since LangGraph re-runs the node on resume); requests and decisions live in the `approvals` table (decided once, expire after 24 h); Telegram ✅/❌ buttons (owner only) and `POST /approvals/{id}` resume the run; rejections go to `audit_log`. Pauses survive restarts (Postgres checkpointer). First write tool: `save_note` → `grove_data/notes.md`.
 - [x] 3.7 Switch `/chat` and the Telegram bot to use `AgentRunner`
 
 ### Tool layer (own code)

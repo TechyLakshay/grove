@@ -7,6 +7,8 @@ import pytest
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 
+from grove.agent.approvals import ApprovalNotPendingError
+from grove.api.chat import ApprovalRequest, ChatReply
 from grove.bots.telegram import (
     FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
@@ -33,6 +35,9 @@ class FakeChatService:
     def __init__(self, reply: str = "Hello from Grove") -> None:
         """Answer every message with the given reply."""
         self.reply_text = reply
+        self.approvals: list[ApprovalRequest] = []
+        self.decisions: list[tuple[int, bool]] = []
+        self.decide_error: Exception | None = None
         self.received_messages: list[str] = []
         self.new_conversation_channels: list[Channel] = []
 
@@ -45,14 +50,25 @@ class FakeChatService:
         self.new_conversation_channels.append(channel)
         return 2
 
-    async def reply(self, conversation_id: int, user_message: str) -> str:
+    async def reply(self, conversation_id: int, user_message: str) -> ChatReply:
         """Record the message and return the fixed reply."""
         self.received_messages.append(user_message)
-        return self.reply_text
+        return ChatReply(text=self.reply_text, approvals=self.approvals)
 
     async def get_owner_id(self) -> int:
         """Pretend the owner is user 1."""
         return 1
+
+    async def decide(self, approval_id: int, approved: bool) -> SimpleNamespace:
+        """Record the decision, or fail like an already-decided request."""
+        if self.decide_error is not None:
+            raise self.decide_error
+        self.decisions.append((approval_id, approved))
+        return SimpleNamespace(summary="Save a note: buy milk", approved=approved)
+
+    async def continue_after(self, approval: SimpleNamespace) -> ChatReply:
+        """Return the rest of the reply after a decision."""
+        return ChatReply(text="Saved it.", approvals=[])
 
 
 def make_update(user_id: int, text: str = "hi") -> SimpleNamespace:
@@ -379,3 +395,77 @@ async def test_done_with_unknown_or_missing_number() -> None:
 
     assert sent_replies(unknown) == ["I couldn't find an open task #99."]
     assert "/done 3" in sent_replies(missing)[0]
+
+
+# --- approvals -----------------------------------------------------------------------------
+
+
+def make_button_tap(user_id: int, data: str) -> SimpleNamespace:
+    """A fake Telegram update for a tap on an inline button."""
+    message = SimpleNamespace(
+        text="🔐 Grove wants to:\nSave a note: buy milk\n\nApprove?",
+        reply_text=AsyncMock(),
+        chat=SimpleNamespace(send_action=AsyncMock()),
+    )
+    query = SimpleNamespace(
+        from_user=SimpleNamespace(id=user_id),
+        data=data,
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=message,
+    )
+    return SimpleNamespace(callback_query=query)
+
+
+async def test_actions_to_approve_come_with_buttons() -> None:
+    """After the text, each pending action is sent with Approve and Reject buttons."""
+    chat_service = FakeChatService(reply="On it.")
+    chat_service.approvals = [ApprovalRequest(approval_id=5, summary="Save a note: buy milk")]
+    update = make_update(OWNER_ID, "note: buy milk")
+
+    await make_bot(chat_service).handle_message(update, None)
+
+    first_call, prompt_call = update.message.reply_text.call_args_list
+    assert "On it." in first_call.args[0]
+    assert prompt_call.args[0] == "🔐 Grove wants to:\nSave a note: buy milk\n\nApprove?"
+    [[approve, reject]] = prompt_call.kwargs["reply_markup"].inline_keyboard
+    assert (approve.callback_data, reject.callback_data) == ("approval:5:yes", "approval:5:no")
+
+
+async def test_owner_tap_records_the_decision_and_continues() -> None:
+    """Approve is recorded, the buttons are replaced by the outcome, and the reply goes on."""
+    chat_service = FakeChatService()
+    tap = make_button_tap(OWNER_ID, "approval:5:yes")
+
+    await make_bot(chat_service).handle_approval_button(tap, None)
+
+    assert chat_service.decisions == [(5, True)]
+    tap.callback_query.edit_message_text.assert_awaited_once_with(
+        "🔐 Save a note: buy milk\n\n✅ Approved"
+    )
+    assert "Saved it." in tap.callback_query.message.reply_text.call_args.args[0]
+
+
+async def test_strangers_cannot_approve() -> None:
+    """A tap from anyone but the owner is refused and changes nothing."""
+    chat_service = FakeChatService()
+    tap = make_button_tap(STRANGER_ID, "approval:5:yes")
+
+    await make_bot(chat_service).handle_approval_button(tap, None)
+
+    assert chat_service.decisions == []
+    tap.callback_query.answer.assert_awaited_once_with(PRIVATE_BOT_REPLY)
+    tap.callback_query.edit_message_text.assert_not_awaited()
+
+
+async def test_a_second_tap_explains_it_was_already_decided() -> None:
+    """Tapping again after a decision shows why nothing happened, instead of running it twice."""
+    chat_service = FakeChatService()
+    chat_service.decide_error = ApprovalNotPendingError("This request was already approved.")
+    tap = make_button_tap(OWNER_ID, "approval:5:yes")
+
+    await make_bot(chat_service).handle_approval_button(tap, None)
+
+    edited_text = tap.callback_query.edit_message_text.call_args.args[0]
+    assert edited_text.endswith("This request was already approved.")
+    tap.callback_query.message.reply_text.assert_not_awaited()

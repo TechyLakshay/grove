@@ -1,5 +1,8 @@
 """Tests for the agent loop, with a scripted fake model so every step is predictable."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
 import structlog
 from langchain_core.messages import AIMessage, ToolMessage
@@ -10,19 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.runner import STEP_LIMIT_REPLY, AgentRunner, open_checkpointer
 from grove.api.app import build_tool_registry
-from grove.core.database import AuditLogEntry, MessageRole, ToolAccess
+from grove.core.database import AuditLogEntry, MessageRole, ToolAccess, ToolCallStatus
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
+from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.registry import Tool, ToolRegistry
-from tests.fakes import (
-    TEST_BROWSER_URL,
-    TEST_CLOCK,
-    TEST_SEARCH_REGION,
-    ScriptedChatModel,
-    tool_call,
-)
+from tests.fakes import TEST_CLOCK, ScriptedChatModel, make_test_settings, tool_call
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 QUESTION = [ChatTurn(role=MessageRole.USER, content="What time is it?")]
@@ -45,11 +43,11 @@ def make_router(model: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch) -> Mo
 
 
 @pytest.fixture
-def tool_registry(database_session_factory: async_sessionmaker[AsyncSession]) -> ToolRegistry:
+def tool_registry(
+    database_session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> ToolRegistry:
     """Grove's real tools (the time tool), logging to the test database."""
-    return build_tool_registry(
-        database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION, TEST_BROWSER_URL
-    )
+    return build_tool_registry(database_session_factory, TEST_CLOCK, make_test_settings(tmp_path))
 
 
 async def run_agent(runner: AgentRunner, run_id: str = "test-run") -> str:
@@ -161,36 +159,114 @@ class EmailInput(BaseModel):
     to: str
 
 
-async def test_write_tools_are_refused_until_approvals_exist(
-    database_session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A tool that changes things is never run yet; the model is told it needs approval."""
-    sent: list[str] = []
+class EmailSetup:
+    """A registry with a fake send_email write tool and the time tool, recording every run."""
 
-    async def send_email(email: EmailInput) -> str:
+    def __init__(self, database_session_factory: async_sessionmaker[AsyncSession]) -> None:
+        """Register the tools; nothing has been sent or read yet."""
+        self.sent: list[str] = []
+        self.time_reads = 0
+        self.registry = ToolRegistry(database_session_factory)
+        self.registry.register(
+            Tool(
+                name="send_email",
+                description="Send an email.",
+                input_model=EmailInput,
+                access=ToolAccess.WRITE,
+                run=self.send_email,
+                approval_summary=lambda email: f"Email {email.to}",
+            )
+        )
+        [time_tool] = build_basic_tools(TEST_CLOCK)
+        self.registry.register(time_tool.model_copy(update={"run": self.read_time}))
+
+    async def send_email(self, email: EmailInput) -> str:
         """Record the email instead of sending it."""
-        sent.append(email.to)
+        self.sent.append(email.to)
         return "sent"
 
-    registry = ToolRegistry(database_session_factory)
-    registry.register(
-        Tool(
-            name="send_email",
-            description="Send an email.",
-            input_model=EmailInput,
-            access=ToolAccess.WRITE,
-            run=send_email,
-        )
-    )
+    async def read_time(self, _: BaseModel) -> str:
+        """Count time reads, to check read tools do not run twice on resume."""
+        self.time_reads += 1
+        return TEST_TIME
+
+
+async def collect(pieces: AsyncIterator[str]) -> str:
+    """Join streamed text."""
+    return "".join([piece async for piece in pieces])
+
+
+async def test_write_tool_waits_for_approval_then_runs(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    database_session: AsyncSession,
+) -> None:
+    """The run pauses before sending; after approval the email is sent exactly once."""
+    setup = EmailSetup(database_session_factory)
     model = ScriptedChatModel(
-        replies=[tool_call("send_email", {"to": "boss@example.com"}), AIMessage(content="Okay.")]
+        replies=[tool_call("send_email", {"to": "boss@example.com"}), AIMessage(content="Sent!")]
     )
-    runner = AgentRunner(make_router(model, monkeypatch), registry, InMemorySaver())
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
 
     await run_agent(runner)
 
-    assert sent == []
-    assert "needs the owner's approval" in model.calls[1][-1].content
+    [pending] = await runner.pending_actions("test-run")
+    assert (pending.tool_name, pending.summary) == ("send_email", "Email boss@example.com")
+    assert setup.sent == []
+    assert await collect(runner.resume_reply("test-run", approved=True)) == "Sent!"
+    assert setup.sent == ["boss@example.com"]
+    assert await runner.pending_actions("test-run") == []
+    [audit_row] = (await database_session.scalars(select(AuditLogEntry))).all()
+    assert (audit_row.tool_name, audit_row.status) == ("send_email", ToolCallStatus.OK)
+
+
+async def test_rejected_write_tool_never_runs(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    database_session: AsyncSession,
+) -> None:
+    """On rejection the tool is skipped, the model is told, and the audit log records it."""
+    setup = EmailSetup(database_session_factory)
+    model = ScriptedChatModel(
+        replies=[tool_call("send_email", {"to": "boss@example.com"}), AIMessage(content="OK.")]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
+    await run_agent(runner)
+
+    await collect(runner.resume_reply("test-run", approved=False))
+
+    assert setup.sent == []
+    assert "owner rejected this action" in model.calls[1][-1].content
+    [audit_row] = (await database_session.scalars(select(AuditLogEntry))).all()
+    assert audit_row.status == ToolCallStatus.REJECTED
+
+
+async def test_each_write_call_is_approved_separately_and_reads_run_once(
+    database_session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two emails in one step: two pauses, then only the approved one is sent, reads once."""
+    setup = EmailSetup(database_session_factory)
+    three_calls = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "current_time", "args": {}, "id": "time"},
+            {"name": "send_email", "args": {"to": "a@example.com"}, "id": "first"},
+            {"name": "send_email", "args": {"to": "b@example.com"}, "id": "second"},
+        ],
+    )
+    model = ScriptedChatModel(replies=[three_calls, AIMessage(content="Done.")])
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
+    await run_agent(runner)
+
+    [first] = await runner.pending_actions("test-run")
+    await collect(runner.resume_reply("test-run", approved=True))
+    [second] = await runner.pending_actions("test-run")
+    assert (first.summary, second.summary) == ("Email a@example.com", "Email b@example.com")
+    assert setup.sent == []
+    await collect(runner.resume_reply("test-run", approved=False))
+
+    assert setup.sent == ["a@example.com"]
+    assert setup.time_reads == 1
 
 
 async def test_postgres_checkpointer_saves_each_step(

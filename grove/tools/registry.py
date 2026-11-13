@@ -19,6 +19,7 @@ logger = get_logger(__name__)
 # Model-facing names: short, lowercase, and the same rules every provider accepts.
 TOOL_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 MILLISECONDS_PER_SECOND = 1000
+REJECTED_OUTPUT = "The owner rejected this action, so it was not done."
 
 # Takes the validated input model and returns text for the model to read.
 ToolFunction = Callable[[Any], Awaitable[str]]
@@ -43,6 +44,9 @@ class Tool(BaseModel):
     input_model: type[BaseModel]
     access: ToolAccess
     run: ToolFunction
+    # For write tools: a one-line description of a call for the owner to approve, e.g.
+    # "Save a note: buy milk". Without it, the tool name and arguments are shown.
+    approval_summary: Callable[[Any], str] | None = None
 
 
 class ToolResult(BaseModel):
@@ -78,6 +82,27 @@ class ToolRegistry:
     def find(self, name: str) -> Tool | None:
         """Return the tool with this name, if there is one."""
         return self._tools.get(name)
+
+    def summarize_call(self, name: str, arguments: dict[str, object]) -> str:
+        """Describe a call in one line, for the owner to approve or reject."""
+        tool = self.find(name)
+        if tool is not None and tool.approval_summary is not None:
+            try:
+                return tool.approval_summary(tool.input_model.model_validate(arguments))
+            except ValidationError:
+                # Bad input still needs a summary; the call itself will fail with the details.
+                pass
+        details = ", ".join(f"{key}: {value}" for key, value in arguments.items())
+        return f"{name} ({details})" if details else name
+
+    async def record_rejection(
+        self, run_id: str, name: str, arguments: dict[str, object]
+    ) -> ToolResult:
+        """Log a call the owner rejected; the tool is not run."""
+        result = ToolResult(output=REJECTED_OUTPUT, status=ToolCallStatus.REJECTED)
+        await self._audit(run_id, name, arguments, result, duration_ms=0)
+        logger.info("tool_rejected", run_id=run_id, tool=name)
+        return result
 
     async def call(self, run_id: str, name: str, arguments: dict[str, object]) -> ToolResult:
         """Check the input, run the tool, and record the call in the audit log."""

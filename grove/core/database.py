@@ -211,6 +211,40 @@ class ToolCallStatus(StrEnum):
 
     OK = "ok"
     ERROR = "error"
+    # The owner said no, so the tool never ran.
+    REJECTED = "rejected"
+
+
+class ApprovalStatus(StrEnum):
+    """Where a request to run a write tool stands."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    # Not answered in time; old requests are not run, because the situation may have changed.
+    EXPIRED = "expired"
+
+
+class Approval(Base):
+    """A write action the agent wants to take, waiting for (or decided by) the owner."""
+
+    __tablename__ = "approvals"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # The paused agent run, and LangGraph's ID for the pause, so the right run is resumed.
+    run_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), index=True)
+    interrupt_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), unique=True)
+    # Where the rest of the reply goes once the owner decides.
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    tool_name: Mapped[str] = mapped_column(String(MAX_TOOL_NAME_LENGTH))
+    arguments: Mapped[dict[str, object]] = mapped_column(JSONB)
+    # What the owner is shown, e.g. "Save a note: buy milk".
+    summary: Mapped[str] = mapped_column(Text)
+    status: Mapped[ApprovalStatus] = mapped_column(
+        enum_column(ApprovalStatus), default=ApprovalStatus.PENDING
+    )
+    created_at: Mapped[CreatedAt]
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AuditLogEntry(Base):

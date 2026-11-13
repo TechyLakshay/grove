@@ -1,20 +1,23 @@
 """AgentRunner: Grove's agent loop, built with LangGraph. The only place LangGraph is used.
 
 The graph is a loop: call the model; if it asks for tools, run them and call it again; stop
-when it answers. A checkpointer saves the state after every step under the run's thread ID,
-so a run can later be paused for approval and resumed (Phase 3.6) or recover after a crash.
+when it answers. A checkpointer saves the state after every step under the run's thread ID.
 The checkpointer holds run state only; Grove's long-term memory is MemoryService.
 
     START -> call_model --(tool calls?)--> run_tools
                  ^   |                         |
                  |   +--(no tool calls)--> END |
                  +-----------------------------+
+
+Write tools (they change things) never run without the owner's approval: run_tools calls
+LangGraph's interrupt() for each one, which pauses the run and saves it. The caller shows the
+owner the pending actions, and resume_reply() continues the run with the owner's decision.
 """
 
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import (
     AIMessage,
@@ -22,6 +25,7 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolCall,
     ToolMessage,
 )
 from langchain_core.runnables import RunnableConfig
@@ -31,12 +35,14 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command, interrupt
+from pydantic import BaseModel
 
 from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
 from grove.models.router import ChatTurn, ModelRouter
-from grove.tools.registry import Tool, ToolRegistry
+from grove.tools.registry import Tool, ToolRegistry, ToolResult
 
 logger = get_logger(__name__)
 
@@ -48,10 +54,6 @@ RUN_TOOLS = "run_tools"
 # Each model call and each tool round is one step; this stops a model stuck in a loop.
 MAX_AGENT_STEPS = 12
 STEP_LIMIT_REPLY = "Sorry, that took me too many steps, so I stopped. Could you ask it another way?"
-# Until approvals exist (task 3.6), write tools are refused instead of run.
-WRITE_TOOL_REFUSAL = (
-    "Error: {name} changes things and needs the owner's approval, which is not built yet."
-)
 INVALID_CALL_FEEDBACK = "Error: your call to {name} was not valid JSON ({error}). Try again."
 PARAGRAPH_BREAK = "\n\n"
 MILLISECONDS_PER_SECOND = 1000
@@ -68,6 +70,16 @@ class AgentState(TypedDict):
 
     # add_messages appends what a step returns instead of replacing the whole list.
     messages: Annotated[list[AnyMessage], add_messages]
+
+
+class PendingAction(BaseModel):
+    """A write tool call the paused run is waiting for the owner to approve or reject."""
+
+    # LangGraph's ID for this pause; resuming answers it.
+    interrupt_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+    summary: str
 
 
 @asynccontextmanager
@@ -101,8 +113,17 @@ def elapsed_ms(started: float) -> int:
     return round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
 
 
+def messages_since_request(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
+    """The messages this run added: everything after the owner's latest message."""
+    last_request = max(
+        (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+        default=-1,
+    )
+    return list(messages[last_request + 1 :])
+
+
 def count_messages(messages: Sequence[AnyMessage], message_type: type[BaseMessage]) -> int:
-    """How many messages of one type a run added, e.g. model replies or tool results."""
+    """How many messages of one type there are, e.g. model replies or tool results."""
     return sum(1 for message in messages if isinstance(message, message_type))
 
 
@@ -116,8 +137,13 @@ def wants_tools(state: AgentState) -> str:
     return END
 
 
+def run_config(run_id: str) -> RunnableConfig:
+    """The LangGraph settings for one run: its thread ID (for checkpoints) and step limit."""
+    return {"configurable": {"thread_id": run_id}, "recursion_limit": MAX_AGENT_STEPS}
+
+
 class AgentRunner:
-    """Runs the agent loop for one request and streams the reply text."""
+    """Runs the agent loop, streams the reply text, and pauses before write actions."""
 
     def __init__(
         self,
@@ -143,17 +169,32 @@ class AgentRunner:
 
     async def stream_reply(self, run_id: str, turns: Sequence[ChatTurn]) -> AsyncIterator[str]:
         """Run the agent on a conversation and yield the reply text piece by piece."""
-        config: RunnableConfig = {
-            "configurable": {"thread_id": run_id},
-            "recursion_limit": MAX_AGENT_STEPS,
-        }
-        start_state = {"messages": [to_langchain_message(turn) for turn in turns]}
-        started = time.perf_counter()
-        reply_length = 0
         # Sizes and counts only: message text is the owner's personal data, so it is not logged.
         logger.info("agent_run_started", run_id=run_id, prompt_messages=len(turns))
+        start_state = {"messages": [to_langchain_message(turn) for turn in turns]}
+        async for text in self._run(run_id, start_state):
+            yield text
+
+    async def resume_reply(self, run_id: str, approved: bool) -> AsyncIterator[str]:
+        """Continue a paused run with the owner's decision, and yield the rest of the reply."""
+        logger.info("agent_run_resumed", run_id=run_id, approved=approved)
+        async for text in self._run(run_id, Command(resume={"approved": approved})):
+            yield text
+
+    async def pending_actions(self, run_id: str) -> list[PendingAction]:
+        """The write actions a paused run is waiting on; empty if the run is not paused."""
+        saved_state = await self._graph.aget_state(run_config(run_id))
+        return [
+            PendingAction(interrupt_id=pause.id, **pause.value) for pause in saved_state.interrupts
+        ]
+
+    async def _run(self, run_id: str, graph_input: AgentState | Command) -> AsyncIterator[str]:
+        """Run or resume the graph, yield its text, and log how the run ended."""
+        config = run_config(run_id)
+        started = time.perf_counter()
+        reply_length = 0
         try:
-            async for text in self._stream_text(start_state, config):
+            async for text in self._stream_text(graph_input, config):
                 reply_length += len(text)
                 yield text
         except GraphRecursionError:
@@ -169,15 +210,15 @@ class AgentRunner:
             # Logged here so a failed run shows up with its run ID; the caller still handles it.
             logger.error("agent_run_failed", run_id=run_id, error=repr(error))
             raise
-        await self._log_finished_run(run_id, config, len(turns), reply_length, started)
+        await self._log_run_end(run_id, config, reply_length, started)
 
     async def _stream_text(
-        self, start_state: AgentState, config: RunnableConfig
+        self, graph_input: AgentState | Command, config: RunnableConfig
     ) -> AsyncIterator[str]:
         """Run the graph and yield only the text the model writes for the owner."""
         last_step: int | None = None
         async for chunk, metadata in self._graph.astream(
-            start_state, config, stream_mode="messages"
+            graph_input, config, stream_mode="messages"
         ):
             # Streaming models send AIMessageChunks; others send one whole AIMessage.
             text = chunk.text if isinstance(chunk, AIMessage) else ""
@@ -190,22 +231,19 @@ class AgentRunner:
             last_step = step
             yield text
 
-    async def _log_finished_run(
-        self,
-        run_id: str,
-        config: RunnableConfig,
-        prompt_messages: int,
-        reply_length: int,
-        started: float,
+    async def _log_run_end(
+        self, run_id: str, config: RunnableConfig, reply_length: int, started: float
     ) -> None:
-        """Log a summary of a finished run, counted from the state the checkpointer saved."""
+        """Log whether the run finished or paused for approval, counted from the saved state."""
         saved_state = await self._graph.aget_state(config)
-        added_messages = saved_state.values["messages"][prompt_messages:]
+        added_messages = messages_since_request(saved_state.values["messages"])
+        event = "agent_run_paused" if saved_state.interrupts else "agent_run_finished"
         logger.info(
-            "agent_run_finished",
+            event,
             run_id=run_id,
             model_calls=count_messages(added_messages, AIMessage),
             tool_calls=count_messages(added_messages, ToolMessage),
+            waiting_for_approval=len(saved_state.interrupts),
             reply_chars=reply_length,
             duration_ms=elapsed_ms(started),
         )
@@ -234,9 +272,12 @@ class AgentRunner:
     async def _run_tools(
         self, state: AgentState, config: RunnableConfig
     ) -> dict[str, list[AnyMessage]]:
-        """Run every tool the model asked for and hand back the results as data."""
+        """Get the owner's decision on every write call, then run the tools."""
         last_message = state["messages"][-1]
         run_id = config["configurable"]["thread_id"]
+        # On resume LangGraph runs this node again from the top, so all approvals are asked
+        # for before any tool runs; otherwise a tool could run twice.
+        decisions = self._ask_owner(last_message.tool_calls)
         results: list[AnyMessage] = [
             ToolMessage(
                 content=INVALID_CALL_FEEDBACK.format(name=call["name"], error=call["error"]),
@@ -246,18 +287,34 @@ class AgentRunner:
             for call in last_message.invalid_tool_calls
         ]
         for call in last_message.tool_calls:
-            content, status = await self._run_one_tool(run_id, call["name"], call["args"])
-            results.append(ToolMessage(content=content, tool_call_id=call["id"], status=status))
+            result = await self._run_one_tool(run_id, call, decisions.get(call["id"], True))
+            status = "success" if result.status == ToolCallStatus.OK else "error"
+            results.append(
+                ToolMessage(content=result.output, tool_call_id=call["id"], status=status)
+            )
         return {"messages": results}
 
-    async def _run_one_tool(
-        self, run_id: str, name: str, arguments: dict[str, object]
-    ) -> tuple[str, str]:
-        """Run one tool call; return its output and "success" or "error" for the model."""
-        tool = self._tool_registry.find(name)
-        if tool is not None and tool.access == ToolAccess.WRITE:
-            logger.warning("agent_write_tool_refused", run_id=run_id, tool=name)
-            return WRITE_TOOL_REFUSAL.format(name=name), "error"
-        result = await self._tool_registry.call(run_id, name, arguments)
-        status = "success" if result.status == ToolCallStatus.OK else "error"
-        return result.output, status
+    def _ask_owner(self, tool_calls: Sequence[ToolCall]) -> dict[str, bool]:
+        """Pause for each write call in turn; return {tool call ID: approved?}."""
+        decisions: dict[str, bool] = {}
+        for call in tool_calls:
+            tool = self._tool_registry.find(call["name"])
+            if tool is None or tool.access != ToolAccess.WRITE:
+                continue
+            # The first time, interrupt() pauses the run here. When resumed, it returns the
+            # owner's decision, and the next write call (if any) pauses in turn.
+            decision = interrupt(
+                {
+                    "tool_name": call["name"],
+                    "arguments": call["args"],
+                    "summary": self._tool_registry.summarize_call(call["name"], call["args"]),
+                }
+            )
+            decisions[call["id"]] = bool(decision["approved"])
+        return decisions
+
+    async def _run_one_tool(self, run_id: str, call: ToolCall, approved: bool) -> ToolResult:
+        """Run one call, or record that the owner rejected it."""
+        if not approved:
+            return await self._tool_registry.record_rejection(run_id, call["name"], call["args"])
+        return await self._tool_registry.call(run_id, call["name"], call["args"])
