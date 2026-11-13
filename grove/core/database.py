@@ -35,6 +35,7 @@ MAX_TASK_TITLE_LENGTH = 300
 MAX_DUE_LENGTH = 100
 MAX_TOOL_NAME_LENGTH = 100
 MAX_RUN_ID_LENGTH = 100
+MAX_ACTION_KEY_LENGTH = 200
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -231,9 +232,11 @@ class Approval(Base):
     __tablename__ = "approvals"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    # The paused agent run, and LangGraph's ID for the pause, so the right run is resumed.
+    # The paused agent run, so the right run is resumed.
     run_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), index=True)
-    interrupt_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), unique=True)
+    # Which action this is: LangGraph's pause ID plus the tool call's ID. The pause ID alone
+    # is not enough, because every pause within one step shares it.
+    action_key: Mapped[str] = mapped_column(String(MAX_ACTION_KEY_LENGTH), unique=True)
     # Where the rest of the reply goes once the owner decides.
     conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
     tool_name: Mapped[str] = mapped_column(String(MAX_TOOL_NAME_LENGTH))

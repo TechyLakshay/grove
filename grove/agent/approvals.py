@@ -32,22 +32,22 @@ class ApprovalStore:
     async def request(
         self,
         run_id: str,
-        interrupt_id: str,
+        action_key: str,
         conversation_id: int,
         tool_name: str,
         arguments: dict[str, object],
         summary: str,
     ) -> Approval:
-        """Save a request, or return the existing one if this pause was already saved."""
+        """Save a request, or return the existing one if this action was already saved."""
         async with self._session_factory() as session:
             existing = await session.scalar(
-                select(Approval).where(Approval.interrupt_id == interrupt_id)
+                select(Approval).where(Approval.action_key == action_key)
             )
             if existing is not None:
                 return existing
             approval = Approval(
                 run_id=run_id,
-                interrupt_id=interrupt_id,
+                action_key=action_key,
                 conversation_id=conversation_id,
                 tool_name=tool_name,
                 arguments=arguments,

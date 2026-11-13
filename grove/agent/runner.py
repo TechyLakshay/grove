@@ -75,11 +75,18 @@ class AgentState(TypedDict):
 class PendingAction(BaseModel):
     """A write tool call the paused run is waiting for the owner to approve or reject."""
 
-    # LangGraph's ID for this pause; resuming answers it.
+    # LangGraph's ID for this pause. Every pause within one step shares it, so `key` adds
+    # the tool call's own ID to tell actions apart.
     interrupt_id: str
+    tool_call_id: str
     tool_name: str
     arguments: dict[str, Any]
     summary: str
+
+    @property
+    def key(self) -> str:
+        """A unique ID for this action, e.g. for saving its approval request."""
+        return f"{self.interrupt_id}:{self.tool_call_id}"
 
 
 @asynccontextmanager
@@ -187,6 +194,10 @@ class AgentRunner:
         return [
             PendingAction(interrupt_id=pause.id, **pause.value) for pause in saved_state.interrupts
         ]
+
+    async def preview_action(self, run_id: str, action: PendingAction) -> bytes | None:
+        """A picture of what a pending action will act on (e.g. a marked screenshot), if any."""
+        return await self._tool_registry.preview_call(run_id, action.tool_name, action.arguments)
 
     async def _run(self, run_id: str, graph_input: AgentState | Command) -> AsyncIterator[str]:
         """Run or resume the graph, yield its text, and log how the run ended."""
@@ -305,6 +316,7 @@ class AgentRunner:
             # owner's decision, and the next write call (if any) pauses in turn.
             decision = interrupt(
                 {
+                    "tool_call_id": call["id"],
                     "tool_name": call["name"],
                     "arguments": call["args"],
                     "summary": self._tool_registry.summarize_call(call["name"], call["args"]),

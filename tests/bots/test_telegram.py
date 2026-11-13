@@ -400,10 +400,13 @@ async def test_done_with_unknown_or_missing_number() -> None:
 # --- approvals -----------------------------------------------------------------------------
 
 
-def make_button_tap(user_id: int, data: str) -> SimpleNamespace:
-    """A fake Telegram update for a tap on an inline button."""
+def make_button_tap(user_id: int, data: str, with_photo: bool = False) -> SimpleNamespace:
+    """A fake Telegram update for a tap on an inline button (under a text or a photo)."""
+    prompt = "🔐 Grove wants to:\nSave a note: buy milk\n\nApprove?"
     message = SimpleNamespace(
-        text="🔐 Grove wants to:\nSave a note: buy milk\n\nApprove?",
+        text=None if with_photo else prompt,
+        caption=prompt if with_photo else None,
+        photo=["a photo"] if with_photo else [],
         reply_text=AsyncMock(),
         chat=SimpleNamespace(send_action=AsyncMock()),
     )
@@ -412,6 +415,7 @@ def make_button_tap(user_id: int, data: str) -> SimpleNamespace:
         data=data,
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
+        edit_message_caption=AsyncMock(),
         message=message,
     )
     return SimpleNamespace(callback_query=query)
@@ -469,3 +473,33 @@ async def test_a_second_tap_explains_it_was_already_decided() -> None:
     edited_text = tap.callback_query.edit_message_text.call_args.args[0]
     assert edited_text.endswith("This request was already approved.")
     tap.callback_query.message.reply_text.assert_not_awaited()
+
+
+async def test_actions_with_a_screenshot_are_sent_as_a_photo() -> None:
+    """A browser action's approval comes as the marked screenshot, captioned, with buttons."""
+    chat_service = FakeChatService(reply="")
+    chat_service.approvals = [
+        ApprovalRequest(approval_id=6, summary='Click "Add to Cart"', preview=b"png-bytes")
+    ]
+    update = make_update(OWNER_ID, "add it to cart")
+    update.message.reply_photo = AsyncMock()
+
+    await make_bot(chat_service).handle_message(update, None)
+
+    update.message.reply_text.assert_not_awaited()
+    photo_call = update.message.reply_photo.call_args
+    assert photo_call.args[0] == b"png-bytes"
+    assert photo_call.kwargs["caption"] == '🔐 Grove wants to:\nClick "Add to Cart"\n\nApprove?'
+    assert photo_call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "approval:6:yes"
+
+
+async def test_deciding_on_a_photo_prompt_updates_its_caption() -> None:
+    """Photos have captions, not text, so the caption is what shows the decision."""
+    tap = make_button_tap(OWNER_ID, "approval:6:no", with_photo=True)
+
+    await make_bot(FakeChatService()).handle_approval_button(tap, None)
+
+    tap.callback_query.edit_message_caption.assert_awaited_once_with(
+        caption="🔐 Save a note: buy milk\n\n❌ Rejected"
+    )
+    tap.callback_query.edit_message_text.assert_not_awaited()

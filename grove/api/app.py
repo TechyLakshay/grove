@@ -31,6 +31,7 @@ from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
 from grove.tools.builtin.basic import build_basic_tools
+from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.web import build_web_tools
 from grove.tools.registry import ToolRegistry
@@ -120,6 +121,7 @@ def build_tool_registry(
         *build_basic_tools(clock),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
+        *build_browser_tools(BrowserClient(settings.browser_service_url)),
     ]
     for tool in tools:
         registry.register(tool)

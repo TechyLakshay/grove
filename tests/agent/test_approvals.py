@@ -24,7 +24,7 @@ async def conversation_id(database_session_factory: async_sessionmaker[AsyncSess
 async def make_request(store: ApprovalStore, conversation_id: int) -> Approval:
     """Save one request to send an email."""
     return await store.request(
-        "chat-1", "interrupt-1", conversation_id, "send_email", {"to": "a@b.c"}, "Email a@b.c"
+        "chat-1", "pause-1:call-1", conversation_id, "send_email", {"to": "a@b.c"}, "Email a@b.c"
     )
 
 

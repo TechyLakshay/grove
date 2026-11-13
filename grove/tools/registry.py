@@ -6,6 +6,7 @@ async function). The agent layer turns these into the format the model needs.
 
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -23,6 +24,20 @@ REJECTED_OUTPUT = "The owner rejected this action, so it was not done."
 
 # Takes the validated input model and returns text for the model to read.
 ToolFunction = Callable[[Any], Awaitable[str]]
+# Takes the validated input model and returns a picture for the owner, or None.
+PreviewFunction = Callable[[Any], Awaitable[bytes | None]]
+
+# The agent run a tool is being called for. Most tools do not care; the browser tools use it
+# to keep one browser tab per run. Set only while the registry runs or previews a tool.
+_current_run_id: ContextVar[str | None] = ContextVar("current_run_id", default=None)
+
+
+def current_run_id() -> str:
+    """The run the current tool call belongs to; only valid inside a tool call."""
+    run_id = _current_run_id.get()
+    if run_id is None:
+        raise RuntimeError("current_run_id() was used outside a tool call.")
+    return run_id
 
 
 class ToolError(Exception):
@@ -47,6 +62,9 @@ class Tool(BaseModel):
     # For write tools: a one-line description of a call for the owner to approve, e.g.
     # "Save a note: buy milk". Without it, the tool name and arguments are shown.
     approval_summary: Callable[[Any], str] | None = None
+    # For write tools: a picture of what the call will act on (e.g. a screenshot with the
+    # button marked), sent with the approval request.
+    approval_preview: PreviewFunction | None = None
 
 
 class ToolResult(BaseModel):
@@ -95,6 +113,23 @@ class ToolRegistry:
         details = ", ".join(f"{key}: {value}" for key, value in arguments.items())
         return f"{name} ({details})" if details else name
 
+    async def preview_call(
+        self, run_id: str, name: str, arguments: dict[str, object]
+    ) -> bytes | None:
+        """A picture of what a call will act on, or None if the tool has none or it failed."""
+        tool = self.find(name)
+        if tool is None or tool.approval_preview is None:
+            return None
+        token = _current_run_id.set(run_id)
+        try:
+            return await tool.approval_preview(tool.input_model.model_validate(arguments))
+        except (ValidationError, ToolError) as error:
+            # The approval still goes out, just without a picture.
+            logger.warning("tool_preview_failed", run_id=run_id, tool=name, error=str(error))
+            return None
+        finally:
+            _current_run_id.reset(token)
+
     async def record_rejection(
         self, run_id: str, name: str, arguments: dict[str, object]
     ) -> ToolResult:
@@ -107,7 +142,11 @@ class ToolRegistry:
     async def call(self, run_id: str, name: str, arguments: dict[str, object]) -> ToolResult:
         """Check the input, run the tool, and record the call in the audit log."""
         started = time.perf_counter()
-        result = await self._run(name, arguments)
+        token = _current_run_id.set(run_id)
+        try:
+            result = await self._run(name, arguments)
+        finally:
+            _current_run_id.reset(token)
         duration_ms = round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
         await self._audit(run_id, name, arguments, result, duration_ms)
         logger.info(

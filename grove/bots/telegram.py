@@ -7,7 +7,7 @@ so Grove needs no public URL.
 import html
 import re
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, MessageLimit, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -268,15 +268,23 @@ class TelegramBot:
         try:
             approval = await self._chat_service.decide(int(approval_id), answer == APPROVE_ANSWER)
         except ApprovalNotPendingError as error:
-            await query.edit_message_text(f"{query.message.text}\n\n{error}")
+            old_text = query.message.caption if query.message.photo else query.message.text
+            await self._replace_prompt(query, f"{old_text}\n\n{error}")
             return
         outcome = APPROVED_LABEL if answer == APPROVE_ANSWER else REJECTED_LABEL
         # The buttons are removed, so the message shows what was decided.
-        await query.edit_message_text(
-            DECIDED_TEMPLATE.format(summary=approval.summary, outcome=outcome)
+        await self._replace_prompt(
+            query, DECIDED_TEMPLATE.format(summary=approval.summary, outcome=outcome)
         )
         await query.message.chat.send_action(ChatAction.TYPING)
         await self._send_reply(query.message, await self._chat_service.continue_after(approval))
+
+    async def _replace_prompt(self, query: CallbackQuery, text: str) -> None:
+        """Replace an approval prompt's words (and drop its buttons); photos have a caption."""
+        if query.message.photo:
+            await query.edit_message_caption(caption=text)
+            return
+        await query.edit_message_text(text)
 
     async def _send_reply(self, message: Message, reply: ChatReply) -> None:
         """Send Grove's text, then one Approve/Reject prompt per action it wants to take."""
@@ -301,9 +309,12 @@ class TelegramBot:
                 ]
             ]
         )
-        await message.reply_text(
-            APPROVAL_PROMPT.format(summary=request.summary), reply_markup=buttons
-        )
+        prompt = APPROVAL_PROMPT.format(summary=request.summary)
+        if request.preview is None:
+            await message.reply_text(prompt, reply_markup=buttons)
+            return
+        # The screenshot shows exactly what will be clicked or typed into, marked in red.
+        await message.reply_photo(request.preview, caption=prompt, reply_markup=buttons)
 
     async def _send_formatted(self, message: Message, text: str) -> None:
         """Send text with bold, code, and bullets shown properly; plain text if that fails."""

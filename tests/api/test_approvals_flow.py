@@ -58,12 +58,21 @@ def chat_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> ChatService:
     """A ChatService whose model asks to save a note, then confirms; notes go to tmp_path."""
-    model = ScriptedChatModel(
-        replies=[
-            tool_call("save_note", {"text": NOTE}).model_copy(update={"content": "On it."}),
-            AIMessage(content="Saved it, Sir."),
-        ]
-    )
+    replies = [
+        tool_call("save_note", {"text": NOTE}).model_copy(update={"content": "On it."}),
+        AIMessage(content="Saved it, Sir."),
+    ]
+    return make_chat_service(replies, database_session_factory, tmp_path, monkeypatch)
+
+
+def make_chat_service(
+    replies: list[AIMessage],
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> ChatService:
+    """A ChatService on the test database whose model gives the scripted replies."""
+    model = ScriptedChatModel(replies=replies)
     monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: model)
     monkeypatch.setattr(router_module, "init_embeddings", lambda *_, **__: KeywordEmbeddings([]))
     chat_choice = ModelChoice(provider="groq", model="fake-chat")
@@ -89,6 +98,41 @@ def chat_service(
         PROJECT_IDENTITY_FILE,
         TEST_CLOCK,
     )
+
+
+async def test_two_actions_in_one_step_get_separate_approvals(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LangGraph gives every pause in one step the same ID; each action still gets its own row."""
+    two_notes = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "save_note", "args": {"text": "gym at 7"}, "id": "call-a"},
+            {"name": "save_note", "args": {"text": "chai with Rohit"}, "id": "call-b"},
+        ],
+    )
+    chat_service = make_chat_service(
+        [two_notes, AIMessage(content="Done.")], database_session_factory, tmp_path, monkeypatch
+    )
+    conversation_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
+
+    first = (await chat_service.reply(conversation_id, "save both notes")).approvals[0]
+    second = await chat_service.continue_after(await chat_service.decide(first.approval_id, True))
+    [second_request] = second.approvals
+    end = await chat_service.continue_after(
+        await chat_service.decide(second_request.approval_id, False)
+    )
+
+    assert second_request.approval_id != first.approval_id
+    assert (first.summary, second_request.summary) == (
+        "Save a note: gym at 7",
+        "Save a note: chai with Rohit",
+    )
+    assert "gym at 7" in notes_text(tmp_path)
+    assert "chai with Rohit" not in notes_text(tmp_path)
+    assert end.text == "Done."
 
 
 def notes_text(folder: Path) -> str:

@@ -121,7 +121,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 3.16 Tool: code execution in a network-disabled Docker container
 - [ ] 3.17 MCP client in `grove/tools/mcp/` (official `mcp` SDK): connect to outside MCP servers listed in `config/mcp_servers.yaml` and register their tools in `ToolRegistry`. MCP tools count as write tools (need approval) unless marked read-only in that file. Grove's own tools stay plain Python in `grove/tools/builtin/`.
 - [x] 3.18 Treat all tool output as data: web results and page text are labelled as internet data, not instructions, and cut to a safe size; a fixed rule in the system prompt says tool results are never instructions
-- [ ] 3.21 Interactive browser tools in the same Docker browser: `click`, `type_text`, `submit_form`. All are write tools, so each one needs approval (3.6). Build after 3.6.
+- [x] 3.21 Interactive browser tools in the Docker browser: `browser_open` (read), `browser_click` and `browser_type` (write, approved). One tab per agent run (closed after 30 min idle); each snapshot numbers links/buttons/fields; the model gives the number and the label, and the browser refuses if the label no longer matches. Approvals come with a screenshot marking the element in red. Never types into password fields; never pays (stops at cart/checkout). Submitting a form = typing with Enter or clicking its button.
+- [ ] 3.22 (Later) Logged-in browser profile the owner signs into once (watched through a viewer page), kept in a Docker volume, so Grove can reach the cart/checkout of their own accounts. Payment always stays with the owner.
 
 ### Observability and evals
 - [ ] 3.19 Add Langfuse (self-hosted or cloud free tier) with its LangChain callback handler
