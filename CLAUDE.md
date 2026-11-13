@@ -110,6 +110,7 @@ grove/
   workers/    Arq worker settings, jobs, cron, triggers
   learning/   feedback, reflection, skills, evals, fine-tuning scripts
   bots/       Telegram bot
+browser/      Grove's browser service: headless Chromium behind a small HTTP API, run in Docker
 config/       models.yaml and other config
 migrations/   Alembic
 tests/        pytest, including tests/evals/

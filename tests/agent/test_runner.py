@@ -16,7 +16,13 @@ from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.registry import Tool, ToolRegistry
-from tests.fakes import TEST_CLOCK, TEST_SEARCH_REGION, ScriptedChatModel, tool_call
+from tests.fakes import (
+    TEST_BROWSER_URL,
+    TEST_CLOCK,
+    TEST_SEARCH_REGION,
+    ScriptedChatModel,
+    tool_call,
+)
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 QUESTION = [ChatTurn(role=MessageRole.USER, content="What time is it?")]
@@ -41,7 +47,9 @@ def make_router(model: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch) -> Mo
 @pytest.fixture
 def tool_registry(database_session_factory: async_sessionmaker[AsyncSession]) -> ToolRegistry:
     """Grove's real tools (the time tool), logging to the test database."""
-    return build_tool_registry(database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION)
+    return build_tool_registry(
+        database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION, TEST_BROWSER_URL
+    )
 
 
 async def run_agent(runner: AgentRunner, run_id: str = "test-run") -> str:

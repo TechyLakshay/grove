@@ -17,6 +17,8 @@ TEST_TIMEZONE = ZoneInfo("Asia/Kolkata")
 TEST_NOW = datetime(2026, 11, 12, 21, 0, tzinfo=TEST_TIMEZONE)
 TEST_CLOCK = Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
 TEST_SEARCH_REGION = "wt-wt"
+# Never reached in tests: they replace the browser service with a fake.
+TEST_BROWSER_URL = "http://browser.invalid"
 
 # Keeps every vector non-zero; cosine similarity is undefined for an all-zero vector.
 BASELINE_VALUE = 0.01

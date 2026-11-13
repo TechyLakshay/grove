@@ -34,6 +34,27 @@ services:
       timeout: 5s
       retries: 10
 
+  # Headless Chromium for web pages that need JavaScript (see browser/service.py).
+  browser:
+    build: ./browser
+    restart: unless-stopped
+    # Its own network: pages opened here reach the internet, but never Postgres or Redis.
+    networks:
+      - browser
+    ports:
+      - "127.0.0.1:${BROWSER_PORT:-3010}:3010"
+    # Chromium needs more shared memory than Docker's 64 MB default, or pages crash.
+    shm_size: "1gb"
+    mem_limit: "1g"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3010/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+networks:
+  browser:
+
 volumes:
   postgres_data:
   redis_data:

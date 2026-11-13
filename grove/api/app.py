@@ -95,7 +95,9 @@ async def build_services(
     task_service = TaskService(session_factory, clock)
     agent_runner = AgentRunner(
         model_router,
-        build_tool_registry(session_factory, clock, settings.search_region),
+        build_tool_registry(
+            session_factory, clock, settings.search_region, settings.browser_service_url
+        ),
         checkpointer,
     )
     chat_service = ChatService(
@@ -111,11 +113,14 @@ async def build_services(
 
 
 def build_tool_registry(
-    session_factory: async_sessionmaker[AsyncSession], clock: Clock, search_region: str
+    session_factory: async_sessionmaker[AsyncSession],
+    clock: Clock,
+    search_region: str,
+    browser_service_url: str,
 ) -> ToolRegistry:
     """Create the registry with every tool Grove's agent may use."""
     registry = ToolRegistry(session_factory)
-    for tool in [*build_basic_tools(clock), *build_web_tools(search_region)]:
+    for tool in [*build_basic_tools(clock), *build_web_tools(search_region, browser_service_url)]:
         registry.register(tool)
     return registry
 

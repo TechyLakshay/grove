@@ -13,6 +13,7 @@ dependencies = [
     "dateparser>=1.5.0",
     "ddgs>=9.16.1",
     "fastapi>=0.162.0",
+    "httpx>=0.28.1",
     "langchain>=1.4.7",
     "langgraph>=1.2.18",
     "langgraph-checkpoint-postgres>=3.2.0",
@@ -24,6 +25,7 @@ dependencies = [
     "pyyaml>=6.0.3",
     "sqlalchemy[asyncio]>=2.1.6",
     "structlog>=26.1.0",
+    "trafilatura>=2.3.1",
     "tzdata>=2026.6",
     "uvicorn[standard]>=0.54.0",
 ]

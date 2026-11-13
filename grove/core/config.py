@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     timezone: str = "UTC"
     # Where web search results should come from, e.g. "in-en" (India) or "wt-wt" (no region).
     search_region: str = "wt-wt"
+    # Grove's browser service (browser/ in Docker) for pages that need JavaScript.
+    browser_service_url: str = "http://127.0.0.1:3010"
 
     postgres_user: str = "grove"
     postgres_password: SecretStr

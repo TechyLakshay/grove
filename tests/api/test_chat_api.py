@@ -28,7 +28,13 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
-from tests.fakes import TEST_CLOCK, TEST_NOW, TEST_SEARCH_REGION, KeywordEmbeddings
+from tests.fakes import (
+    TEST_BROWSER_URL,
+    TEST_CLOCK,
+    TEST_NOW,
+    TEST_SEARCH_REGION,
+    KeywordEmbeddings,
+)
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
@@ -125,7 +131,9 @@ def chat_service(
     )
     agent_runner = AgentRunner(
         model_router,
-        build_tool_registry(database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION),
+        build_tool_registry(
+            database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION, TEST_BROWSER_URL
+        ),
         InMemorySaver(),
     )
     return ChatService(
