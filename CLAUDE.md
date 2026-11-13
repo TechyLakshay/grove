@@ -106,7 +106,7 @@ grove/
   models/     ModelRouter, provider adapters, cost tracking    (LangChain lives here)
   agent/      LangGraph graphs, nodes, AgentRunner               (LangGraph lives here)
   memory/     MemoryService, extraction, retrieval, preferences
-  tools/      ToolRegistry, tool definitions, MCP servers
+  tools/      ToolRegistry (registry.py); builtin/ = our own tools; mcp/ = tools from MCP servers
   workers/    Arq worker settings, jobs, cron, triggers
   learning/   feedback, reflection, skills, evals, fine-tuning scripts
   bots/       Telegram bot

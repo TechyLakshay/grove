@@ -12,10 +12,12 @@ import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from grove.api.app import create_app
+from grove.agent.runner import AgentRunner
+from grove.api.app import build_tool_registry, create_app
 from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
 from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
@@ -26,7 +28,7 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
-from tests.fakes import TEST_CLOCK, TEST_NOW, KeywordEmbeddings
+from tests.fakes import TEST_CLOCK, TEST_NOW, TEST_SEARCH_REGION, KeywordEmbeddings
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
@@ -40,6 +42,10 @@ class EchoChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         """Name LangChain uses for this model type."""
         return "echo"
+
+    def bind_tools(self, tools: Sequence[object], **_: object) -> "EchoChatModel":
+        """Accept tools like a real model; the echo model never calls them."""
+        return self
 
     def _reply_words(self, messages: list[BaseMessage]) -> list[str]:
         """The reply, split into words."""
@@ -117,9 +123,14 @@ def chat_service(
     memory_service = MemoryService(
         database_session_factory, model_router, UserFile(tmp_path), TEST_CLOCK
     )
+    agent_runner = AgentRunner(
+        model_router,
+        build_tool_registry(database_session_factory, TEST_CLOCK, TEST_SEARCH_REGION),
+        InMemorySaver(),
+    )
     return ChatService(
         ConversationStore(database_session_factory),
-        model_router,
+        agent_runner,
         memory_service,
         TaskService(database_session_factory, TEST_CLOCK),
         extractor,

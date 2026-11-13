@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 
 import pytest
 from alembic import command
@@ -18,6 +18,13 @@ TEST_DATABASE_NAME = "grove_test"
 # Postgres always has this database, so we can connect to it to create the test database.
 ADMIN_DATABASE_NAME = "postgres"
 ALEMBIC_CONFIG_PATH = "alembic.ini"
+
+
+def pytest_asyncio_loop_factories(
+    config: pytest.Config, item: pytest.Item
+) -> Mapping[str, type[asyncio.AbstractEventLoop]]:
+    """Run async tests on the selector loop, like the app, because psycopg needs it on Windows."""
+    return {"selector": asyncio.SelectorEventLoop}
 
 
 @pytest.fixture(autouse=True)
@@ -88,3 +95,11 @@ async def database_session(
     """An open session on the test database."""
     async with database_session_factory() as session:
         yield session
+
+
+@pytest.fixture
+def test_checkpointer_url(test_database_url: str) -> str:
+    """The test database as a URL for LangGraph's checkpointer."""
+    return (
+        Settings().model_copy(update={"postgres_db": TEST_DATABASE_NAME}).checkpointer_database_url
+    )

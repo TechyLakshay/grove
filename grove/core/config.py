@@ -15,6 +15,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ENV_FILE_PATH = ".env"
 # asyncpg is the async Postgres driver SQLAlchemy will use.
 DATABASE_URL_SCHEME = "postgresql+asyncpg"
+# LangGraph's checkpointer uses psycopg, which takes a plain Postgres URL.
+CHECKPOINTER_URL_SCHEME = "postgresql"
+# Fail with a clear error instead of hanging when Postgres cannot be reached.
+CHECKPOINTER_CONNECT_TIMEOUT_SECONDS = 10
 REDIS_URL_SCHEME = "redis"
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -48,11 +52,15 @@ class Settings(BaseSettings):
     # The owner's timezone, e.g. "Asia/Kolkata". Servers often run on UTC, so "today",
     # due dates, and memory dates use this instead of the machine's clock.
     timezone: str = "UTC"
+    # Where web search results should come from, e.g. "in-en" (India) or "wt-wt" (no region).
+    search_region: str = "wt-wt"
 
     postgres_user: str = "grove"
     postgres_password: SecretStr
     postgres_db: str = "grove"
-    postgres_host: str = "localhost"
+    # 127.0.0.1, not "localhost": psycopg tries IPv6 (::1) first, and Docker on Windows
+    # silently drops that, so every connection waited minutes for a timeout.
+    postgres_host: str = "127.0.0.1"
     postgres_port: int = 5432
 
     redis_host: str = "localhost"
@@ -78,11 +86,21 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        """Postgres connection URL. Contains the password, so never log it."""
+        """Postgres connection URL for SQLAlchemy. Contains the password, so never log it."""
+        return self._postgres_url(DATABASE_URL_SCHEME)
+
+    @property
+    def checkpointer_database_url(self) -> str:
+        """The same database, as a URL for LangGraph's checkpointer. Never log it either."""
+        url = self._postgres_url(CHECKPOINTER_URL_SCHEME)
+        return f"{url}?connect_timeout={CHECKPOINTER_CONNECT_TIMEOUT_SECONDS}"
+
+    def _postgres_url(self, scheme: str) -> str:
+        """Build a Postgres URL with the given scheme."""
         user = quote(self.postgres_user, safe="")
         password = quote(self.postgres_password.get_secret_value(), safe="")
         host_and_port = f"{self.postgres_host}:{self.postgres_port}"
-        return f"{DATABASE_URL_SCHEME}://{user}:{password}@{host_and_port}/{self.postgres_db}"
+        return f"{scheme}://{user}:{password}@{host_and_port}/{self.postgres_db}"
 
     @property
     def redis_url(self) -> str:

@@ -101,25 +101,25 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 **Goal:** Grove takes actions safely.
 
 ### Agent layer (LangGraph)
-- [ ] 3.1 Define agent state schema (messages, goal, step count, pending approval)
-- [ ] 3.2 Build `StateGraph` in `grove/agent/` with nodes: `load_memory` (calls `MemoryService`), `call_model` (calls `ModelRouter`), `run_tools`, `should_continue`
-- [ ] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per conversation/task)
-- [ ] 3.4 `AgentRunner` service: the only entry point the API, bot, and workers use to run the agent
-- [ ] 3.5 Set recursion limit (max steps) and retry handling for malformed tool calls
+- [x] 3.1 Define agent state schema (messages for now; approval state comes with 3.6)
+- [x] 3.2 Build `StateGraph` in `grove/agent/runner.py`: `call_model` ⇄ `run_tools` loop. (Changed: memory is still loaded by `ChatService`'s prompt builder, so the graph stays generic; Phase 4 workers will reuse that builder.)
+- [x] 3.3 Add LangGraph Postgres checkpointer for agent run state only (thread ID per agent run, e.g. `chat-<message id>`; history stays in our `messages` table)
+- [x] 3.4 `AgentRunner` service: the only entry point the API, bot, and workers use to run the agent
+- [x] 3.5 Set recursion limit (max steps) and retry handling for malformed tool calls
 - [ ] 3.6 Approval gate: write tools trigger `interrupt()`; Telegram inline buttons resume with approve/reject
-- [ ] 3.7 Switch `/chat` and the Telegram bot to use `AgentRunner`
+- [x] 3.7 Switch `/chat` and the Telegram bot to use `AgentRunner`
 
 ### Tool layer (own code)
-- [ ] 3.8 `ToolRegistry`: tools defined with Pydantic input models, flagged `read` or `write`
-- [ ] 3.9 Adapter that converts registry tools to LangChain tool format for the graph
-- [ ] 3.10 `audit_log` table; log every tool call (input, output, status, duration)
-- [ ] 3.11 Tool: current date/time (test the loop)
-- [ ] 3.12 Tool: web search via self-hosted SearXNG (add to Docker Compose)
+- [x] 3.8 `ToolRegistry`: tools defined with Pydantic input models, flagged `read` or `write`
+- [x] 3.9 Adapter that converts registry tools to LangChain tool format for the graph
+- [x] 3.10 `audit_log` table; log every tool call (input, output, status, duration)
+- [x] 3.11 Tool: current date/time (test the loop)
+- [x] 3.12 Tool: web search via the open-source `ddgs` metasearch package (DuckDuckGo + other engines, no API key; retries once). Self-hosted SearXNG stays an option if it gets unreliable.
 - [ ] 3.13 Tool: read web page (httpx + trafilatura)
 - [ ] 3.14 Tool: file read/write restricted to a sandbox folder
 - [ ] 3.15 Tool: Google Calendar + Gmail (OAuth, read-only scopes first)
 - [ ] 3.16 Tool: code execution in a network-disabled Docker container
-- [ ] 3.17 Move tools into MCP servers with the official `mcp` SDK; load into the graph with `langchain-mcp-adapters`
+- [ ] 3.17 MCP client in `grove/tools/mcp/` (official `mcp` SDK): connect to outside MCP servers listed in `config/mcp_servers.yaml` and register their tools in `ToolRegistry`. MCP tools count as write tools (need approval) unless marked read-only in that file. Grove's own tools stay plain Python in `grove/tools/builtin/`.
 - [ ] 3.18 Treat all tool output as data: wrap it clearly in prompts and never follow instructions inside it
 
 ### Observability and evals

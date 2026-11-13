@@ -73,6 +73,24 @@ class ModelRouter:
             self._chat_models[task_type] = self._build_task_model(task_type)
         return self._chat_models[task_type]
 
+    def get_model_with_tools(
+        self, task_type: TaskType, tool_schemas: Sequence[dict[str, object]]
+    ) -> ChatModel:
+        """Return a new chat model for a task type that can call the given tools."""
+        if task_type == TaskType.EMBEDDING:
+            raise WrongTaskTypeError("The embedding task has no chat model.")
+        choice = self._models_config.tasks[task_type]
+        # Tools are bound to each model before adding fallbacks: a model wrapped with
+        # fallbacks cannot have tools bound to it afterwards.
+        main_model = self._build_chat_model(choice).bind_tools(list(tool_schemas))
+        if not choice.fallbacks:
+            return main_model
+        fallback_models = [
+            self._build_chat_model(fallback).bind_tools(list(tool_schemas))
+            for fallback in choice.fallbacks
+        ]
+        return main_model.with_fallbacks(fallback_models)
+
     async def stream_reply(
         self, task_type: TaskType, turns: Sequence[ChatTurn]
     ) -> AsyncIterator[str]:

@@ -11,12 +11,14 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
+    Integer,
     MetaData,
     String,
     Text,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -31,6 +33,8 @@ DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
 MAX_TASK_TITLE_LENGTH = 300
 MAX_DUE_LENGTH = 100
+MAX_TOOL_NAME_LENGTH = 100
+MAX_RUN_ID_LENGTH = 100
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -192,6 +196,38 @@ class Task(Base):
     created_at: Mapped[CreatedAt]
     updated_at: Mapped[UpdatedAt]
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ToolAccess(StrEnum):
+    """Whether a tool only looks at things or changes something in the world."""
+
+    READ = "read"
+    # Write tools (send, delete, buy) will always need the owner's approval first.
+    WRITE = "write"
+
+
+class ToolCallStatus(StrEnum):
+    """How a tool call ended."""
+
+    OK = "ok"
+    ERROR = "error"
+
+
+class AuditLogEntry(Base):
+    """One tool call: what was asked, what came back, and how long it took. Never edited."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # The agent run (LangGraph thread ID) that made the call, to see all steps of one run.
+    run_id: Mapped[str] = mapped_column(String(MAX_RUN_ID_LENGTH), index=True)
+    tool_name: Mapped[str] = mapped_column(String(MAX_TOOL_NAME_LENGTH))
+    access: Mapped[ToolAccess] = mapped_column(enum_column(ToolAccess))
+    arguments: Mapped[dict[str, object]] = mapped_column(JSONB)
+    output: Mapped[str] = mapped_column(Text)
+    status: Mapped[ToolCallStatus] = mapped_column(enum_column(ToolCallStatus))
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[CreatedAt]
 
 
 def create_database_engine(database_url: str) -> AsyncEngine:

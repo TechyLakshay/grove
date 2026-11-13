@@ -1,0 +1,136 @@
+"""ToolRegistry: the tools Grove's agent may use. Every call is checked and written to audit_log.
+
+A tool is our own definition (name, description, Pydantic input, read or write access, and an
+async function). The agent layer turns these into the format the model needs.
+"""
+
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from grove.core.database import AuditLogEntry, ToolAccess, ToolCallStatus
+from grove.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+# Model-facing names: short, lowercase, and the same rules every provider accepts.
+TOOL_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
+MILLISECONDS_PER_SECOND = 1000
+
+# Takes the validated input model and returns text for the model to read.
+ToolFunction = Callable[[Any], Awaitable[str]]
+
+
+class ToolError(Exception):
+    """A tool could not do its job, e.g. a web page did not load. The model is told why."""
+
+
+class DuplicateToolError(Exception):
+    """Two tools were registered with the same name."""
+
+
+class Tool(BaseModel):
+    """One action Grove's agent can take."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    name: str = Field(pattern=TOOL_NAME_PATTERN)
+    # The model reads this to decide when to use the tool, so say clearly what it is for.
+    description: str = Field(min_length=1)
+    input_model: type[BaseModel]
+    access: ToolAccess
+    run: ToolFunction
+
+
+class ToolResult(BaseModel):
+    """What a tool call returned, as text for the model."""
+
+    output: str
+    status: ToolCallStatus
+
+
+def tool_error(message: str) -> ToolResult:
+    """A failed call, explained so the model can fix its call or tell the owner."""
+    return ToolResult(output=f"Error: {message}", status=ToolCallStatus.ERROR)
+
+
+class ToolRegistry:
+    """Holds the tools and is the only way to call them, so no call skips the audit log."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        """Use the given database for the audit log."""
+        self._session_factory = session_factory
+        self._tools: dict[str, Tool] = {}
+
+    def register(self, tool: Tool) -> None:
+        """Add a tool."""
+        if tool.name in self._tools:
+            raise DuplicateToolError(f"A tool named {tool.name!r} is already registered.")
+        self._tools[tool.name] = tool
+
+    def tools(self) -> list[Tool]:
+        """Return all registered tools."""
+        return list(self._tools.values())
+
+    def find(self, name: str) -> Tool | None:
+        """Return the tool with this name, if there is one."""
+        return self._tools.get(name)
+
+    async def call(self, run_id: str, name: str, arguments: dict[str, object]) -> ToolResult:
+        """Check the input, run the tool, and record the call in the audit log."""
+        started = time.perf_counter()
+        result = await self._run(name, arguments)
+        duration_ms = round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
+        await self._audit(run_id, name, arguments, result, duration_ms)
+        logger.info(
+            "tool_called",
+            run_id=run_id,
+            tool=name,
+            status=result.status,
+            duration_ms=duration_ms,
+        )
+        return result
+
+    async def _run(self, name: str, arguments: dict[str, object]) -> ToolResult:
+        """Run one tool, turning expected problems into errors the model can read."""
+        tool = self.find(name)
+        if tool is None:
+            available = ", ".join(self._tools) or "none"
+            return tool_error(f"there is no tool named {name!r}. Available tools: {available}.")
+        try:
+            tool_input = tool.input_model.model_validate(arguments)
+        except ValidationError as error:
+            return tool_error(f"invalid input for {name}: {error}")
+        try:
+            output = await tool.run(tool_input)
+        except ToolError as error:
+            return tool_error(str(error))
+        return ToolResult(output=output, status=ToolCallStatus.OK)
+
+    async def _audit(
+        self,
+        run_id: str,
+        name: str,
+        arguments: dict[str, object],
+        result: ToolResult,
+        duration_ms: int,
+    ) -> None:
+        """Write one row to the audit log."""
+        tool = self.find(name)
+        # An unknown tool did nothing, so it is logged as a read.
+        access = tool.access if tool is not None else ToolAccess.READ
+        entry = AuditLogEntry(
+            run_id=run_id,
+            tool_name=name,
+            access=access,
+            arguments=arguments,
+            output=result.output,
+            status=result.status,
+            duration_ms=duration_ms,
+        )
+        async with self._session_factory() as session:
+            session.add(entry)
+            await session.commit()

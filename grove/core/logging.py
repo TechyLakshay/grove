@@ -9,9 +9,10 @@ from structlog.typing import FilteringBoundLogger, Processor
 from grove.core.config import AppEnvironment, LogLevel
 
 TIMESTAMP_FORMAT = "iso"
-# These libraries log full request URLs, and Telegram puts the bot token in the URL,
-# so they stay at WARNING even when Grove runs at DEBUG.
-SECRET_LEAKING_LOGGERS = ("httpx", "httpcore", "telegram")
+# LOG_LEVEL is for Grove's own logs only. At DEBUG, libraries print whole requests: the OpenAI
+# and Groq clients log every prompt (the owner's personal data) and httpx logs Telegram URLs
+# (which hold the bot token). So libraries only ever show warnings and errors.
+LIBRARY_LOG_LEVEL = logging.WARNING
 
 
 def configure_logging(log_level: LogLevel, environment: AppEnvironment) -> None:
@@ -24,10 +25,11 @@ def configure_logging(log_level: LogLevel, environment: AppEnvironment) -> None:
         logger_factory=structlog.PrintLoggerFactory(),
         cache_logger_on_first_use=True,
     )
-    # Libraries like uvicorn and SQLAlchemy use the standard logging module.
-    logging.basicConfig(format="%(message)s", stream=sys.stdout, level=level_number, force=True)
-    for logger_name in SECRET_LEAKING_LOGGERS:
-        logging.getLogger(logger_name).setLevel(logging.WARNING)
+    # Libraries use the standard logging module; Grove's own logs go through structlog above.
+    # (uvicorn has its own handlers, so its startup lines still show.)
+    logging.basicConfig(
+        format="%(message)s", stream=sys.stdout, level=LIBRARY_LOG_LEVEL, force=True
+    )
 
 
 def build_processors(environment: AppEnvironment) -> list[Processor]:

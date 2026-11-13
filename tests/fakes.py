@@ -1,9 +1,13 @@
 """Fake models shared by several test files, so tests never call a paid API."""
 
+from collections.abc import Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from langchain_core.embeddings import Embeddings
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 
 from grove.core.config import Clock
 from grove.core.database import EMBEDDING_DIMENSIONS
@@ -12,6 +16,7 @@ from grove.core.database import EMBEDDING_DIMENSIONS
 TEST_TIMEZONE = ZoneInfo("Asia/Kolkata")
 TEST_NOW = datetime(2026, 11, 12, 21, 0, tzinfo=TEST_TIMEZONE)
 TEST_CLOCK = Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
+TEST_SEARCH_REGION = "wt-wt"
 
 # Keeps every vector non-zero; cosine similarity is undefined for an all-zero vector.
 BASELINE_VALUE = 0.01
@@ -38,3 +43,31 @@ class KeywordEmbeddings(Embeddings):
             if word in lowered:
                 vector[position] = 1.0
         return vector
+
+
+class ScriptedChatModel(BaseChatModel):
+    """Fake chat model that gives prepared replies in order, e.g. a tool call, then an answer."""
+
+    replies: list[AIMessage]
+    # Every list of messages the model was called with, to check what it was shown.
+    calls: list[list[BaseMessage]] = []
+
+    @property
+    def _llm_type(self) -> str:
+        """Name LangChain uses for this model type."""
+        return "scripted"
+
+    def bind_tools(self, tools: Sequence[object], **_: object) -> "ScriptedChatModel":
+        """Accept tools like a real model; the script already decides what to call."""
+        return self
+
+    def _generate(self, messages: list[BaseMessage], *_: object, **__: object) -> ChatResult:
+        """Return the next prepared reply."""
+        self.calls.append(list(messages))
+        reply = self.replies[len(self.calls) - 1]
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+def tool_call(name: str, arguments: dict[str, object], call_id: str = "call-1") -> AIMessage:
+    """A model reply that asks for one tool call."""
+    return AIMessage(content="", tool_calls=[{"name": name, "args": arguments, "id": call_id}])
