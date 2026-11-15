@@ -1,6 +1,7 @@
 # Grove's data model: to-dos, schedules, memories (redesign plan)
 
-Status: **proposal**, nothing built yet. Written 15 Nov 2026 after a real chat went wrong.
+Status: **agreed** (decisions in section 8), not built yet. Written 15 Nov 2026 after a real
+chat went wrong. Tracked as task 4.2a in `TASKS.md`.
 
 ---
 
@@ -186,11 +187,11 @@ the overloaded `tasks` table.
 
 ---
 
-## 8. Open decisions
+## 8. Decisions (owner, 15 Nov 2026)
 
-1. **Should Grove still notice to-dos by itself?** ("I have to finish the demo by Friday" with no
-   "add"). Recommended: yes, but through the `add_todo` **tool** in the visible reply, not the
-   background extractor, so the owner sees "Added to your to-dos: Finish the demo (Fri)".
-2. **Events in memory** ("Owner had an interview on 3 Nov"): keep (useful for "how did the
-   interview go?") but they stay out of the prompt after 30 days, as now.
-3. **Conversation gap**: 6 hours, or "new day at 4 AM"?
+1. **Grove notices to-dos by itself**, visibly: "I have to finish the demo by Friday" → the
+   model calls `add_todo` in the reply and says "Added to your to-dos: Finish the demo (Fri)".
+   The background extractor never touches to-dos.
+2. **Event memories stay** ("Owner had an interview on 3 Nov"), searchable, and out of the
+   prompt after 30 days. Plans are never memories; they are to-dos or nothing.
+3. **Conversation gap: 6 hours** without a message starts a fresh conversation.
