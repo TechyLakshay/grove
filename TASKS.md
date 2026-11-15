@@ -138,16 +138,20 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 ## Phase 4 — Always-on background work (2–3 weeks)
 
+(Decided: cost cap (1.7) and Langfuse (3.19) come after Phase 4.)
+
 **Goal:** Grove works while you're away.
 
-- [ ] 4.1 Set up Arq worker (`grove/workers/`) using existing Redis; add worker to Docker Compose
+- [x] 4.1 Arq worker (`grove/workers/worker.py`, run with `uv run grove-worker`) using the existing Redis; cron times in the owner's timezone. (Docker Compose service comes with 6.2, deployment.)
+- [x] 4.1b Reminders: `set_reminder` tool (internal access: no approval, exact time confirmed back) and a job every minute that claims due tasks once (`tasks.reminded_at`) and messages the owner on Telegram; reminders more than 6 h late are skipped. Messages are saved to the Telegram conversation so replies have context. Time parsing now handles Hinglish ("kal subah 7 baje"), "tonight 10pm", and refuses past times.
+- [x] 4.1c Scheduled actions: `schedule_action` tool ("send me a joke at 5:19", "tomorrow 7am tell me the weather"). The task keeps an `instruction`; when due, the worker runs it through the same agent and tools as chat and sends the result (text, screenshots, approval buttons, which the server's bot handles). Write actions still need approval. Times like "5.19 pm" and "9:30 baje" now parse. Telegram: `/reminders` and `/schedules` list what is coming (soonest first, `/drop <n>` cancels); `/tasks` shows only the owner's to-dos.
 - [ ] 4.2 Move memory extraction from Phase 2 into an Arq job
 - [ ] 4.3 Extend the `tasks` table for background work: statuses (running/failed/paused), plan, schedule, LangGraph thread_id, last_run, result
 - [ ] 4.4 Extend `TaskService`: pause and resume tasks Grove works on; Telegram commands for each
 - [ ] 4.5 Worker job that runs a task through `AgentRunner`
 - [ ] 4.6 Crash recovery: on worker start, resume interrupted tasks from their LangGraph checkpoint
 - [ ] 4.7 Idempotency keys on all write actions
-- [ ] 4.8 Arq cron jobs for recurring routines (e.g. morning briefing)
+- [x] 4.8 Morning brief cron job (`MORNING_BRIEF_HOUR`, default 8:00 owner time): what is due today and overdue, one focus. More routines later.
 - [ ] 4.9 Trigger: Gmail polling every N minutes
 - [ ] 4.10 Trigger: watchdog folder watcher
 - [ ] 4.11 Trigger: `/webhook` endpoint (with a secret token)
@@ -177,16 +181,46 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 ---
 
-## Phase 6 — Polish and publish (2–3 weeks)
+## Phase 6 — Deployment: always on (1–2 weeks)
 
-- [ ] 6.1 README: pitch, features, architecture diagram, setup, choosing/switching providers, screenshots
-- [ ] 6.2 One-command `docker compose up` for the full stack
-- [ ] 6.3 Streamlit dashboard: tasks, memories, preferences, costs, audit log, eval scores
-- [ ] 6.3b (Later) Canvas: let Grove draw live views (task boards, charts, forms) in its own web interface. Parked until Grove has a UI beyond Telegram.
-- [ ] 6.4 Two-minute demo video or GIF
-- [ ] 6.5 (Optional) Voice: faster-whisper (speech-to-text) + Piper (text-to-speech) via Telegram voice notes
-- [ ] 6.6 CONTRIBUTING.md, issue templates, changelog
-- [ ] 6.7 Publish `grove-agent` v0.1.0 to PyPI and tag a GitHub release
+**Goal:** Grove runs 24/7 on a machine that is not the owner's laptop, survives reboots, and is
+safe to leave running.
+
+### Packaging
+- [ ] 6.1 `Dockerfile` for Grove: one image (uv, Python 3.11+), two commands: `grove` (server + Telegram bot) and `grove-worker`
+- [ ] 6.2 One-command `docker compose up` for the full stack: postgres, redis, browser, grove, worker. Healthchecks, `restart: unless-stopped`, named volumes for Postgres, `grove_data/`, and browser profiles
+- [ ] 6.3 Migrations run on start (`alembic upgrade head` before the server starts), so an update never needs a manual step
+
+### Where it runs
+- [ ] 6.4 Pick the host and write down why: home mini PC / old laptop vs a small VPS (needs ~4 GB RAM because of the browser). Note cost, uptime, and that a home IP looks less "bot-like" to sites like Amazon
+- [ ] 6.5 Production settings: `APP_ENV=production`, `.env` only on the server (file readable only by its user), Postgres, Redis, and the browser API on the internal Docker network only, no ports open to the internet
+- [ ] 6.6 Private remote access with Tailscale: the API, the noVNC viewer (for `/signin`), and SSH reachable only from the owner's devices. Telegram keeps using polling, so no public URL is needed
+
+### Staying healthy
+- [ ] 6.7 `/health` checks Postgres and Redis (not just "ok"); the worker writes a heartbeat to Redis every minute
+- [ ] 6.8 Watchdog: if the worker heartbeat stops or a job keeps failing, the owner gets a Telegram alert
+- [ ] 6.9 Logs: JSON logs in production, Docker log rotation so the disk never fills up
+- [ ] 6.10 Backups (2.6.5) run on the server every night and a copy goes off the machine (e.g. encrypted to cloud storage); one restore tested on a fresh machine
+
+### Shipping updates
+- [ ] 6.11 GitHub Actions: ruff + tests on every push; on `main`, build the image and push it to GitHub Container Registry
+- [ ] 6.12 Deploy script: back up, `docker compose pull && docker compose up -d`, check `/health`, and roll back to the previous image if it fails
+- [ ] 6.13 `docs/deploy.md`: setting up a new server from zero, updating, restoring a backup, rotating API keys
+
+**Done when:** the laptop is off, a reminder still arrives on time, the morning brief comes at 8:00,
+and Grove comes back by itself after the server reboots.
+
+---
+
+## Phase 7 — Polish and publish (2–3 weeks)
+
+- [ ] 7.1 README: pitch, features, architecture diagram, setup (links to `docs/deploy.md`), choosing/switching providers, screenshots
+- [ ] 7.2 Streamlit dashboard: tasks, memories, preferences, costs, audit log, eval scores
+- [ ] 7.2b (Later) Canvas: let Grove draw live views (task boards, charts, forms) in its own web interface. Parked until Grove has a UI beyond Telegram.
+- [ ] 7.3 Two-minute demo video or GIF
+- [ ] 7.4 (Optional) Voice: faster-whisper (speech-to-text) + Piper (text-to-speech) via Telegram voice notes
+- [ ] 7.5 CONTRIBUTING.md, issue templates, changelog
+- [ ] 7.6 Publish `grove-agent` v0.1.0 to PyPI and tag a GitHub release
 
 ---
 

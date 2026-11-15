@@ -1,5 +1,6 @@
 """Tests for the Telegram bot, using fake Telegram updates and a fake chat service."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,16 +14,18 @@ from grove.bots.telegram import (
     FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
     NO_OPEN_TASKS_REPLY,
+    NO_REMINDERS_REPLY,
+    NO_SCHEDULES_REPLY,
     PRIVATE_BOT_REPLY,
     TELEGRAM_PIECE_LENGTH,
     TelegramBot,
     markdown_to_telegram_html,
     split_message,
 )
-from grove.core.database import Channel
+from grove.core.database import Channel, Task
 from grove.memory.preferences import Preference, PreferenceProfile
 from grove.tools.registry import Attachment
-from tests.fakes import TEST_CLOCK
+from tests.fakes import TEST_CLOCK, TEST_NOW
 
 OWNER_ID = 1001
 STRANGER_ID = 2002
@@ -120,13 +123,31 @@ class FakeMemoryService:
 
 
 class FakeTaskService:
-    """Stands in for TaskService with two open tasks."""
+    """Stands in for TaskService with two to-dos, a timed reminder, and a scheduled job."""
 
     def __init__(self) -> None:
-        """Start with two open tasks."""
+        """Start with the four open tasks."""
         self.tasks = [
-            SimpleNamespace(id=3, title="Finish the demo site", due="by Friday", due_at=None),
-            SimpleNamespace(id=4, title="Book train to Mohali", due=None, due_at=None),
+            SimpleNamespace(
+                id=3, title="Finish the demo site", due="by Friday", due_at=None, instruction=None
+            ),
+            SimpleNamespace(
+                id=4, title="Book train to Mohali", due=None, due_at=None, instruction=None
+            ),
+            Task(
+                id=6,
+                title="Joke",
+                due="kal 5.19 pm",
+                due_at=TEST_NOW + timedelta(hours=20, minutes=19),
+                instruction="Tell the owner a fresh joke.",
+            ),
+            Task(
+                id=5,
+                title="Go to the gym",
+                due="kal subah 7 baje",
+                due_at=TEST_NOW + timedelta(hours=10),
+                instruction=None,
+            ),
         ]
         self.clock = TEST_CLOCK
         self.completed: list[int] = []
@@ -349,6 +370,48 @@ async def test_tasks_command_lists_open_tasks() -> None:
     listing = sent_replies(update)[0]
     assert "#3 Finish the demo site (due: by Friday)" in listing
     assert "#4 Book train to Mohali" in listing
+    assert "#6" not in listing
+
+
+async def test_reminders_command_lists_upcoming_reminders_soonest_first() -> None:
+    """/reminders shows only timed reminders still to come, with the exact time."""
+    update = make_update(OWNER_ID, "/reminders")
+
+    await make_bot(FakeChatService()).handle_reminders(update, None)
+
+    assert sent_replies(update) == [
+        "⏰ Upcoming reminders:\n"
+        "#5 Fri 13 Nov, 07:00 AM: Go to the gym\n"
+        "Use /drop <number> to cancel one."
+    ]
+
+
+async def test_schedules_command_lists_jobs_grove_will_do() -> None:
+    """/schedules shows the scheduled jobs with what Grove will do."""
+    update = make_update(OWNER_ID, "/schedules")
+
+    await make_bot(FakeChatService()).handle_schedules(update, None)
+
+    assert sent_replies(update) == [
+        "🤖 Scheduled jobs:\n"
+        "#6 Fri 13 Nov, 05:19 PM: Tell the owner a fresh joke.\n"
+        "Use /drop <number> to cancel one."
+    ]
+
+
+async def test_empty_reminder_and_schedule_lists_say_how_to_add_one() -> None:
+    """With nothing set, both commands explain how to set one."""
+    task_service = FakeTaskService()
+    task_service.tasks = []
+    bot = make_bot(FakeChatService(), task_service=task_service)
+    reminders_update = make_update(OWNER_ID, "/reminders")
+    schedules_update = make_update(OWNER_ID, "/schedules")
+
+    await bot.handle_reminders(reminders_update, None)
+    await bot.handle_schedules(schedules_update, None)
+
+    assert sent_replies(reminders_update) == [NO_REMINDERS_REPLY]
+    assert sent_replies(schedules_update) == [NO_SCHEDULES_REPLY]
 
 
 async def test_tasks_command_with_nothing_open() -> None:

@@ -9,7 +9,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import dotenv_values
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE_PATH = ".env"
@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     logged_in_sites: str = ""
     # Where the owner watches (and signs in to) Grove's signed-in browser.
     browser_viewer_url: str = "http://localhost:6080"
+    # The worker's morning message (tasks due today, one focus), sent at this hour, owner's time.
+    morning_brief_enabled: bool = True
+    morning_brief_hour: int = Field(default=8, ge=0, le=23)
 
     @property
     def signed_in_sites(self) -> list[str]:
@@ -75,7 +78,8 @@ class Settings(BaseSettings):
     postgres_host: str = "127.0.0.1"
     postgres_port: int = 5432
 
-    redis_host: str = "localhost"
+    # 127.0.0.1 for the same reason as postgres_host: "localhost" tries IPv6 first and times out.
+    redis_host: str = "127.0.0.1"
     redis_port: int = 6379
 
     # Both optional: without a token the bot does not start; without an owner ID the bot

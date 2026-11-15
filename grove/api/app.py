@@ -33,6 +33,7 @@ from grove.models.router import ModelRouter
 from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
+from grove.tools.builtin.reminders import build_reminder_tools
 from grove.tools.builtin.web import build_web_tools
 from grove.tools.registry import ToolOutbox, ToolRegistry
 
@@ -125,8 +126,15 @@ def build_tool_registry(
 ) -> ToolRegistry:
     """Create the registry with every tool Grove's agent may use."""
     registry = ToolRegistry(session_factory)
+    conversation_store = ConversationStore(session_factory)
+
+    async def owner_id() -> int:
+        """The owner's user ID, for tools that save the owner's data."""
+        return (await conversation_store.get_or_create_owner()).id
+
     tools = [
         *build_basic_tools(clock),
+        *build_reminder_tools(TaskService(session_factory, clock), owner_id),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
         *build_browser_tools(
