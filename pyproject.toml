@@ -9,6 +9,7 @@ authors = [{ name = "Lakshay Rana" }]
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.20.1",
+    "arq>=0.28.0",
     "asyncpg>=0.32.0",
     "dateparser>=1.5.0",
     "ddgs>=9.16.1",
@@ -33,6 +34,8 @@ dependencies = [
 [project.scripts]
 # `uv run grove` starts the server with the right event loop on every platform.
 grove = "grove.api.app:run"
+# `uv run grove-worker` runs reminders and the morning brief in the background.
+grove-worker = "grove.workers.worker:run"
 
 [project.optional-dependencies]
 openai = [

@@ -21,6 +21,8 @@ Run inside the container with: uvicorn service:app --host 0.0.0.0 --port 3010
 import asyncio
 import ipaddress
 import logging
+import os
+import re
 import socket
 import time
 from collections.abc import AsyncIterator
@@ -29,7 +31,15 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Path, Request, Response
-from playwright.async_api import Browser, BrowserContext, Locator, Page, Route, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Locator,
+    Page,
+    Playwright,
+    Route,
+    async_playwright,
+)
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import BaseModel, Field, HttpUrl
@@ -56,6 +66,30 @@ SESSION_NAME_PATTERN = r"^[A-Za-z0-9_-]{1,100}$"
 PRIVATE_ADDRESS_MESSAGE = "Only public http(s) addresses can be opened."
 NO_SESSION_MESSAGE = "No page is open for this run. Open one first with browser_open."
 PASSWORD_MESSAGE = "Grove never types into password fields."
+# Sites the owner signs in to (e.g. "amazon.in"); set in .env as LOGGED_IN_SITES.
+SIGNED_IN_SITES = frozenset(
+    site.strip().lower()
+    for site in os.environ.get("LOGGED_IN_SITES", "").split(",")
+    if site.strip()
+)
+OWNER_PROFILE_DIR = "/profiles/owner"
+# Chromium's "profile in use" markers. A container that stopped abruptly leaves them behind,
+# and the next one then refuses to open the profile. Only this service uses the profile.
+PROFILE_LOCK_FILES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
+NOT_SIGNED_IN_SITE_MESSAGE = (
+    "This site is not in LOGGED_IN_SITES, so it can only be opened in a fresh browser."
+)
+# Buttons that spend money or commit to an order. Grove stops at the cart; these are the
+# owner's to press, so they are refused even if approved.
+PAYMENT_LABEL = re.compile(
+    r"\b(place (your )?order|buy now|pay now|pay ₹|proceed to (buy|pay|checkout)|"
+    r"make payment|complete (your )?(purchase|order)|confirm (and pay|order|purchase)|"
+    r"checkout|use this payment method)\b",
+    re.IGNORECASE,
+)
+PAYMENT_MESSAGE = (
+    "Payment and order buttons are for the owner only. Stop here and tell them the cart is ready."
+)
 LOG_FORMAT = "%(asctime)s %(levelname)-7s %(message)s"
 HIGHLIGHT_STYLE = "4px solid red"
 
@@ -142,6 +176,14 @@ class OpenRequest(BaseModel):
     """A page to open in a session."""
 
     url: HttpUrl
+    # Open it in the owner's signed-in browser; only allowed for SIGNED_IN_SITES.
+    signed_in: bool = False
+
+
+class ShowRequest(BaseModel):
+    """A page to show the owner in their signed-in browser, e.g. a sign-in page."""
+
+    url: HttpUrl
 
 
 class ElementRequest(BaseModel):
@@ -195,11 +237,18 @@ async def is_public_url(url: str) -> bool:
     return all(ipaddress.ip_address(address[4][0]).is_global for address in addresses)
 
 
-class PageVisit:
-    """Watches every request one page makes: counts them and blocks private addresses."""
+def is_signed_in_site(url: str) -> bool:
+    """True if the URL is on a site the owner allowed Grove to use while signed in."""
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == site or host.endswith(f".{site}") for site in SIGNED_IN_SITES)
 
-    def __init__(self) -> None:
-        """Start with nothing seen."""
+
+class PageVisit:
+    """Watches every request one page makes: counts them and blocks what is not allowed."""
+
+    def __init__(self, signed_in: bool = False) -> None:
+        """Start with nothing seen; a signed-in page may also not leave the allowed sites."""
+        self.signed_in = signed_in
         self.requests_made = 0
         self.blocked_urls: list[str] = []
 
@@ -207,6 +256,10 @@ class PageVisit:
         """Let a page load public resources only; images or scripts on local ones are blocked."""
         url = route.request.url
         self.requests_made += 1
+        if self.signed_in and self._leaves_signed_in_sites(route):
+            logger.warning("blocked_navigation_while_signed_in url=%s", url)
+            await route.abort("blockedbyclient")
+            return
         # data: and blob: URLs never leave the browser, so they are safe.
         if urlsplit(url).scheme not in NETWORK_SCHEMES or await is_public_url(url):
             await route.continue_()
@@ -215,39 +268,122 @@ class PageVisit:
         self.blocked_urls.append(url)
         await route.abort("blockedbyclient")
 
+    def _leaves_signed_in_sites(self, route: Route) -> bool:
+        """True if the tab itself would go to another site while signed in.
+
+        Images and scripts may still come from anywhere public, e.g. Amazon's image servers.
+        """
+        request = route.request
+        if not request.is_navigation_request() or request.frame.parent_frame is not None:
+            return False
+        return not is_signed_in_site(request.url)
+
 
 class Session:
     """One open tab Grove works in across several steps (one per agent run)."""
 
-    def __init__(self, name: str, context: BrowserContext, page: Page) -> None:
-        """Wrap a fresh context and its page."""
+    def __init__(self, name: str, context: BrowserContext, page: Page, signed_in: bool) -> None:
+        """Wrap a tab; a signed-in tab lives in the owner's shared, long-lived context."""
         self.name = name
         self.context = context
         self.page = page
+        self.signed_in = signed_in
         self.lock = asyncio.Lock()
         self.last_used = time.monotonic()
+
+    async def close(self) -> None:
+        """Close the tab; a fresh session's whole context goes with it."""
+        if self.signed_in:
+            await self.page.close()
+            return
+        await self.context.close()
+
+
+def remove_stale_profile_locks() -> None:
+    """Delete lock markers left by an earlier container; nothing else uses this profile."""
+    for name in PROFILE_LOCK_FILES:
+        lock = os.path.join(OWNER_PROFILE_DIR, name)
+        # They are symlinks to places that no longer exist, so lexists, not exists.
+        if os.path.lexists(lock):
+            os.remove(lock)
+            logger.info("removed_stale_profile_lock file=%s", name)
+
+
+class OwnerBrowser:
+    """The owner's signed-in Chromium: visible on the virtual screen, profile kept on disk."""
+
+    def __init__(self, playwright: Playwright) -> None:
+        """Start nothing yet; the browser opens on first use."""
+        self._playwright = playwright
+        self._context: BrowserContext | None = None
+
+    async def context(self) -> BrowserContext:
+        """The owner's browser context, opened (again) if it is not running."""
+        if self._context is None:
+            remove_stale_profile_locks()
+            # Visible on the virtual screen, so the owner can sign in and watch Grove work.
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                OWNER_PROFILE_DIR, headless=False, viewport=VIEWPORT
+            )
+            # If the owner closes the window in the viewer, start it again next time.
+            self._context.on("close", lambda _: self._forget())
+            logger.info("owner_browser_started sites=%s", sorted(SIGNED_IN_SITES))
+        return self._context
+
+    async def close(self) -> None:
+        """Close the owner's browser, saving its profile."""
+        if self._context is not None:
+            await self._context.close()
+
+    def _forget(self) -> None:
+        """Called when the owner's browser closes."""
+        self._context = None
+        logger.info("owner_browser_closed")
+
+    async def show(self, url: str) -> None:
+        """Open a page in front, in the owner's browser, e.g. a sign-in page."""
+        page = await (await self.context()).new_page()
+        await page.goto(url, timeout=PAGE_TIMEOUT_MS)
+        await page.bring_to_front()
 
 
 class Sessions:
     """The open sessions, closed when idle too long or when too many are open."""
 
-    def __init__(self, browser: Browser) -> None:
+    def __init__(self, browser: Browser, owner: OwnerBrowser) -> None:
         """Start with no sessions."""
         self._browser = browser
+        self._owner = owner
         self._sessions: dict[str, Session] = {}
 
-    async def get_or_open(self, name: str) -> Session:
-        """Return the named session, opening a new tab if there is none."""
+    async def get_or_open(self, name: str, signed_in: bool) -> Session:
+        """Return the named session, opening a new tab (signed in or fresh) if needed."""
         session = self._sessions.get(name)
+        if session is not None and session.signed_in != signed_in:
+            await self.close(name, "switched_profile")
+            session = None
         if session is None:
-            await self._make_room()
-            context = await self._browser.new_context(viewport=VIEWPORT)
-            page = await context.new_page()
-            await page.route("**/*", PageVisit().check_request)
-            session = Session(name, context, page)
-            self._sessions[name] = session
-            logger.info("session_opened name=%s open_sessions=%d", name, len(self._sessions))
+            session = await self._open(name, signed_in)
         session.last_used = time.monotonic()
+        return session
+
+    async def _open(self, name: str, signed_in: bool) -> Session:
+        """Open a new tab: in the owner's context, or in a fresh one with no cookies."""
+        await self._make_room()
+        if signed_in:
+            context = await self._owner.context()
+        else:
+            context = await self._browser.new_context(viewport=VIEWPORT)
+        page = await context.new_page()
+        await page.route("**/*", PageVisit(signed_in).check_request)
+        session = Session(name, context, page, signed_in)
+        self._sessions[name] = session
+        logger.info(
+            "session_opened name=%s signed_in=%s open_sessions=%d",
+            name,
+            signed_in,
+            len(self._sessions),
+        )
         return session
 
     def get(self, name: str) -> Session:
@@ -261,9 +397,14 @@ class Sessions:
     async def close(self, name: str, reason: str) -> None:
         """Close one session if it is open."""
         session = self._sessions.pop(name, None)
-        if session is not None:
-            await session.context.close()
-            logger.info("session_closed name=%s reason=%s", name, reason)
+        if session is None:
+            return
+        try:
+            await session.close()
+        except PlaywrightError as error:
+            # Already gone, e.g. the owner closed the window in the viewer.
+            logger.info("session_close_failed name=%s error=%s", name, error.message)
+        logger.info("session_closed name=%s reason=%s", name, reason)
 
     async def close_idle(self) -> None:
         """Close sessions nobody used for a while."""
@@ -294,11 +435,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         browser = await playwright.chromium.launch()
         app.state.browser = browser
         app.state.page_slots = asyncio.Semaphore(MAX_PAGES_AT_ONCE)
-        app.state.sessions = Sessions(browser)
+        app.state.owner = OwnerBrowser(playwright)
+        app.state.sessions = Sessions(browser, app.state.owner)
         cleanup = asyncio.create_task(close_idle_sessions_forever(app.state.sessions))
         logger.info("browser_started chromium=%s", browser.version)
         yield
         cleanup.cancel()
+        # Closed properly so Chromium writes the owner's cookies (their logins) to disk.
+        await app.state.owner.close()
         await browser.close()
 
 
@@ -444,9 +588,13 @@ async def open_in_session(
     """Open a page in the run's tab (creating the tab if needed) and snapshot it."""
     url = str(open_request.url)
     await require_public(url)
-    session = await request.app.state.sessions.get_or_open(name)
+    if open_request.signed_in and not is_signed_in_site(url):
+        logger.warning("refused_signed_in_site url=%s", url)
+        raise HTTPException(status_code=403, detail=NOT_SIGNED_IN_SITE_MESSAGE)
+    async with browser_errors("start the browser"):
+        session = await request.app.state.sessions.get_or_open(name, open_request.signed_in)
     async with session.lock, browser_errors("open the page"):
-        logger.info("session_open name=%s url=%s", name, url)
+        logger.info("session_open name=%s url=%s signed_in=%s", name, url, session.signed_in)
         await session.page.goto(url, timeout=PAGE_TIMEOUT_MS, wait_until="load")
         await session.page.wait_for_timeout(SETTLE_TIME_MS)
         return await take_snapshot(session.page)
@@ -468,6 +616,11 @@ async def click(
     session = request.app.state.sessions.get(name)
     async with session.lock, browser_errors("click"):
         locator = await find_element(session.page, element_request)
+        actual_label = await locator.evaluate(READ_LABEL_SCRIPT)
+        # Checked against what the button really says, not what the model claims it says.
+        if PAYMENT_LABEL.search(actual_label):
+            logger.warning("refused_payment_click name=%s label=%r", name, actual_label)
+            raise HTTPException(status_code=403, detail=PAYMENT_MESSAGE)
         logger.info(
             "click name=%s element=%d label=%r",
             name,
@@ -504,6 +657,29 @@ async def type_text(name: SessionName, type_request: TypeRequest, request: Reque
         return await take_snapshot(session.page)
 
 
+class ScreenshotRequest(BaseModel):
+    """What to capture."""
+
+    full_page: bool = False
+
+
+@app.post("/sessions/{name}/screenshot")
+async def screenshot(
+    name: SessionName, screenshot_request: ScreenshotRequest, request: Request
+) -> Response:
+    """A screenshot of the run's tab as it is now (the visible part, or the whole page)."""
+    session = request.app.state.sessions.get(name)
+    async with session.lock, browser_errors("take a screenshot"):
+        image = await session.page.screenshot(type="png", full_page=screenshot_request.full_page)
+        logger.info(
+            "screenshot name=%s full_page=%s bytes=%d",
+            name,
+            screenshot_request.full_page,
+            len(image),
+        )
+        return Response(content=image, media_type="image/png")
+
+
 @app.post("/sessions/{name}/preview")
 async def preview(name: SessionName, element_request: ElementRequest, request: Request) -> Response:
     """A screenshot with a red box around an element, so the owner sees what will be used."""
@@ -519,6 +695,18 @@ async def preview(name: SessionName, element_request: ElementRequest, request: R
             "preview name=%s element=%d bytes=%d", name, element_request.element, len(image)
         )
         return Response(content=image, media_type="image/png")
+
+
+@app.post("/owner/show")
+async def show_to_owner(show_request: ShowRequest, request: Request) -> dict[str, str]:
+    """Open a page in front in the owner's browser, so they can sign in through the viewer."""
+    url = str(show_request.url)
+    if not is_signed_in_site(url):
+        raise HTTPException(status_code=403, detail=NOT_SIGNED_IN_SITE_MESSAGE)
+    async with browser_errors("open the page"):
+        await request.app.state.owner.show(url)
+    logger.info("shown_to_owner url=%s", url)
+    return {"status": "shown"}
 
 
 @app.delete("/sessions/{name}")

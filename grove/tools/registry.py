@@ -27,17 +27,59 @@ ToolFunction = Callable[[Any], Awaitable[str]]
 # Takes the validated input model and returns a picture for the owner, or None.
 PreviewFunction = Callable[[Any], Awaitable[bytes | None]]
 
-# The agent run a tool is being called for. Most tools do not care; the browser tools use it
-# to keep one browser tab per run. Set only while the registry runs or previews a tool.
-_current_run_id: ContextVar[str | None] = ContextVar("current_run_id", default=None)
+
+class ToolContext(BaseModel):
+    """Who a tool call is for: its agent run, and the conversation it belongs to (if any)."""
+
+    run_id: str
+    # e.g. "conversation-12": lets a tool keep state across the messages of one conversation.
+    conversation_key: str | None = None
+
+    @property
+    def session_key(self) -> str:
+        """The key for state that should last a whole conversation (one run if there is none)."""
+        return self.conversation_key or self.run_id
 
 
-def current_run_id() -> str:
-    """The run the current tool call belongs to; only valid inside a tool call."""
-    run_id = _current_run_id.get()
-    if run_id is None:
-        raise RuntimeError("current_run_id() was used outside a tool call.")
-    return run_id
+# Most tools do not care who they run for; the browser tools use it to keep one tab per
+# conversation, and the outbox to know whose reply a picture belongs to. Set only while the
+# registry runs or previews a tool.
+_current_context: ContextVar[ToolContext | None] = ContextVar("tool_context", default=None)
+
+
+def current_tool_context() -> ToolContext:
+    """Who the current tool call is for; only valid inside a tool call."""
+    context = _current_context.get()
+    if context is None:
+        raise RuntimeError("current_tool_context() was used outside a tool call.")
+    return context
+
+
+class Attachment(BaseModel):
+    """A picture a tool made for the owner, sent along with Grove's reply."""
+
+    image: bytes
+    caption: str
+
+
+class ToolOutbox:
+    """Holds pictures tools made for the owner until the reply they belong to is sent.
+
+    Tool results only reach the model; this is how a tool (e.g. a screenshot) reaches the owner.
+    """
+
+    def __init__(self) -> None:
+        """Start empty."""
+        self._waiting: dict[str, list[Attachment]] = {}
+
+    def add(self, attachment: Attachment) -> None:
+        """Queue a picture for the reply of the current tool call's run."""
+        run_id = current_tool_context().run_id
+        self._waiting.setdefault(run_id, []).append(attachment)
+
+    def take(self, run_id: str) -> list[Attachment]:
+        """Remove and return the pictures waiting for a run's reply."""
+        return self._waiting.pop(run_id, [])
 
 
 class ToolError(Exception):
@@ -114,21 +156,23 @@ class ToolRegistry:
         return f"{name} ({details})" if details else name
 
     async def preview_call(
-        self, run_id: str, name: str, arguments: dict[str, object]
+        self, context: ToolContext, name: str, arguments: dict[str, object]
     ) -> bytes | None:
         """A picture of what a call will act on, or None if the tool has none or it failed."""
         tool = self.find(name)
         if tool is None or tool.approval_preview is None:
             return None
-        token = _current_run_id.set(run_id)
+        token = _current_context.set(context)
         try:
             return await tool.approval_preview(tool.input_model.model_validate(arguments))
         except (ValidationError, ToolError) as error:
             # The approval still goes out, just without a picture.
-            logger.warning("tool_preview_failed", run_id=run_id, tool=name, error=str(error))
+            logger.warning(
+                "tool_preview_failed", run_id=context.run_id, tool=name, error=str(error)
+            )
             return None
         finally:
-            _current_run_id.reset(token)
+            _current_context.reset(token)
 
     async def record_rejection(
         self, run_id: str, name: str, arguments: dict[str, object]
@@ -139,14 +183,20 @@ class ToolRegistry:
         logger.info("tool_rejected", run_id=run_id, tool=name)
         return result
 
-    async def call(self, run_id: str, name: str, arguments: dict[str, object]) -> ToolResult:
+    async def call(
+        self,
+        run_id: str,
+        name: str,
+        arguments: dict[str, object],
+        conversation_key: str | None = None,
+    ) -> ToolResult:
         """Check the input, run the tool, and record the call in the audit log."""
         started = time.perf_counter()
-        token = _current_run_id.set(run_id)
+        token = _current_context.set(ToolContext(run_id=run_id, conversation_key=conversation_key))
         try:
             result = await self._run(name, arguments)
         finally:
-            _current_run_id.reset(token)
+            _current_context.reset(token)
         duration_ms = round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
         await self._audit(run_id, name, arguments, result, duration_ms)
         logger.info(

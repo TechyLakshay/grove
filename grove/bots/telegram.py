@@ -7,7 +7,14 @@ so Grove needs no public URL.
 import html
 import re
 
-from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import (
+    Bot,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+)
 from telegram.constants import ChatAction, MessageLimit, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
@@ -21,20 +28,33 @@ from telegram.ext import (
 
 from grove.agent.approvals import ApprovalNotPendingError
 from grove.api.chat import ApprovalRequest, ChatReply, ChatService
-from grove.core.database import Channel, Memory
+from grove.core.database import Channel, Memory, Task
 from grove.core.logging import get_logger
 from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
 from grove.memory.service import MemoryService
-from grove.memory.tasks import TaskService, format_task
+from grove.memory.tasks import (
+    TaskService,
+    format_task,
+    format_timed_task,
+    scheduled_actions,
+    to_dos,
+    upcoming_reminders,
+)
+from grove.tools.builtin.browser import BrowserClient
+from grove.tools.registry import ToolError
 
 logger = get_logger(__name__)
 
 WELCOME_REPLY = (
     "Hi, I'm Grove. Send me a message to chat.\n"
     "/new starts a fresh conversation, /memory shows what I remember, "
-    "/forget removes something, /tasks lists your open tasks."
+    "/forget removes something, /tasks lists your open tasks, "
+    "/reminders shows upcoming reminders, /schedules shows jobs I'll do at set times, "
+    "/signin lets you sign Grove's browser in to a site (e.g. Amazon)."
 )
 NO_OPEN_TASKS_REPLY = "No open tasks. Tell me what you need to do and I'll keep track."
+NO_REMINDERS_REPLY = 'No reminders coming up. Say e.g. "remind me at 6 pm to call mom".'
+NO_SCHEDULES_REPLY = 'No scheduled jobs. Say e.g. "send me a joke at 5:19".'
 TASK_NUMBER_USAGE_REPLY = "Tell me which task by its number from /tasks, e.g. /{command} 3."
 TASK_CLOSED_REPLY = "{verb} #{task_id}."
 TASK_NOT_FOUND_REPLY = "I couldn't find an open task #{task_id}."
@@ -62,6 +82,16 @@ BOLD = re.compile(r"\*\*(.+?)\*\*")
 HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 BULLET = re.compile(r"^(\s*)[-*]\s+", re.MULTILINE)
 ERROR_REPLY = "Sorry, something went wrong. Please try again."
+NO_SIGNED_IN_SITES_REPLY = (
+    "No sites are set up for signing in. Add them to .env, e.g. LOGGED_IN_SITES=amazon.in, "
+    "then restart Grove and the browser (docker compose up -d browser)."
+)
+SITE_NOT_ALLOWED_REPLY = "{site} is not in LOGGED_IN_SITES ({sites})."
+SIGN_IN_REPLY = (
+    "I've opened {site} in my browser. On your computer, open {viewer} and click Connect. "
+    "Sign in there yourself (password and OTP); I never see them. When you're signed in, "
+    "just close that page. You can also open it any time to watch what I'm doing."
+)
 # Button data looks like "approval:12:yes"; Telegram allows at most 64 bytes.
 APPROVAL_BUTTON_PREFIX = "approval"
 APPROVE_ANSWER = "yes"
@@ -117,6 +147,75 @@ def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -
     return "\n".join(lines)
 
 
+def approval_buttons(approval_id: int) -> InlineKeyboardMarkup:
+    """The ✅ Approve and ❌ Reject buttons for one approval request."""
+    button_data = f"{APPROVAL_BUTTON_PREFIX}:{approval_id}"
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Approve", callback_data=f"{button_data}:{APPROVE_ANSWER}"),
+                InlineKeyboardButton("❌ Reject", callback_data=f"{button_data}:{REJECT_ANSWER}"),
+            ]
+        ]
+    )
+
+
+class TelegramNotifier:
+    """Sends the owner a message Grove starts itself (reminders, morning brief).
+
+    Used by the background worker, which runs apart from the bot that answers messages, so it
+    only sends and never receives.
+    """
+
+    def __init__(self, token: str, owner_id: int) -> None:
+        """Send as the given bot, to the owner's private chat (its ID is the owner's user ID)."""
+        self._bot = Bot(token)
+        self._owner_id = owner_id
+
+    async def send(self, text: str) -> None:
+        """Send text to the owner, with formatting, falling back to plain text."""
+        async with self._bot:
+            for piece in split_message(text, TELEGRAM_PIECE_LENGTH):
+                await self._send_piece(piece)
+
+    async def send_reply(self, reply: ChatReply) -> None:
+        """Send a whole Grove reply: its text, pictures, and Approve/Reject prompts.
+
+        A button pressed here is handled by the bot in the server process, which continues
+        the run from its saved checkpoint.
+        """
+        async with self._bot:
+            for piece in split_message(reply.text, TELEGRAM_PIECE_LENGTH):
+                await self._send_piece(piece)
+            for attachment in reply.attachments:
+                await self._bot.send_photo(
+                    self._owner_id, attachment.image, caption=attachment.caption
+                )
+            for request in reply.approvals:
+                await self._send_approval_request(request)
+
+    async def _send_approval_request(self, request: ApprovalRequest) -> None:
+        """Ask the owner to approve one action, with a preview picture if there is one."""
+        prompt = APPROVAL_PROMPT.format(summary=request.summary)
+        buttons = approval_buttons(request.approval_id)
+        if request.preview is None:
+            await self._bot.send_message(self._owner_id, prompt, reply_markup=buttons)
+            return
+        await self._bot.send_photo(
+            self._owner_id, request.preview, caption=prompt, reply_markup=buttons
+        )
+
+    async def _send_piece(self, piece: str) -> None:
+        """Send one piece, as formatted HTML if Telegram accepts it."""
+        try:
+            await self._bot.send_message(
+                self._owner_id, markdown_to_telegram_html(piece), parse_mode=ParseMode.HTML
+            )
+        except BadRequest:
+            logger.warning("telegram_formatting_rejected")
+            await self._bot.send_message(self._owner_id, piece)
+
+
 class TelegramBot:
     """Receives the owner's Telegram messages and answers them through ChatService."""
 
@@ -127,20 +226,27 @@ class TelegramBot:
         chat_service: ChatService,
         memory_service: MemoryService,
         task_service: TaskService,
+        browser_client: BrowserClient | None = None,
+        viewer_url: str = "",
     ) -> None:
         """Set up the bot and its handlers. Nothing connects to Telegram until `start()`."""
         self._owner_id = owner_id
         self._chat_service = chat_service
         self._memory_service = memory_service
         self._task_service = task_service
+        self._browser_client = browser_client
+        self._viewer_url = viewer_url
         self._application = Application.builder().token(token).build()
         self._application.add_handler(CommandHandler("start", self.handle_start))
         self._application.add_handler(CommandHandler("new", self.handle_new))
         self._application.add_handler(CommandHandler("memory", self.handle_memory))
         self._application.add_handler(CommandHandler("forget", self.handle_forget))
         self._application.add_handler(CommandHandler("tasks", self.handle_tasks))
+        self._application.add_handler(CommandHandler("reminders", self.handle_reminders))
+        self._application.add_handler(CommandHandler("schedules", self.handle_schedules))
         self._application.add_handler(CommandHandler("done", self.handle_done))
         self._application.add_handler(CommandHandler("drop", self.handle_drop))
+        self._application.add_handler(CommandHandler("signin", self.handle_signin))
         text_messages = filters.TEXT & ~filters.COMMAND
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
         self._application.add_handler(
@@ -202,18 +308,73 @@ class TelegramBot:
         reply = FORGOTTEN_REPLY if forgotten else NOT_FOUND_REPLY
         await update.message.reply_text(reply.format(item=item))
 
+    async def handle_signin(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Open a site's page in Grove's signed-in browser, for the owner to sign in themselves."""
+        if await self._reject_if_not_owner(update):
+            return
+        sites = self._browser_client.signed_in_sites if self._browser_client else []
+        if not sites:
+            await update.message.reply_text(NO_SIGNED_IN_SITES_REPLY)
+            return
+        site = context.args[0].lower() if context.args else sites[0]
+        if site not in sites:
+            await update.message.reply_text(
+                SITE_NOT_ALLOWED_REPLY.format(site=site, sites=", ".join(sites))
+            )
+            return
+        try:
+            await self._browser_client.show_to_owner(f"https://www.{site}/")
+        except ToolError as error:
+            await update.message.reply_text(f"I couldn't open the browser: {error}")
+            return
+        await update.message.reply_text(SIGN_IN_REPLY.format(site=site, viewer=self._viewer_url))
+
     async def handle_tasks(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """List the owner's open tasks."""
         if await self._reject_if_not_owner(update):
             return
-        owner_id = await self._chat_service.get_owner_id()
-        tasks = await self._task_service.open_tasks(owner_id)
+        tasks = to_dos(await self._open_tasks())
         if not tasks:
             await update.message.reply_text(NO_OPEN_TASKS_REPLY)
             return
         clock = self._task_service.clock
         lines = ["Your open tasks:"] + [format_task(task, clock) for task in tasks]
         lines.append("Use /done <number> when one is finished, or /drop <number> to remove it.")
+        await self._send_lines(update, lines)
+
+    async def handle_reminders(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """List the reminders still to come, soonest first."""
+        if await self._reject_if_not_owner(update):
+            return
+        reminders = upcoming_reminders(await self._open_tasks())
+        if not reminders:
+            await update.message.reply_text(NO_REMINDERS_REPLY)
+            return
+        clock = self._task_service.clock
+        lines = ["⏰ Upcoming reminders:"] + [format_timed_task(task, clock) for task in reminders]
+        lines.append("Use /drop <number> to cancel one.")
+        await self._send_lines(update, lines)
+
+    async def handle_schedules(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """List the jobs Grove will do itself, soonest first."""
+        if await self._reject_if_not_owner(update):
+            return
+        jobs = scheduled_actions(await self._open_tasks())
+        if not jobs:
+            await update.message.reply_text(NO_SCHEDULES_REPLY)
+            return
+        clock = self._task_service.clock
+        lines = ["🤖 Scheduled jobs:"] + [format_timed_task(task, clock) for task in jobs]
+        lines.append("Use /drop <number> to cancel one.")
+        await self._send_lines(update, lines)
+
+    async def _open_tasks(self) -> list[Task]:
+        """The owner's open tasks: to-dos, reminders, and scheduled jobs."""
+        owner_id = await self._chat_service.get_owner_id()
+        return await self._task_service.open_tasks(owner_id)
+
+    async def _send_lines(self, update: Update, lines: list[str]) -> None:
+        """Send a list as one message, split if it is too long for Telegram."""
         for piece in split_message("\n".join(lines)):
             await update.message.reply_text(piece)
 
@@ -288,27 +449,17 @@ class TelegramBot:
 
     async def _send_reply(self, message: Message, reply: ChatReply) -> None:
         """Send Grove's text, then one Approve/Reject prompt per action it wants to take."""
-        if reply.text or not reply.approvals:
+        if reply.text or not (reply.approvals or reply.attachments):
             for piece in split_message(reply.text, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
                 await self._send_formatted(message, piece)
+        for attachment in reply.attachments:
+            await message.reply_photo(attachment.image, caption=attachment.caption)
         for request in reply.approvals:
             await self._send_approval_request(message, request)
 
     async def _send_approval_request(self, message: Message, request: ApprovalRequest) -> None:
         """Ask the owner to approve one action, with ✅ and ❌ buttons."""
-        button_data = f"{APPROVAL_BUTTON_PREFIX}:{request.approval_id}"
-        buttons = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "✅ Approve", callback_data=f"{button_data}:{APPROVE_ANSWER}"
-                    ),
-                    InlineKeyboardButton(
-                        "❌ Reject", callback_data=f"{button_data}:{REJECT_ANSWER}"
-                    ),
-                ]
-            ]
-        )
+        buttons = approval_buttons(request.approval_id)
         prompt = APPROVAL_PROMPT.format(summary=request.summary)
         if request.preview is None:
             await message.reply_text(prompt, reply_markup=buttons)

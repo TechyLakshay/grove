@@ -33,6 +33,7 @@ DATABASE_DOWN_HINT = "Is Postgres running? Start it with: docker compose up -d"
 MAX_ENUM_LENGTH = 20
 MAX_TASK_TITLE_LENGTH = 300
 MAX_DUE_LENGTH = 100
+MAX_INSTRUCTION_LENGTH = 1000
 MAX_TOOL_NAME_LENGTH = 100
 MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
@@ -191,6 +192,11 @@ class Task(Base):
     due: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
     # The same due date worked out in code, so reminders can use it; None when too vague.
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the reminder was sent (or claimed for sending), so it is sent only once.
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What Grove itself should do when the task is due ("tell me a joke"); None means a plain
+    # reminder for the owner.
+    instruction: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
     source_message_id: Mapped[int | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL")
     )
@@ -203,7 +209,10 @@ class ToolAccess(StrEnum):
     """Whether a tool only looks at things or changes something in the world."""
 
     READ = "read"
-    # Write tools (send, delete, buy) will always need the owner's approval first.
+    # Changes only Grove's own data (e.g. its task list), never the outside world, so it runs
+    # without asking.
+    INTERNAL = "internal"
+    # Write tools (send, delete, buy) always need the owner's approval first.
     WRITE = "write"
 
 
