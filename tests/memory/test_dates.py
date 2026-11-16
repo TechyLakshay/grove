@@ -128,3 +128,17 @@ def test_missed_occurrences_are_skipped_not_sent_in_a_burst() -> None:
 def test_rules_in_words(rule: str, words: str) -> None:
     """Rules are shown to the owner in plain words."""
     assert describe_repeat(rule) == words
+
+
+@pytest.mark.parametrize(
+    ("due", "expected_day"),
+    [("tomorrow 8am", 16), ("kal subah 7 baje", 16), ("day after tomorrow", 18)],
+)
+def test_after_midnight_tomorrow_means_the_day_just_started(due: str, expected_day: int) -> None:
+    """At 12:40 AM on 16 Nov the owner has not slept yet: "tomorrow" is the 16th."""
+    just_after_midnight = datetime(2026, 11, 16, 0, 40, tzinfo=TEST_TIMEZONE)
+
+    moment = resolve_due(due, just_after_midnight)
+
+    assert moment is not None
+    assert moment.day == expected_day

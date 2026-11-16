@@ -15,6 +15,7 @@ from grove.memory.extraction import (
     ExtractionResult,
     MemoryExtractor,
     build_extraction_turns,
+    worth_extracting,
 )
 from grove.memory.preferences import Preference, UserFile
 from grove.memory.service import MemoryService
@@ -203,3 +204,23 @@ def test_known_memories_are_numbered_and_plans_are_not_facts() -> None:
     assert "- #42 Owner's bike is a Moto 350." in data_turn.content
     assert "plans, things to do, reminders, or schedules" in system_turn.content
     assert "open_tasks" not in data_turn.content
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("ok thanks", False),
+        ("haan", False),
+        ("👍", False),
+        ("/todos", False),
+        ("[Scheduled action, set up by me earlier, due now] tell a joke", False),
+        ("done, thanks!", False),
+        ("I'm vegetarian", True),
+        ("my bike: Meteor 350", True),
+        ("my sister moved to Pune last month", True),
+        ("what's the weather like in Mohali today", True),
+    ],
+)
+def test_only_messages_that_can_hold_a_fact_are_extracted(message: str, expected: bool) -> None:
+    """Small talk and commands cost no model call; short facts about the owner still do."""
+    assert worth_extracting(message) is expected

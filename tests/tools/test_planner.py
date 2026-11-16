@@ -13,6 +13,7 @@ from tests.fakes import TEST_CLOCK
 
 PLANNER_TOOLS = [
     "add_todo",
+    "move_todo",
     "complete_todo",
     "drop_todo",
     "set_reminder",
@@ -45,7 +46,7 @@ def registry(database_session_factory: async_sessionmaker[AsyncSession]) -> Tool
 async def test_add_and_finish_a_to_do(registry: ToolRegistry) -> None:
     """The model is told the number and worked-out date, and finishing it says so."""
     added = await registry.call("chat-1", "add_todo", {"title": "Buy mirrors", "due": "Saturday"})
-    finished = await registry.call("chat-1", "complete_todo", {"todo_id": 1})
+    finished = await registry.call("chat-1", "complete_todo", {"todo_ids": [1]})
 
     assert added.output == "Added to-do #1 Buy mirrors (due: Saturday = Sat 14 Nov)."
     assert finished.output.startswith("Marked done: #1 Buy mirrors.")
@@ -53,7 +54,7 @@ async def test_add_and_finish_a_to_do(registry: ToolRegistry) -> None:
 
 async def test_an_unknown_to_do_number_is_an_error(registry: ToolRegistry) -> None:
     """A made-up number changes nothing, and the model is told."""
-    result = await registry.call("chat-1", "drop_todo", {"todo_id": 99})
+    result = await registry.call("chat-1", "drop_todo", {"todo_ids": [99]})
 
     assert result.status == ToolCallStatus.ERROR
     assert "no open to-do #99" in result.output
@@ -97,8 +98,8 @@ async def test_move_and_cancel_a_schedule(registry: ToolRegistry) -> None:
     arguments = {"what": "Read", "when": "9pm", "repeat": "daily"}
     await registry.call("chat-1", "set_reminder", arguments)
 
-    moved = await registry.call("chat-1", "move_schedule", {"schedule_id": 1, "when": "10pm"})
-    cancelled = await registry.call("chat-1", "cancel_schedule", {"schedule_id": 1})
+    moved = await registry.call("chat-1", "move_schedule", {"schedule_ids": [1], "when": "10pm"})
+    cancelled = await registry.call("chat-1", "cancel_schedule", {"schedule_ids": [1]})
 
     assert "10:00 PM 🔁 every day: Read" in moved.output
     assert cancelled.output == "Cancelled #s1: Read. It will not fire again."
@@ -107,3 +108,18 @@ async def test_move_and_cancel_a_schedule(registry: ToolRegistry) -> None:
 def test_planner_tools_change_only_groves_own_lists(registry: ToolRegistry) -> None:
     """No approval prompt: they change Grove's lists, never the outside world."""
     assert all(registry.find(name).access == ToolAccess.INTERNAL for name in PLANNER_TOOLS)
+
+
+async def test_several_to_dos_move_in_one_call(registry: ToolRegistry) -> None:
+    """Moving several to-dos is one tool call, and a wrong number is reported."""
+    for title in ("Work on Grove", "Update resume"):
+        await registry.call("chat-1", "add_todo", {"title": title, "due": "tomorrow"})
+
+    result = await registry.call("chat-1", "move_todo", {"todo_ids": [1, 2, 99], "due": "today"})
+
+    assert result.status == ToolCallStatus.OK
+    assert result.output.splitlines() == [
+        "Moved: #1 Work on Grove (due: today = Thu 12 Nov)",
+        "Moved: #2 Update resume (due: today = Thu 12 Nov)",
+        "Not found (nothing changed): #99.",
+    ]

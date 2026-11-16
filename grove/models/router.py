@@ -159,6 +159,7 @@ class ModelRouter:
         return init_chat_model(
             provider_model.model,
             model_provider=adapter.langchain_provider,
+            **provider_model.tuning(),
             **self._credentials_for(adapter),
         )
 

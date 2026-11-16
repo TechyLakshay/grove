@@ -243,11 +243,23 @@ async def test_each_exchange_is_sent_for_learning(
     client: httpx.AsyncClient, chat_service: ChatService, extractor: RecordingExtractor
 ) -> None:
     """After the reply, the exchange goes to memory extraction in the background."""
-    await send_chat(client, {"message": "hello"})
+    await send_chat(client, {"message": "my sister lives in Pune"})
     await chat_service.wait_for_background_tasks()
 
-    assert extractor.exchanges == [("hello", "got 2 messages, last: hello")]
+    assert extractor.exchanges == [
+        ("my sister lives in Pune", "got 2 messages, last: my sister lives in Pune")
+    ]
     assert extractor.earlier_contents == [[]]
+
+
+async def test_small_talk_is_not_sent_for_learning(
+    client: httpx.AsyncClient, chat_service: ChatService, extractor: RecordingExtractor
+) -> None:
+    """A short message without anything about the owner costs no extraction call."""
+    await send_chat(client, {"message": "ok thanks"})
+    await chat_service.wait_for_background_tasks()
+
+    assert extractor.exchanges == []
 
 
 async def test_extraction_sees_the_earlier_messages(

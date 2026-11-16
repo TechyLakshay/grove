@@ -1,5 +1,6 @@
 """Memory extraction: after each exchange, an LLM picks out lasting facts and preferences."""
 
+import re
 from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
@@ -62,6 +63,45 @@ Never save as facts:
 - passing moods and one-off wishes ("feels okay", "is confused today", "wants a pizza now");
 - the current date or time, what Grove promised or did, or opinions about Grove itself.
 Return empty lists when nothing new is worth remembering; that is the usual case."""
+
+# Skipping extraction when a message cannot hold a lasting fact saves a model call per message.
+# Short messages ("ok", "thanks", "haan", "move it to 5") are skipped unless they talk about
+# the owner ("I'm vegetarian", "my bike is a Meteor"), so short facts still get through.
+SHORT_MESSAGE_WORDS = 3
+WORD_PATTERN = re.compile(r"[a-z0-9']+", re.IGNORECASE)
+PERSONAL_WORDS = {
+    "i",
+    "i'm",
+    "im",
+    "i've",
+    "ive",
+    "i'd",
+    "my",
+    "me",
+    "mine",
+    "myself",
+    "main",
+    "mera",
+    "meri",
+    "mere",
+    "mujhe",
+    "mai",
+}
+# Commands, and the worker's scheduled jobs (the owner did not say those).
+NOT_FROM_OWNER_PREFIXES = ("/", "[Scheduled action")
+
+
+def worth_extracting(user_message: str) -> bool:
+    """False for messages that cannot hold a lasting fact, so no model call is spent on them."""
+    text = user_message.strip()
+    if not text or text.startswith(NOT_FROM_OWNER_PREFIXES):
+        return False
+    words = [word.lower() for word in WORD_PATTERN.findall(text)]
+    if not words:
+        return False
+    if len(words) > SHORT_MESSAGE_WORDS:
+        return True
+    return any(word in PERSONAL_WORDS for word in words)
 
 
 class ExtractedFact(BaseModel):

@@ -33,6 +33,9 @@ BARE_HOUR_PATTERN = re.compile(r"\bat\s+(\d{1,2})\b(?![:.]|\s*(?:am|pm|baje)\b)"
 EXPLICIT_TIME_PATTERN = re.compile(
     r"\b\d{1,2}(:\d{2})?\s*(am|pm)\b|\b\d{1,2}:\d{2}\b", re.IGNORECASE
 )
+# Before 4 AM people have not slept yet, so "tomorrow" means the day that has just started.
+LATE_NIGHT_END_HOUR = 4
+TOMORROW_PATTERN = re.compile(r"(?<!after )\btomorrow\b", re.IGNORECASE)
 # What dateparser says the text named: an exact time, a part of the day ("tonight"), or a day.
 TIMED_PERIODS = {"time", "part_of_day"}
 DAY_PERIOD = "day"
@@ -95,19 +98,22 @@ def colon_time(match: re.Match[str]) -> str:
     return f"{hour}:{minute}"
 
 
-def to_plain_english(due: str) -> str:
+def to_plain_english(due: str, now: datetime) -> str:
     """Rewrite Hinglish and awkward phrases dateparser misreads, e.g. "kal subah 7 baje"."""
     text = DOTTED_TIME_PATTERN.sub(colon_time, due)
     text = BARE_HOUR_PATTERN.sub(r"at \1:00", text)
     text = HINGLISH_DAY_PATTERN.sub(lambda match: HINGLISH_DAY_WORDS[match[1].lower()], text)
     text = BAJE_PATTERN.sub(r"\1", text)
     text = MORNING_PATTERN.sub(r"\1 am", text)
-    return EVENING_PATTERN.sub(r"\2 pm", text)
+    text = EVENING_PATTERN.sub(r"\2 pm", text)
+    if now.hour < LATE_NIGHT_END_HOUR:
+        text = TOMORROW_PATTERN.sub("today", text)
+    return text
 
 
 def parse_due(due: str, now: datetime) -> Due | None:
     """Turn "Saturday" or "Friday 5pm" into a moment (past ones too), or None if vague."""
-    text = to_plain_english(due)
+    text = to_plain_english(due, now)
     parser = DateDataParser(
         languages=["en"],
         settings={

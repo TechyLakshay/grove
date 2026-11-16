@@ -16,7 +16,7 @@ from grove.core.config import Clock
 from grove.core.database import Approval, ApprovalStatus, Channel, Message, MessageRole
 from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
-from grove.memory.extraction import MemoryExtractor
+from grove.memory.extraction import MemoryExtractor, worth_extracting
 from grove.memory.schedules import ScheduleService, format_schedules_section
 from grove.memory.service import MemoryService
 from grove.memory.todos import TodoService, format_todos_section
@@ -35,12 +35,16 @@ CORE_RULES = """## Rules that always apply
   of; say where the information came from. You cannot use email or the calendar yet.
 - To-dos are things your owner does themselves. When they say they need or plan to do
   something, call add_todo and say it was added; when they say one is finished, call
-  complete_todo; when they want one gone ("clear these"), call drop_todo for each. Only say a
-  list changed after the tool says so.
+  complete_todo; when they want some gone ("clear these"), call drop_todo; to change a due
+  date, call move_todo. Only say a list changed after the tool says so.
 - Later, at a set time, once or repeating ("every day at 8", "weekdays 10pm"): to remind your
   owner, call set_reminder; for something YOU should do then (send a joke, tell them the
   weather, find news), call schedule_action. To change or stop one (including the morning
   brief), use move_schedule or cancel_schedule. Tell them the exact time the tool returned.
+- Be quick: each tool round makes your owner wait. Pass all numbers in one call
+  (drop_todo [3, 4, 5]), and make independent calls together in one step, not one by one.
+- Between midnight and 4 AM, your owner's "tomorrow" means the day that has just started.
+  Pass their words ("tomorrow 8am") to the tools as said; the tools work out the date.
 - Never promise to do something later without one of these tools succeeding. If a tool fails
   or something is not possible, say so plainly once and drop it; do not keep offering it in
   later replies. Apart from schedules, you only reply when your owner messages you.
@@ -312,9 +316,10 @@ class ChatService:
         earlier_turns = [
             ChatTurn(role=message.role, content=message.content) for message in history[:-1]
         ]
-        self._learn_in_background(
-            conversation.user_id, user_message, reply, earlier_turns, saved_message.id
-        )
+        if worth_extracting(user_message):
+            self._learn_in_background(
+                conversation.user_id, user_message, reply, earlier_turns, saved_message.id
+            )
         for attachment in self._tool_outbox.take(run_id):
             yield attachment
         for request in await self._request_approvals(run_id, conversation_id):

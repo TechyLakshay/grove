@@ -101,6 +101,25 @@ class TodoService:
         async with self._session_factory() as session:
             return list((await session.scalars(statement)).all())
 
+    async def move(self, user_id: int, todo_id: int, due_text: str) -> Todo | None:
+        """Give an open to-do a new due date; None if there is no such open to-do."""
+        due = parse_due(due_text, self.clock.now())
+        due_at = due.moment if due is not None and due.has_time else None
+        statement = (
+            update(Todo)
+            .where(Todo.id == todo_id, Todo.user_id == user_id, Todo.status == TodoStatus.OPEN)
+            .values(
+                due_text=due_text,
+                due_on=due.moment.date() if due else None,
+                due_at=due_at,
+            )
+            .returning(Todo)
+        )
+        async with self._session_factory() as session:
+            todo = (await session.scalars(statement)).one_or_none()
+            await session.commit()
+        return todo
+
     async def complete(self, user_id: int, todo_id: int) -> Todo | None:
         """Mark an open to-do done; None if the owner has no open to-do with that number."""
         return await self._close(user_id, todo_id, TodoStatus.DONE)

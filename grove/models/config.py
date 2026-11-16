@@ -34,6 +34,23 @@ class ProviderModel(BaseModel):
 
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    # Optional tuning. Left out = the provider's own default.
+    # reasoning_effort: "low" makes reasoning models (gpt-oss, o-series) think less, so
+    # they answer much faster; not every provider accepts it.
+    reasoning_effort: str | None = None
+    # A short timeout with few retries lets a fallback take over fast, instead of the
+    # client quietly waiting out a rate limit for 30 seconds.
+    timeout_seconds: float | None = Field(default=None, gt=0)
+    max_retries: int | None = Field(default=None, ge=0)
+
+    def tuning(self) -> dict[str, str | float | int]:
+        """The optional settings that were given, named as LangChain's chat models expect."""
+        settings = {
+            "reasoning_effort": self.reasoning_effort,
+            "timeout": self.timeout_seconds,
+            "max_retries": self.max_retries,
+        }
+        return {name: value for name, value in settings.items() if value is not None}
 
 
 class ModelChoice(ProviderModel):
