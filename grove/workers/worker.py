@@ -1,13 +1,13 @@
-"""Grove's background worker: scheduled jobs that run without the owner asking (Arq + Redis).
+"""Grove's background worker: fires the owner's schedules on time (Arq + Redis).
 
-- Every minute: tasks that are due now. A plain reminder is sent as "⏰ Reminder: ..."; a
-  scheduled action ("send me a joke at 5:19") is carried out by Grove's agent and the result
-  is sent.
-- Every morning: a short brief of what is due today.
+Every minute it claims the schedules that are due (see ScheduleService.claim_due) and runs each:
+- reminder: sends "⏰ Reminder: ...".
+- action: Grove's agent carries out the instruction ("send me a joke") and the result is sent.
+- brief: the morning brief, a short message with what is due today.
 
-It runs as its own process next to the server: uv run grove-worker
-Messages it sends are also saved to the owner's Telegram conversation, so a reply like "done"
-or "move it to tomorrow" has the context.
+Repeating schedules move on to their next time when claimed. It runs as its own process next
+to the server: uv run grove-worker. Messages it sends are also saved to the owner's Telegram
+conversation, so a reply like "done" or "move it to tomorrow" has the context.
 """
 
 import asyncio
@@ -23,22 +23,26 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.runner import Checkpointer, open_checkpointer
-from grove.api.app import build_services as build_chat_services
+from grove.api.app import build_services as build_grove_services
 from grove.api.chat import ChatService, load_identity
 from grove.bots.telegram import TelegramNotifier
 from grove.core.config import Clock, Settings, create_clock, load_environment, load_settings
 from grove.core.database import (
     Channel,
     MessageRole,
-    Task,
+    RunStatus,
+    Schedule,
+    ScheduleKind,
     check_database_connection,
     create_database_engine,
     create_session_factory,
 )
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
+from grove.memory.dates import describe_repeat
 from grove.memory.preferences import UserFile, about_me_for_prompt
-from grove.memory.tasks import TaskService, format_reminder, format_task
+from grove.memory.schedules import ClaimedRun, ScheduleService, format_schedule
+from grove.memory.todos import TodoService, format_todo
 from grove.models.config import TaskType, load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
@@ -49,21 +53,28 @@ logger = get_logger(__name__)
 HANDLE_SIGNALS = sys.platform != "win32"
 SERVICES_KEY = "services"
 BRIEF_INSTRUCTIONS = """Write your owner's good-morning message for today, as Grove.
-Greet them, then say what is due today and what is overdue (with times), using only the task
-list below; if nothing is due, say so in a line. Suggest one thing to focus on first. Keep it
+Greet them, then say what is due today and what is overdue (with times), using only the lists
+below; if nothing is due, say so in a line. Suggest one thing to focus on first. Keep it
 short: at most 6 lines, warm, plain sentences, no headings.
 
 It is now {now}.
 
 {about_owner}
 
-Open tasks:
-{tasks}"""
+Open to-dos:
+{todos}
+
+Coming up today:
+{today}"""
 BRIEF_REQUEST = "Write my morning brief."
 # Saved in the chat as the owner's message, so the history shows why Grove spoke up.
 SCHEDULED_ACTION_PROMPT = "[Scheduled action, set up by me earlier, due now] {instruction}"
-ACTION_FAILED_TEXT = "⚠️ I couldn't do a scheduled job: {title}. Please ask me again."
-NO_TASKS = "(none)"
+REMINDER_TEXT = "⏰ Reminder: {title}"
+TODO_HINT = '\n\nReply "done" when it\'s finished, or /done {todo_id}.'
+REPEAT_HINT = "\n🔁 {repeat}. /drop s{schedule_id} to stop it."
+RUN_FAILED_TEXT = "⚠️ I couldn't do a scheduled job: {title}. Please ask me again."
+NO_TELEGRAM = "Telegram is not set up"
+EMPTY_LIST = "(none)"
 NOW_FORMAT = "%A, %d %B %Y, %I:%M %p"
 
 
@@ -75,12 +86,13 @@ class WorkerServices(BaseModel):
     clock: Clock
     # The same chat service as the server, to carry out scheduled actions with tools.
     chat_service: ChatService
-    task_service: TaskService
+    todo_service: TodoService
+    schedule_service: ScheduleService
     conversation_store: ConversationStore
     model_router: ModelRouter
     user_file: UserFile
     identity_path: Path
-    # None when Telegram is not set up; the jobs then only log what they would have sent.
+    # None when Telegram is not set up; runs are then recorded as failed.
     notifier: TelegramNotifier | None
 
 
@@ -90,19 +102,17 @@ async def build_services(
     checkpointer: Checkpointer,
 ) -> WorkerServices:
     """Create the services the jobs use."""
-    clock = create_clock(settings)
     notifier = None
     if settings.telegram_bot_token is not None and settings.telegram_owner_id is not None:
         notifier = TelegramNotifier(
             settings.telegram_bot_token.get_secret_value(), settings.telegram_owner_id
         )
-    chat_service, _, task_service = await build_chat_services(
-        settings, session_factory, checkpointer
-    )
+    grove = await build_grove_services(settings, session_factory, checkpointer)
     return WorkerServices(
-        clock=clock,
-        chat_service=chat_service,
-        task_service=task_service,
+        clock=create_clock(settings),
+        chat_service=grove.chat,
+        todo_service=grove.todos,
+        schedule_service=grove.schedules,
         conversation_store=ConversationStore(session_factory),
         model_router=ModelRouter(
             load_models_config(settings.models_config_path),
@@ -115,103 +125,113 @@ async def build_services(
     )
 
 
-async def deliver(services: WorkerServices, text: str, kind: str) -> None:
-    """Send a message to the owner and add it to their Telegram conversation."""
-    if services.notifier is None:
-        logger.warning("worker_message_not_sent", kind=kind, reason="Telegram is not set up")
-        return
-    await services.notifier.send(text)
-    store = services.conversation_store
-    owner = await store.get_or_create_owner()
-    conversation = await store.latest_conversation(owner.id, Channel.TELEGRAM)
-    if conversation is None:
-        conversation = await store.start_conversation(owner.id, Channel.TELEGRAM)
-    await store.add_message(conversation.id, MessageRole.ASSISTANT, text)
-    logger.info("worker_message_sent", kind=kind, chars=len(text))
-
-
-async def send_due_reminders(ctx: dict[str, Any]) -> None:
-    """Handle every task that is due now (each one only once): remind, or do the action."""
+async def run_due_schedules(ctx: dict[str, Any]) -> None:
+    """Fire every schedule that is due now; each occurrence runs only once."""
     services: WorkerServices = ctx[SERVICES_KEY]
-    due_tasks = await services.task_service.claim_due_reminders()
+    claimed = await services.schedule_service.claim_due()
     # Debug only: this runs every minute, and an empty check is not news.
-    logger.debug("reminders_checked", due=len(due_tasks))
-    # Each task on its own: one failing action must not stop the others.
+    logger.debug("schedules_checked", due=len(claimed))
+    # Each run on its own: one failing job must not stop the others.
     results = await asyncio.gather(
-        *(handle_due_task(services, task) for task in due_tasks), return_exceptions=True
+        *(fire(services, run.schedule) for run in claimed), return_exceptions=True
     )
-    for task, result in zip(due_tasks, results, strict=True):
-        if isinstance(result, Exception):
-            logger.error("due_task_failed", task_id=task.id, error=repr(result))
-            await deliver(services, ACTION_FAILED_TEXT.format(title=task.title), kind="failure")
+    for run, result in zip(claimed, results, strict=True):
+        await record_result(services, run, result)
 
 
-async def handle_due_task(services: WorkerServices, task: Task) -> None:
-    """Send a plain reminder, or carry out a scheduled action and send its result."""
-    if task.instruction is None:
-        logger.info("reminder_due", task_id=task.id)
-        await deliver(services, format_reminder(task), kind="reminder")
+async def record_result(services: WorkerServices, run: ClaimedRun, result: object) -> None:
+    """Log how a run went, and tell the owner when one failed."""
+    if not isinstance(result, Exception):
+        await services.schedule_service.finish_run(run.run_id, RunStatus.SENT)
         return
-    await run_scheduled_action(services, task)
+    logger.error("schedule_run_failed", schedule_id=run.schedule.id, error=repr(result))
+    await services.schedule_service.finish_run(run.run_id, RunStatus.FAILED, repr(result))
+    if services.notifier is not None:
+        await deliver(services, RUN_FAILED_TEXT.format(title=run.schedule.title))
 
 
-async def run_scheduled_action(services: WorkerServices, task: Task) -> None:
-    """Run the instruction through Grove's agent, as a message in the owner's chat."""
+async def fire(services: WorkerServices, schedule: Schedule) -> None:
+    """Run one due schedule according to its kind."""
     if services.notifier is None:
-        logger.warning("scheduled_action_skipped", task_id=task.id, reason="Telegram is not set up")
-        return
-    logger.info("scheduled_action_due", task_id=task.id)
+        raise RuntimeError(NO_TELEGRAM)
+    logger.info("schedule_due", schedule_id=schedule.id, kind=schedule.kind)
+    if schedule.kind == ScheduleKind.ACTION:
+        await run_scheduled_action(services, schedule)
+    elif schedule.kind == ScheduleKind.BRIEF:
+        await send_morning_brief(services)
+    else:
+        await deliver(services, reminder_text(schedule))
+
+
+def reminder_text(schedule: Schedule) -> str:
+    """The reminder message, with how to close its to-do or stop a repeating one."""
+    text = REMINDER_TEXT.format(title=schedule.title)
+    if schedule.todo_id is not None:
+        text += TODO_HINT.format(todo_id=schedule.todo_id)
+    if schedule.repeat is not None:
+        text += REPEAT_HINT.format(
+            repeat=describe_repeat(schedule.repeat).capitalize(), schedule_id=schedule.id
+        )
+    return text
+
+
+async def deliver(services: WorkerServices, text: str) -> None:
+    """Send a message to the owner and add it to their Telegram conversation."""
+    await services.notifier.send(text)
+    conversation_id = await services.chat_service.continue_latest_conversation(Channel.TELEGRAM)
+    await services.conversation_store.add_message(conversation_id, MessageRole.ASSISTANT, text)
+
+
+async def run_scheduled_action(services: WorkerServices, schedule: Schedule) -> None:
+    """Run the instruction through Grove's agent, as a message in the owner's chat."""
     chat_service = services.chat_service
     conversation_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
-    prompt = SCHEDULED_ACTION_PROMPT.format(instruction=task.instruction)
+    prompt = SCHEDULED_ACTION_PROMPT.format(instruction=schedule.instruction)
     reply = await chat_service.reply(conversation_id, prompt)
     await services.notifier.send_reply(reply)
-    # It was a job for Grove, not a to-do for the owner, so it is done once it has run.
-    await services.task_service.complete_task(task.user_id, task.id)
     # Memory extraction runs in the background; let it finish before the job ends.
     await chat_service.wait_for_background_tasks()
-    logger.info("scheduled_action_done", task_id=task.id, approvals=len(reply.approvals))
+    logger.info("scheduled_action_done", schedule_id=schedule.id, approvals=len(reply.approvals))
 
 
-async def send_morning_brief(ctx: dict[str, Any]) -> None:
+async def send_morning_brief(services: WorkerServices) -> None:
     """Send the owner a short good-morning message with what is due today."""
-    services: WorkerServices = ctx[SERVICES_KEY]
-    owner = await services.conversation_store.get_or_create_owner()
-    tasks = await services.task_service.open_tasks(owner.id)
-    turns = await brief_turns(services, tasks)
+    turns = await brief_turns(services)
     pieces = [text async for text in services.model_router.stream_reply(TaskType.CHAT, turns)]
-    await deliver(services, "".join(pieces), kind="morning_brief")
+    await deliver(services, "".join(pieces))
 
 
-async def brief_turns(services: WorkerServices, tasks: list[Task]) -> list[ChatTurn]:
-    """The prompt for the morning brief: Grove's persona, the owner, and their tasks."""
-    identity = await load_identity(services.identity_path)
-    about_owner = about_me_for_prompt(await services.user_file.load()) or ""
-    task_lines = [f"- {format_task(task, services.clock)}" for task in tasks]
+async def brief_turns(services: WorkerServices) -> list[ChatTurn]:
+    """The prompt for the morning brief: Grove's persona, the owner, to-dos, today's plan."""
+    owner = await services.conversation_store.get_or_create_owner()
+    clock = services.clock
+    todos = await services.todo_service.open_todos(owner.id)
+    schedules = await services.schedule_service.active(owner.id)
+    today = [
+        schedule
+        for schedule in schedules
+        if schedule.kind != ScheduleKind.BRIEF
+        and clock.local(schedule.next_run_at).date() == clock.now().date()
+    ]
     instructions = BRIEF_INSTRUCTIONS.format(
-        now=services.clock.now().strftime(NOW_FORMAT),
-        about_owner=about_owner,
-        tasks="\n".join(task_lines) or NO_TASKS,
+        now=clock.now().strftime(NOW_FORMAT),
+        about_owner=about_me_for_prompt(await services.user_file.load()) or "",
+        todos="\n".join(f"- {format_todo(todo, clock)}" for todo in todos) or EMPTY_LIST,
+        today="\n".join(f"- {format_schedule(item, clock)}" for item in today) or EMPTY_LIST,
     )
+    identity = await load_identity(services.identity_path)
     return [
         ChatTurn(role=MessageRole.SYSTEM, content=f"{identity}\n\n{instructions}"),
         ChatTurn(role=MessageRole.USER, content=BRIEF_REQUEST),
     ]
 
 
-def scheduled_jobs(settings: Settings) -> list[Any]:
-    """The cron jobs: reminders every minute, and the morning brief if it is turned on."""
-    jobs = [cron(send_due_reminders, name="reminders")]  # second=0 of every minute
-    if settings.morning_brief_enabled:
-        jobs.append(
-            cron(
-                send_morning_brief,
-                name="morning_brief",
-                hour=settings.morning_brief_hour,
-                minute=0,
-            )
-        )
-    return jobs
+async def set_up_morning_brief(settings: Settings, services: WorkerServices) -> None:
+    """Add the daily brief as a schedule the first time; after that the owner manages it."""
+    if not settings.morning_brief_enabled:
+        return
+    owner = await services.conversation_store.get_or_create_owner()
+    await services.schedule_service.ensure_brief(owner.id, settings.morning_brief_hour)
 
 
 async def run_worker() -> None:
@@ -224,27 +244,24 @@ async def run_worker() -> None:
         # Shared with the server, so an approval asked here can be answered there.
         async with open_checkpointer(settings.checkpointer_database_url) as checkpointer:
             services = await build_services(settings, create_session_factory(engine), checkpointer)
+            await set_up_morning_brief(settings, services)
             await run_jobs(settings, services)
     finally:
         await engine.dispose()
 
 
 async def run_jobs(settings: Settings, services: WorkerServices) -> None:
-    """Run the scheduled jobs until the worker is stopped."""
+    """Check for due schedules every minute until the worker is stopped."""
     # Created here, inside the running loop: Arq's Worker takes the current loop when created.
     worker = Worker(
-        cron_jobs=scheduled_jobs(settings),
+        cron_jobs=[cron(run_due_schedules, name="schedules")],  # second 0 of every minute
         redis_settings=RedisSettings(host=settings.redis_host, port=settings.redis_port),
         ctx={SERVICES_KEY: services},
-        # Cron times ("8:00") are the owner's local time, not the server's.
         timezone=ZoneInfo(settings.timezone),
         handle_signals=HANDLE_SIGNALS,
     )
     logger.info(
-        "worker_started",
-        timezone=settings.timezone,
-        morning_brief_hour=settings.morning_brief_hour if settings.morning_brief_enabled else None,
-        telegram=services.notifier is not None,
+        "worker_started", timezone=settings.timezone, telegram=services.notifier is not None
     )
     await worker.async_run()
 

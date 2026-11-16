@@ -24,13 +24,18 @@ from grove.core.database import Channel, MessageRole
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
-from grove.memory.tasks import TaskService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.registry import ToolOutbox
-from tests.fakes import TEST_CLOCK, TEST_NOW, KeywordEmbeddings, make_test_settings
+from tests.fakes import (
+    TEST_CLOCK,
+    TEST_NOW,
+    KeywordEmbeddings,
+    make_planner_context,
+    make_test_settings,
+)
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "GOOGLE_API_KEY": "fake-google-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
@@ -138,7 +143,7 @@ def chat_service(
         ApprovalStore(database_session_factory, TEST_CLOCK),
         ToolOutbox(),
         memory_service,
-        TaskService(database_session_factory, TEST_CLOCK),
+        make_planner_context(database_session_factory),
         extractor,
         PROJECT_IDENTITY_FILE,
         TEST_CLOCK,

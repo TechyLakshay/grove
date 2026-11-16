@@ -18,7 +18,6 @@ from grove.memory.extraction import (
 )
 from grove.memory.preferences import Preference, UserFile
 from grove.memory.service import MemoryService
-from grove.memory.tasks import TaskService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
@@ -142,8 +141,7 @@ async def test_learning_saves_facts_and_confident_preferences(
     memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK)
     owner = await ConversationStore(database_session_factory).get_or_create_owner()
 
-    task_service = TaskService(database_session_factory, TEST_CLOCK)
-    result = await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
+    result = await MemoryExtractor(router, memory_service).learn_from_exchange(
         owner.id, "My sister lives in Pune. I love green tea.", "Nice!"
     )
 
@@ -156,43 +154,52 @@ async def test_learning_saves_facts_and_confident_preferences(
     assert [(item.key, item.value) for item in profile.current] == [("drink", "green tea")]
 
 
-async def test_learning_tracks_tasks(
+async def test_a_correction_replaces_the_old_fact(
     database_session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """New tasks are added; only open tasks the model was shown can be marked done."""
+    """A corrected fact (Delhi -> Pune) replaces the old one, so the two never conflict."""
+    router = make_router([], monkeypatch)
+    memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK)
     owner = await ConversationStore(database_session_factory).get_or_create_owner()
-    task_service = TaskService(database_session_factory, TEST_CLOCK)
-    old_task = await task_service.add_task(owner.id, "Finish the demo site")
+    # The fake embeddings know only a few words, so the facts use them (sister, pune, tea).
+    old = await memory_service.add_memory(
+        owner.id, "Owner's sister lives in Delhi.", MemoryKind.FACT
+    )
     extraction_reply = json.dumps(
         {
-            "new_tasks": [{"title": "Book train to Mohali", "due": "by Thursday"}],
-            # 999 was never shown to the model, so it must be ignored.
-            "completed_task_ids": [old_task.id, 999],
+            "facts": [
+                {"content": "Owner's sister lives in Pune.", "kind": "fact", "replaces": old.id},
+                # 999 was never shown to the model, so nothing is deleted for it.
+                {"content": "Owner drinks tea daily.", "kind": "fact", "replaces": 999},
+            ]
         }
     )
     router = make_router([extraction_reply], monkeypatch)
     memory_service = MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK)
 
-    await MemoryExtractor(router, memory_service, task_service).learn_from_exchange(
-        owner.id, "Demo site is done! Now I need to book the train by Thursday.", "Great!"
+    await MemoryExtractor(router, memory_service).learn_from_exchange(
+        owner.id, "My sister moved to Pune. I drink tea daily.", "Got it!"
     )
 
-    open_tasks = await task_service.open_tasks(owner.id)
-    assert [(task.title, task.due) for task in open_tasks] == [
-        ("Book train to Mohali", "by Thursday")
+    memories = await memory_service.recent_memories(owner.id)
+    assert sorted(memory.content for memory in memories) == [
+        "Owner drinks tea daily.",
+        "Owner's sister lives in Pune.",
     ]
 
 
-def test_extractor_sees_open_tasks_with_numbers() -> None:
-    """Open tasks reach the model with their numbers, so it can say which one is done."""
+def test_known_memories_are_numbered_and_plans_are_not_facts() -> None:
+    """Known memories carry numbers to replace; the prompt keeps plans out of memory."""
     context = ExchangeContext(
-        user_message="demo is done",
-        assistant_reply="Nice!",
-        open_tasks=["#3 Finish the demo site (due: by Friday)"],
+        user_message="going to the market at 1",
+        assistant_reply="Okay!",
+        known_memories=["#42 Owner's bike is a Moto 350."],
     )
 
-    data_turn = build_extraction_turns(context)[1].content
+    system_turn, data_turn = build_extraction_turns(context)
 
-    assert "<open_tasks>\n- #3 Finish the demo site (due: by Friday)\n</open_tasks>" in data_turn
+    assert "- #42 Owner's bike is a Moto 350." in data_turn.content
+    assert "plans, things to do, reminders, or schedules" in system_turn.content
+    assert "open_tasks" not in data_turn.content

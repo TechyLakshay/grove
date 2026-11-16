@@ -1,12 +1,13 @@
 """Postgres tables and the async connection to the database."""
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -15,6 +16,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -34,6 +36,7 @@ MAX_ENUM_LENGTH = 20
 MAX_TASK_TITLE_LENGTH = 300
 MAX_DUE_LENGTH = 100
 MAX_INSTRUCTION_LENGTH = 1000
+MAX_REPEAT_LENGTH = 50
 MAX_TOOL_NAME_LENGTH = 100
 MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
@@ -169,40 +172,121 @@ class Memory(Base):
     created_at: Mapped[CreatedAt]
 
 
-class TaskStatus(StrEnum):
-    """Where a task stands. Phase 4 adds statuses for tasks Grove works on itself."""
+class TodoStatus(StrEnum):
+    """Where a to-do stands."""
 
     OPEN = "open"
     DONE = "done"
-    CANCELLED = "cancelled"
+    # Removed without being done ("clear my list"), so it is not counted as finished.
+    DROPPED = "dropped"
 
 
-class Task(Base):
-    """Something the owner needs to do, tracked until it is done."""
+class Todo(Base):
+    """Something the owner needs to do themselves, tracked until it is done or dropped.
 
-    __tablename__ = "tasks"
+    A due date never sends anything by itself; a reminder is a separate Schedule.
+    """
+
+    __tablename__ = "todos"
     # The common question is "what is still open for this owner?".
-    __table_args__ = (Index("ix_tasks_user_id_status", "user_id", "status"),)
+    __table_args__ = (Index("ix_todos_user_id_status", "user_id", "status"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String(MAX_TASK_TITLE_LENGTH))
-    status: Mapped[TaskStatus] = mapped_column(enum_column(TaskStatus), default=TaskStatus.OPEN)
+    notes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[TodoStatus] = mapped_column(enum_column(TodoStatus), default=TodoStatus.OPEN)
     # Kept as the owner said it ("by Friday"); small models get date arithmetic wrong.
-    due: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
-    # The same due date worked out in code, so reminders can use it; None when too vague.
+    due_text: Mapped[str | None] = mapped_column(String(MAX_DUE_LENGTH))
+    # The same due date worked out in code; None when too vague ("next week").
+    due_on: Mapped[date | None] = mapped_column(Date)
+    # Only when a time was said ("Friday 5pm").
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # When the reminder was sent (or claimed for sending), so it is sent only once.
-    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # What Grove itself should do when the task is due ("tell me a joke"); None means a plain
-    # reminder for the owner.
-    instruction: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
     source_message_id: Mapped[int | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL")
     )
     created_at: Mapped[CreatedAt]
     updated_at: Mapped[UpdatedAt]
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ScheduleKind(StrEnum):
+    """What happens when a schedule fires."""
+
+    # The owner gets "⏰ Reminder: ..." and does the thing themselves.
+    REMINDER = "reminder"
+    # Grove carries out an instruction with its tools and sends the result.
+    ACTION = "action"
+    # The morning brief: what is due today.
+    BRIEF = "brief"
+
+
+class ScheduleStatus(StrEnum):
+    """Whether a schedule will still fire."""
+
+    ACTIVE = "active"
+    # A one-time schedule that has fired.
+    FINISHED = "finished"
+    CANCELLED = "cancelled"
+
+
+class Schedule(Base):
+    """Something that happens at a set time, once or repeating ("every day at 8")."""
+
+    __tablename__ = "schedules"
+    # The worker asks every minute: "which active schedules are due?".
+    __table_args__ = (Index("ix_schedules_status_next_run_at", "status", "next_run_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[ScheduleKind] = mapped_column(enum_column(ScheduleKind))
+    title: Mapped[str] = mapped_column(String(MAX_TASK_TITLE_LENGTH))
+    # For actions: what Grove should do ("tell the owner a fresh joke").
+    instruction: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
+    # A reminder about a to-do; closing the to-do cancels the reminder.
+    todo_id: Mapped[int | None] = mapped_column(ForeignKey("todos.id", ondelete="SET NULL"))
+    # As the owner said it ("every day at 8am"), so a wrongly worked-out time is easy to spot.
+    when_text: Mapped[str] = mapped_column(String(MAX_DUE_LENGTH))
+    # None = once; otherwise a rule worked out in code, e.g. "daily" or "weekly:mon,thu".
+    repeat: Mapped[str | None] = mapped_column(String(MAX_REPEAT_LENGTH))
+    # The only thing the worker looks at; None once a one-time schedule has fired.
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[ScheduleStatus] = mapped_column(
+        enum_column(ScheduleStatus), default=ScheduleStatus.ACTIVE
+    )
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
+
+
+class RunStatus(StrEnum):
+    """How one firing of a schedule went."""
+
+    RUNNING = "running"
+    SENT = "sent"
+    FAILED = "failed"
+    # Too late to be useful (e.g. the worker was off), so nothing was sent.
+    SKIPPED = "skipped"
+
+
+class ScheduleRun(Base):
+    """One firing of a schedule: a log, and the guarantee that each occurrence runs once."""
+
+    __tablename__ = "schedule_runs"
+    # Two workers, or a retry after a crash, can never run the same occurrence twice.
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "due_at", name="uq_schedule_runs_schedule_id_due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(
+        ForeignKey("schedules.id", ondelete="CASCADE"), index=True
+    )
+    # Which occurrence this was.
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[RunStatus] = mapped_column(enum_column(RunStatus))
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ToolAccess(StrEnum):

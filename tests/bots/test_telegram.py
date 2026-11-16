@@ -1,6 +1,6 @@
 """Tests for the Telegram bot, using fake Telegram updates and a fake chat service."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,7 +13,7 @@ from grove.api.chat import ApprovalRequest, ChatReply
 from grove.bots.telegram import (
     FORGET_USAGE_REPLY,
     NEW_CONVERSATION_REPLY,
-    NO_OPEN_TASKS_REPLY,
+    NO_OPEN_TODOS_REPLY,
     NO_REMINDERS_REPLY,
     NO_SCHEDULES_REPLY,
     PRIVATE_BOT_REPLY,
@@ -22,7 +22,7 @@ from grove.bots.telegram import (
     markdown_to_telegram_html,
     split_message,
 )
-from grove.core.database import Channel, Task
+from grove.core.database import Channel, Schedule, ScheduleKind, Todo
 from grove.memory.preferences import Preference, PreferenceProfile
 from grove.tools.registry import Attachment
 from tests.fakes import TEST_CLOCK, TEST_NOW
@@ -122,63 +122,96 @@ class FakeMemoryService:
         return found
 
 
-class FakeTaskService:
-    """Stands in for TaskService with two to-dos, a timed reminder, and a scheduled job."""
+class FakeTodoService:
+    """Stands in for TodoService with two open to-dos."""
 
     def __init__(self) -> None:
-        """Start with the four open tasks."""
-        self.tasks = [
-            SimpleNamespace(
-                id=3, title="Finish the demo site", due="by Friday", due_at=None, instruction=None
+        """Start with two open to-dos."""
+        self.todos = [
+            Todo(
+                id=3,
+                title="Finish the demo site",
+                due_text="by Friday",
+                due_on=date(2026, 11, 13),
             ),
-            SimpleNamespace(
-                id=4, title="Book train to Mohali", due=None, due_at=None, instruction=None
-            ),
-            Task(
-                id=6,
-                title="Joke",
-                due="kal 5.19 pm",
-                due_at=TEST_NOW + timedelta(hours=20, minutes=19),
-                instruction="Tell the owner a fresh joke.",
-            ),
-            Task(
-                id=5,
-                title="Go to the gym",
-                due="kal subah 7 baje",
-                due_at=TEST_NOW + timedelta(hours=10),
-                instruction=None,
-            ),
+            Todo(id=4, title="Book train to Mohali"),
         ]
         self.clock = TEST_CLOCK
         self.completed: list[int] = []
+        self.dropped: list[int] = []
+
+    async def open_todos(self, user_id: int) -> list[Todo]:
+        """Return the open to-dos."""
+        return self.todos
+
+    async def complete(self, user_id: int, todo_id: int) -> Todo | None:
+        """Record a completion if the to-do is open."""
+        return self._close(todo_id, self.completed)
+
+    async def drop(self, user_id: int, todo_id: int) -> Todo | None:
+        """Record a drop if the to-do is open."""
+        return self._close(todo_id, self.dropped)
+
+    def _close(self, todo_id: int, closed_ids: list[int]) -> Todo | None:
+        """Move an open to-do into the given list."""
+        found = [todo for todo in self.todos if todo.id == todo_id]
+        if not found:
+            return None
+        self.todos = [todo for todo in self.todos if todo.id != todo_id]
+        closed_ids.append(todo_id)
+        return found[0]
+
+
+class FakeScheduleService:
+    """Stands in for ScheduleService with a reminder, the morning brief, and a job."""
+
+    def __init__(self) -> None:
+        """Start with three active schedules, soonest first."""
+        self.schedules = [
+            Schedule(
+                id=5,
+                kind=ScheduleKind.REMINDER,
+                title="Go to the gym",
+                next_run_at=TEST_NOW + timedelta(hours=10),
+            ),
+            Schedule(
+                id=7,
+                kind=ScheduleKind.BRIEF,
+                title="Morning brief",
+                repeat="daily",
+                next_run_at=TEST_NOW + timedelta(hours=11),
+            ),
+            Schedule(
+                id=6,
+                kind=ScheduleKind.ACTION,
+                title="Joke",
+                instruction="Tell the owner a fresh joke.",
+                next_run_at=TEST_NOW + timedelta(hours=20, minutes=19),
+            ),
+        ]
+        self.clock = TEST_CLOCK
         self.cancelled: list[int] = []
 
-    async def open_tasks(self, user_id: int) -> list[SimpleNamespace]:
-        """Return the open tasks."""
-        return self.tasks
+    async def active(self, user_id: int) -> list[Schedule]:
+        """Return the active schedules."""
+        return self.schedules
 
-    async def complete_task(self, user_id: int, task_id: int) -> bool:
-        """Record a completion if the task is open."""
-        return self._close(task_id, self.completed)
-
-    async def cancel_task(self, user_id: int, task_id: int) -> bool:
-        """Record a cancellation if the task is open."""
-        return self._close(task_id, self.cancelled)
-
-    def _close(self, task_id: int, closed_ids: list[int]) -> bool:
-        """Move an open task into the given list."""
-        if all(task.id != task_id for task in self.tasks):
-            return False
-        self.tasks = [task for task in self.tasks if task.id != task_id]
-        closed_ids.append(task_id)
-        return True
+    async def cancel(self, user_id: int, schedule_id: int) -> Schedule | None:
+        """Record a cancellation if the schedule is active."""
+        found = [schedule for schedule in self.schedules if schedule.id == schedule_id]
+        if not found:
+            return None
+        self.schedules = [schedule for schedule in self.schedules if schedule.id != schedule_id]
+        self.cancelled.append(schedule_id)
+        return found[0]
 
 
 def make_bot(
     chat_service: FakeChatService,
     owner_id: int | None = OWNER_ID,
     memory_service: FakeMemoryService | None = None,
-    task_service: FakeTaskService | None = None,
+    todo_service: FakeTodoService | None = None,
+    schedule_service: FakeScheduleService | None = None,
 ) -> TelegramBot:
     """A bot wired to the fake services."""
     return TelegramBot(
@@ -186,7 +219,8 @@ def make_bot(
         owner_id,
         chat_service,
         memory_service or FakeMemoryService(),
-        task_service or FakeTaskService(),
+        todo_service or FakeTodoService(),
+        schedule_service or FakeScheduleService(),
     )
 
 
@@ -361,104 +395,105 @@ async def test_stranger_cannot_read_memories() -> None:
     assert sent_replies(update) == [PRIVATE_BOT_REPLY]
 
 
-async def test_tasks_command_lists_open_tasks() -> None:
-    """/tasks shows each open task with its number and due date."""
-    update = make_update(OWNER_ID, "/tasks")
+async def test_todos_command_lists_open_to_dos() -> None:
+    """/todos (and /tasks) shows each open to-do with its number and due date."""
+    update = make_update(OWNER_ID, "/todos")
 
-    await make_bot(FakeChatService()).handle_tasks(update, None)
+    await make_bot(FakeChatService()).handle_todos(update, None)
 
     listing = sent_replies(update)[0]
-    assert "#3 Finish the demo site (due: by Friday)" in listing
+    assert "#3 Finish the demo site (due: by Friday = Fri 13 Nov)" in listing
     assert "#4 Book train to Mohali" in listing
-    assert "#6" not in listing
 
 
-async def test_reminders_command_lists_upcoming_reminders_soonest_first() -> None:
-    """/reminders shows only timed reminders still to come, with the exact time."""
+async def test_reminders_command_lists_only_reminders() -> None:
+    """/reminders shows reminders with their exact time; jobs are not listed there."""
     update = make_update(OWNER_ID, "/reminders")
 
     await make_bot(FakeChatService()).handle_reminders(update, None)
 
     assert sent_replies(update) == [
-        "⏰ Upcoming reminders:\n"
-        "#5 Fri 13 Nov, 07:00 AM: Go to the gym\n"
-        "Use /drop <number> to cancel one."
+        "⏰ Reminders:\n"
+        "#s5 Fri 13 Nov, 07:00 AM: Go to the gym\n"
+        "Use /drop s<number> to stop one, e.g. /drop s4."
     ]
 
 
-async def test_schedules_command_lists_jobs_grove_will_do() -> None:
-    """/schedules shows the scheduled jobs with what Grove will do."""
+async def test_schedules_command_lists_jobs_and_the_brief() -> None:
+    """/schedules shows Grove's jobs and the repeating morning brief."""
     update = make_update(OWNER_ID, "/schedules")
 
     await make_bot(FakeChatService()).handle_schedules(update, None)
 
     assert sent_replies(update) == [
         "🤖 Scheduled jobs:\n"
-        "#6 Fri 13 Nov, 05:19 PM: Tell the owner a fresh joke.\n"
-        "Use /drop <number> to cancel one."
+        "#s7 Fri 13 Nov, 08:00 AM 🔁 every day: Morning brief\n"
+        "#s6 Fri 13 Nov, 05:19 PM: Tell the owner a fresh joke.\n"
+        "Use /drop s<number> to stop one, e.g. /drop s4."
     ]
 
 
-async def test_empty_reminder_and_schedule_lists_say_how_to_add_one() -> None:
-    """With nothing set, both commands explain how to set one."""
-    task_service = FakeTaskService()
-    task_service.tasks = []
-    bot = make_bot(FakeChatService(), task_service=task_service)
-    reminders_update = make_update(OWNER_ID, "/reminders")
-    schedules_update = make_update(OWNER_ID, "/schedules")
+async def test_empty_lists_say_how_to_add_one() -> None:
+    """With nothing set, each command explains how to set one."""
+    todo_service = FakeTodoService()
+    todo_service.todos = []
+    schedule_service = FakeScheduleService()
+    schedule_service.schedules = []
+    bot = make_bot(FakeChatService(), todo_service=todo_service, schedule_service=schedule_service)
+    updates = [make_update(OWNER_ID, command) for command in ["/todos", "/reminders", "/schedules"]]
 
-    await bot.handle_reminders(reminders_update, None)
-    await bot.handle_schedules(schedules_update, None)
+    await bot.handle_todos(updates[0], None)
+    await bot.handle_reminders(updates[1], None)
+    await bot.handle_schedules(updates[2], None)
 
-    assert sent_replies(reminders_update) == [NO_REMINDERS_REPLY]
-    assert sent_replies(schedules_update) == [NO_SCHEDULES_REPLY]
-
-
-async def test_tasks_command_with_nothing_open() -> None:
-    """/tasks says so when there is nothing to do."""
-    task_service = FakeTaskService()
-    task_service.tasks = []
-    update = make_update(OWNER_ID, "/tasks")
-
-    await make_bot(FakeChatService(), task_service=task_service).handle_tasks(update, None)
-
-    assert sent_replies(update) == [NO_OPEN_TASKS_REPLY]
+    assert [sent_replies(update) for update in updates] == [
+        [NO_OPEN_TODOS_REPLY],
+        [NO_REMINDERS_REPLY],
+        [NO_SCHEDULES_REPLY],
+    ]
 
 
-async def test_done_marks_a_task_finished() -> None:
-    """/done 3 completes task #3."""
-    task_service = FakeTaskService()
+async def test_done_marks_a_to_do_finished() -> None:
+    """/done 3 completes to-do #3 and names it."""
+    todo_service = FakeTodoService()
     update = make_update(OWNER_ID, "/done 3")
 
-    await make_bot(FakeChatService(), task_service=task_service).handle_done(update, with_args("3"))
+    await make_bot(FakeChatService(), todo_service=todo_service).handle_done(update, with_args("3"))
 
-    assert task_service.completed == [3]
-    assert "marked done #3" in sent_replies(update)[0]
-
-
-async def test_drop_cancels_a_task() -> None:
-    """/drop #4 cancels task #4 (a leading # is fine)."""
-    task_service = FakeTaskService()
-    update = make_update(OWNER_ID, "/drop #4")
-
-    await make_bot(FakeChatService(), task_service=task_service).handle_drop(
-        update, with_args("#4")
-    )
-
-    assert task_service.cancelled == [4]
+    assert todo_service.completed == [3]
+    assert sent_replies(update) == ["Nice work, marked done #3: Finish the demo site."]
 
 
-async def test_done_with_unknown_or_missing_number() -> None:
+async def test_drop_a_to_do_or_a_schedule() -> None:
+    """/drop #4 drops to-do #4; /drop s6 stops schedule 6. The numbers never mix up."""
+    todo_service = FakeTodoService()
+    schedule_service = FakeScheduleService()
+    bot = make_bot(FakeChatService(), todo_service=todo_service, schedule_service=schedule_service)
+    drop_todo = make_update(OWNER_ID, "/drop #4")
+    stop_schedule = make_update(OWNER_ID, "/drop s6")
+
+    await bot.handle_drop(drop_todo, with_args("#4"))
+    await bot.handle_drop(stop_schedule, with_args("s6"))
+
+    assert (todo_service.dropped, schedule_service.cancelled) == ([4], [6])
+    assert sent_replies(drop_todo) == ["Dropped #4: Book train to Mohali."]
+    assert sent_replies(stop_schedule) == ["Stopped s6: Joke. It won't fire again."]
+
+
+async def test_unknown_or_missing_numbers() -> None:
     """A wrong number is reported, and a missing one gets usage help."""
     unknown = make_update(OWNER_ID, "/done 99")
     missing = make_update(OWNER_ID, "/done")
+    unknown_schedule = make_update(OWNER_ID, "/drop s99")
     bot = make_bot(FakeChatService())
 
     await bot.handle_done(unknown, with_args("99"))
     await bot.handle_done(missing, with_args())
+    await bot.handle_drop(unknown_schedule, with_args("s99"))
 
-    assert sent_replies(unknown) == ["I couldn't find an open task #99."]
+    assert sent_replies(unknown) == ["I couldn't find an open to-do #99."]
     assert "/done 3" in sent_replies(missing)[0]
+    assert sent_replies(unknown_schedule) == ["I couldn't find anything open as s99."]
 
 
 # --- approvals -----------------------------------------------------------------------------
@@ -590,7 +625,8 @@ async def test_signin_opens_the_site_and_explains_the_viewer() -> None:
         OWNER_ID,
         FakeChatService(),
         FakeMemoryService(),
-        FakeTaskService(),
+        FakeTodoService(),
+        FakeScheduleService(),
         browser,
         "http://localhost:6080",
     )
@@ -606,7 +642,13 @@ async def test_signin_refuses_sites_not_in_the_list() -> None:
     """Only sites in LOGGED_IN_SITES can be signed in to."""
     browser = FakeBrowserClient(["amazon.in"])
     bot = TelegramBot(
-        FAKE_TOKEN, OWNER_ID, FakeChatService(), FakeMemoryService(), FakeTaskService(), browser
+        FAKE_TOKEN,
+        OWNER_ID,
+        FakeChatService(),
+        FakeMemoryService(),
+        FakeTodoService(),
+        FakeScheduleService(),
+        browser,
     )
     update = make_update(OWNER_ID, "/signin flipkart.com")
 

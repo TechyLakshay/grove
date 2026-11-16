@@ -1,7 +1,8 @@
 # Grove's data model: to-dos, schedules, memories (redesign plan)
 
-Status: **agreed** (decisions in section 8), not built yet. Written 15 Nov 2026 after a real
-chat went wrong. Tracked as task 4.2a in `TASKS.md`.
+Status: **built** (15 Nov 2026, task 4.2a in `TASKS.md`). Written the same day after a real
+chat went wrong. Decisions are in section 8; where the build differs from the plan, see
+section 9.
 
 ---
 
@@ -195,3 +196,23 @@ the overloaded `tasks` table.
 2. **Event memories stay** ("Owner had an interview on 3 Nov"), searchable, and out of the
    prompt after 30 days. Plans are never memories; they are to-dos or nothing.
 3. **Conversation gap: 6 hours** without a message starts a fresh conversation.
+
+---
+
+## 9. As built: where it differs from the plan
+
+| Plan said | Built | Why |
+|---|---|---|
+| `schedules.time_of_day` column | Not needed | The next time keeps the clock time of the last one (`next_occurrence`). |
+| `memories.superseded_by` | The old memory is **deleted** when a new fact names it in `replaces` | Simpler: no filter needed on every search, and the prompt only ever sees current facts. |
+| `memories.last_used_at` | Not yet | Only useful once old facts are pruned; later. |
+| `schedule_runs.message_id` | Not stored | The run's status and error are what `/schedules` and debugging need. |
+| A one-time schedule gets `next_run_at = NULL` | Kept, status `finished` | Shows when it ran. |
+
+Code map:
+- `grove/memory/dates.py`: time words, Hinglish, repeat rules (`split_repeat`, `next_occurrence`).
+- `grove/memory/todos.py`: `TodoService`. `grove/memory/schedules.py`: `ScheduleService`, `claim_due`.
+- `grove/tools/builtin/planner.py`: `add_todo`, `complete_todo`, `drop_todo`, `set_reminder`,
+  `schedule_action`, `move_schedule`, `cancel_schedule`.
+- `grove/workers/worker.py`: one job every minute, `run_due_schedules`.
+- Migration `16af5a035e37`: moves old `tasks` rows (to-dos keep their numbers), then drops `tasks`.

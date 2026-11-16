@@ -9,9 +9,13 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from grove.api.chat import PlannerContext
 from grove.core.config import Clock, Settings
 from grove.core.database import EMBEDDING_DIMENSIONS
+from grove.memory.schedules import ScheduleService
+from grove.memory.todos import TodoService
 
 # A fixed "now" so date tests never depend on the real day: Thursday 12 Nov 2026, 9pm in India.
 TEST_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -86,3 +90,12 @@ class ScriptedChatModel(BaseChatModel):
 def tool_call(name: str, arguments: dict[str, object], call_id: str = "call-1") -> AIMessage:
     """A model reply that asks for one tool call."""
     return AIMessage(content="", tool_calls=[{"name": name, "args": arguments, "id": call_id}])
+
+
+def make_planner_context(
+    session_factory: async_sessionmaker[AsyncSession], clock: Clock = TEST_CLOCK
+) -> PlannerContext:
+    """The to-do and schedule prompt sections, read from the test database."""
+    return PlannerContext(
+        TodoService(session_factory, clock), ScheduleService(session_factory, clock)
+    )

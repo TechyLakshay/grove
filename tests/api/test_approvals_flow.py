@@ -18,7 +18,6 @@ from grove.core.database import Channel
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
-from grove.memory.tasks import TaskService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
@@ -29,6 +28,7 @@ from tests.fakes import (
     TEST_CLOCK,
     KeywordEmbeddings,
     ScriptedChatModel,
+    make_planner_context,
     make_test_settings,
     tool_call,
 )
@@ -97,7 +97,7 @@ def make_chat_service(
         ApprovalStore(database_session_factory, TEST_CLOCK),
         outbox,
         MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK),
-        TaskService(database_session_factory, TEST_CLOCK),
+        make_planner_context(database_session_factory),
         SilentExtractor(),
         PROJECT_IDENTITY_FILE,
         TEST_CLOCK,

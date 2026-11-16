@@ -33,7 +33,7 @@ tested, and easy to explain.
 | Agent layer | **LangGraph** `StateGraph` | Only place LangGraph is used |
 | Memory layer | Our own code: Postgres + pgvector (SQLite allowed for light mode), plus owner-editable Markdown files | NO LangGraph Store, NO LangChain memory |
 | Tool layer | Our own Pydantic tools + `ToolRegistry`, MCP servers via official `mcp` SDK | Converted to LangChain tool format only when handed to the graph |
-| Background layer | Arq + Redis, our own `tasks` table | Workers invoke the LangGraph agent by thread ID |
+| Background layer | Arq + Redis, our own `schedules` + `schedule_runs` tables | Workers fire schedules and invoke the LangGraph agent |
 | Learning layer | Our own feedback, reflection, skill library, evals, DSPy, fine-tuning | |
 | API / interface | FastAPI, python-telegram-bot, Streamlit dashboard | |
 | Observability | Structured logging, Langfuse | |
@@ -45,11 +45,11 @@ tested, and easy to explain.
 2. LangGraph is used ONLY in the agent layer (`grove/agent/`).
 3. LangGraph's Postgres checkpointer stores agent run state only (pause, resume, approvals).
    It is NOT the long-term memory system.
-4. Storage is hybrid (see "Data storage" below): messages, memories, tasks, feedback, and audit
+4. Storage is hybrid (see "Data storage" below): messages, memories, to-dos, schedules, feedback, and audit
    logs are our own SQLAlchemy models in Postgres; preferences, lessons, and skills are Markdown
    files the owner can read and edit.
 5. The rest of the app talks only to our service classes (`ModelRouter`, `MemoryService`,
-   `ToolRegistry`, `AgentRunner`, `TaskService`), never directly to framework internals.
+   `ToolRegistry`, `AgentRunner`, `TodoService`, `ScheduleService`), never directly to framework internals.
    Swapping a framework must only require changes inside its own layer.
 
 ## Data storage (hybrid)
@@ -62,7 +62,8 @@ small data the owner should be able to read and fix goes in Markdown files.
 | Postgres | `users`, `conversations`, `messages` | Many rows; fast "last N messages" queries |
 | Postgres + pgvector | memories (facts with embeddings) | Vector search needs an index |
 | Postgres | LangGraph checkpoints | LangGraph's checkpointer needs a real database |
-| Postgres | `tasks` | Owner's to-dos now, background goals later; status changes need transactions |
+| Postgres | `todos` | Things the owner does; changed only by chat tools, never by the extractor |
+| Postgres | `schedules`, `schedule_runs` | Reminders, Grove's own jobs, the morning brief; once or repeating; each run unique (see `plan/data-model.md`) |
 | Postgres | `feedback`, `audit_log` | Append-only records that get filtered and exported |
 | Markdown | `user.md` | Owner-written "About me" + preferences Grove learns; owner reads and corrects |
 | Markdown | `lessons.md` | Short rules from nightly reflection; owner deletes bad ones |

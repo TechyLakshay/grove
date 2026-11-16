@@ -1,0 +1,109 @@
+"""Tests for the planner tools: to-dos and schedules change only through these, visibly."""
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from grove.core.database import ToolAccess, ToolCallStatus
+from grove.memory.conversations import ConversationStore
+from grove.memory.schedules import ScheduleService
+from grove.memory.todos import TodoService
+from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
+from grove.tools.registry import ToolRegistry
+from tests.fakes import TEST_CLOCK
+
+PLANNER_TOOLS = [
+    "add_todo",
+    "complete_todo",
+    "drop_todo",
+    "set_reminder",
+    "schedule_action",
+    "move_schedule",
+    "cancel_schedule",
+]
+
+
+@pytest.fixture
+def registry(database_session_factory: async_sessionmaker[AsyncSession]) -> ToolRegistry:
+    """A registry with the planner tools, saving for the test owner."""
+    store = ConversationStore(database_session_factory)
+
+    async def owner_id() -> int:
+        """The test owner's ID."""
+        return (await store.get_or_create_owner()).id
+
+    registry = ToolRegistry(database_session_factory)
+    todo_service = TodoService(database_session_factory, TEST_CLOCK)
+    schedule_service = ScheduleService(database_session_factory, TEST_CLOCK)
+    for tool in [
+        *build_todo_tools(todo_service, owner_id),
+        *build_schedule_tools(schedule_service, owner_id),
+    ]:
+        registry.register(tool)
+    return registry
+
+
+async def test_add_and_finish_a_to_do(registry: ToolRegistry) -> None:
+    """The model is told the number and worked-out date, and finishing it says so."""
+    added = await registry.call("chat-1", "add_todo", {"title": "Buy mirrors", "due": "Saturday"})
+    finished = await registry.call("chat-1", "complete_todo", {"todo_id": 1})
+
+    assert added.output == "Added to-do #1 Buy mirrors (due: Saturday = Sat 14 Nov)."
+    assert finished.output.startswith("Marked done: #1 Buy mirrors.")
+
+
+async def test_an_unknown_to_do_number_is_an_error(registry: ToolRegistry) -> None:
+    """A made-up number changes nothing, and the model is told."""
+    result = await registry.call("chat-1", "drop_todo", {"todo_id": 99})
+
+    assert result.status == ToolCallStatus.ERROR
+    assert "no open to-do #99" in result.output
+
+
+async def test_reminder_is_set_with_the_exact_time(registry: ToolRegistry) -> None:
+    """Said at 9 pm on Thursday: "kal subah 7 baje" is Friday 7 am."""
+    arguments = {"what": "Gym", "when": "kal subah 7 baje"}
+
+    result = await registry.call("chat-1", "set_reminder", arguments)
+
+    assert result.output == (
+        "Reminder set: #s1 Fri 13 Nov, 07:00 AM: Gym. Tell the owner this exact time."
+    )
+
+
+async def test_repeating_job_from_the_13_nov_chat(registry: ToolRegistry) -> None:
+    """The request that failed before: greet every day at 8 AM with pending tasks."""
+    arguments = {
+        "instruction": "Greet the owner and list today's pending to-dos.",
+        "when": "every day at 8:00 AM",
+    }
+
+    result = await registry.call("chat-1", "schedule_action", arguments)
+
+    assert result.status == ToolCallStatus.OK
+    assert "Fri 13 Nov, 08:00 AM 🔁 every day: Greet the owner" in result.output
+
+
+@pytest.mark.parametrize("when", ["someday", "today 6 pm", "every day"])
+async def test_unclear_times_ask_for_a_clear_time(registry: ToolRegistry, when: str) -> None:
+    """A vague, past, or time-less repeating time saves nothing and asks for a clear time."""
+    result = await registry.call("chat-1", "set_reminder", {"what": "Gym", "when": when})
+
+    assert result.status == ToolCallStatus.ERROR
+    assert "Ask the owner for a clear time" in result.output
+
+
+async def test_move_and_cancel_a_schedule(registry: ToolRegistry) -> None:
+    """A schedule can be moved (keeping its repeat) and stopped by its number."""
+    arguments = {"what": "Read", "when": "9pm", "repeat": "daily"}
+    await registry.call("chat-1", "set_reminder", arguments)
+
+    moved = await registry.call("chat-1", "move_schedule", {"schedule_id": 1, "when": "10pm"})
+    cancelled = await registry.call("chat-1", "cancel_schedule", {"schedule_id": 1})
+
+    assert "10:00 PM 🔁 every day: Read" in moved.output
+    assert cancelled.output == "Cancelled #s1: Read. It will not fire again."
+
+
+def test_planner_tools_change_only_groves_own_lists(registry: ToolRegistry) -> None:
+    """No approval prompt: they change Grove's lists, never the outside world."""
+    assert all(registry.find(name).access == ToolAccess.INTERNAL for name in PLANNER_TOOLS)
