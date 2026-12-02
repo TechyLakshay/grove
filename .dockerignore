@@ -1,0 +1,17 @@
+# Keep secrets, personal data, and local clutter out of the image.
+.env
+.env.*
+grove_data/
+backups/
+.git/
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+tests/
+dashboard/
+browser/
+plan/
+.vscode/
+.idea/

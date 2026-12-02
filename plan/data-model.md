@@ -111,8 +111,10 @@ Same table, stricter rules:
 
 - `user.md`: About me (owner writes) + learned preferences.
 - `users`, `conversations`, `messages`, `approvals`, `audit_log`.
-- `jobs` (Phase 4.3): long background work with a LangGraph thread. A **separate table**, not
-  more columns on to-dos. A schedule of kind `action` can start a job later.
+- Goals Grove keeps working on (Phase 4.3, later): **no separate `jobs` table** (changed 25 Nov).
+  A goal is an `action` schedule plus a `notes` column (what it learned between runs), a
+  `paused` status, and tools to stay quiet or finish itself. A separate table only if work ever
+  needs hours of steps between checkpoints.
 
 ---
 

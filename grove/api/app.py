@@ -49,8 +49,6 @@ WRONG_EVENT_LOOP_MESSAGE = (
     "Grove needs the selector event loop on Windows. Start it with `uv run grove`, "
     "not with the uvicorn command."
 )
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8000
 
 
 @asynccontextmanager
@@ -210,10 +208,11 @@ def create_app() -> FastAPI:
 
 def run() -> None:
     """Start Grove's server: `uv run grove`."""
+    settings = load_settings()
     uvicorn.run(
         APP_IMPORT_PATH,
         factory=True,
-        host=DEFAULT_HOST,
-        port=DEFAULT_PORT,
+        host=settings.api_host,
+        port=settings.api_port,
         loop=LOOP_FACTORY_IMPORT_PATH,
     )
