@@ -8,19 +8,26 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner, Checkpointer, open_checkpointer
 from grove.api.chat import ChatService, PlannerContext, chat_router, load_identity
-from grove.bots.telegram import TelegramBot
+from grove.bots.telegram import TelegramBot, TelegramNotifier
 from grove.core.config import Clock, Settings, create_clock, load_environment, load_settings
 from grove.core.database import (
     check_database_connection,
     create_database_engine,
     create_session_factory,
+)
+from grove.core.health import (
+    HealthChecker,
+    WorkerHeartbeat,
+    WorkerWatchdog,
+    create_redis_client,
 )
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
@@ -67,6 +74,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         services = await build_services(settings, create_session_factory(engine), checkpointer)
         app.state.chat_service = services.chat
+        start_health_checks(app, settings, engine, exit_stack)
         telegram_bot = build_telegram_bot(settings, services)
         if telegram_bot is not None:
             await telegram_bot.start()
@@ -163,6 +171,31 @@ def build_tool_registry(
     return registry
 
 
+def start_health_checks(
+    app: FastAPI, settings: Settings, engine: AsyncEngine, exit_stack: AsyncExitStack
+) -> None:
+    """Set up /health and the watchdog that alerts the owner when the worker stops."""
+    redis = create_redis_client(settings.redis_host, settings.redis_port)
+    exit_stack.push_async_callback(redis.aclose)
+    heartbeat = WorkerHeartbeat(redis, create_clock(settings))
+    app.state.health_checker = HealthChecker(engine, redis, heartbeat)
+    watchdog_task = start_watchdog(settings, heartbeat)
+    if watchdog_task is not None:
+        exit_stack.callback(watchdog_task.cancel)
+
+
+def start_watchdog(settings: Settings, heartbeat: WorkerHeartbeat) -> asyncio.Task | None:
+    """Start watching the worker, if there is a Telegram chat to send alerts to."""
+    if settings.telegram_bot_token is None or settings.telegram_owner_id is None:
+        logger.info("worker_watchdog_disabled", reason="Telegram is not set up")
+        return None
+    notifier = TelegramNotifier(
+        settings.telegram_bot_token.get_secret_value(), settings.telegram_owner_id
+    )
+    watchdog = WorkerWatchdog(heartbeat, notifier.send_alert)
+    return asyncio.create_task(watchdog.run_forever())
+
+
 def build_telegram_bot(settings: Settings, services: GroveServices) -> TelegramBot | None:
     """Create the Telegram bot, or return None when no bot token is set."""
     if settings.telegram_bot_token is None:
@@ -199,9 +232,13 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        """Say that the server is up."""
-        return {"status": "ok"}
+    async def health(request: Request) -> JSONResponse:
+        """Report the database, Redis, and worker; 503 if the server can't do its job."""
+        report = await request.app.state.health_checker.check()
+        # 503 "service unavailable": Docker's health check and uptime monitors see it as down.
+        status_code = status.HTTP_200_OK if report.healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+        body = {"status": "ok" if report.healthy else "unhealthy", **report.model_dump()}
+        return JSONResponse(body, status_code=status_code)
 
     return app
 

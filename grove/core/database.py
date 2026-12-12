@@ -40,6 +40,7 @@ MAX_REPEAT_LENGTH = 50
 MAX_TOOL_NAME_LENGTH = 100
 MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
+MAX_CALL_KEY_LENGTH = 200
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -357,6 +358,9 @@ class AuditLogEntry(Base):
     output: Mapped[str] = mapped_column(Text)
     status: Mapped[ToolCallStatus] = mapped_column(enum_column(ToolCallStatus))
     duration_ms: Mapped[int] = mapped_column(Integer)
+    # The run ID plus the model's ID for this tool call. A run that is retried or resumed asks
+    # for the same call again; this key shows it already ran, so it is not done twice.
+    call_key: Mapped[str | None] = mapped_column(String(MAX_CALL_KEY_LENGTH), index=True)
     created_at: Mapped[CreatedAt]
 
 

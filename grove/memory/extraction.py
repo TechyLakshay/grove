@@ -57,10 +57,22 @@ Only save what the OWNER said about their own life. Grove's reply is there only 
 understand the owner; nothing that appears only in Grove's reply is ever a fact.
 Skip small talk, questions, and one-off requests. A question from the owner ("what time is
 it?", "do I have a wishlist?") is never a fact, and neither is Grove's answer to it.
+The test for every fact: would the owner be glad Grove still remembers this a year from now?
+If not, or if you are unsure, skip it.
+Events are only for things that matter later (an interview, an illness, a trip, moving house,
+a new job), never for ordinary days.
 Never save as facts:
 - plans, things to do, reminders, or schedules ("going to the market at 1 PM", "wants a joke
-  at 5:19"); Grove's to-do list and schedules track those separately;
-- passing moods and one-off wishes ("feels okay", "is confused today", "wants a pizza now");
+  at 5:19", "has a client demo"); Grove's to-do list and schedules track those separately;
+- moods, feelings, and low moments, including how the owner sees themselves when down
+  ("feels okay", "is confused today", "feels they can't do anything good in life");
+- one-off wishes and remarks, jokes, venting, or anything crude or sexual ("wants a pizza
+  now", "wants girls");
+- ordinary daily events and finished chores ("went to the market", "finished the overdue
+  tasks", "drank 1 L of water", "celebrated Diwali", "finished a book" with no title);
+- progress or plans for the owner's current work or projects ("is working on the memory
+  layer", "plans to build the UI in a week", "wants Grove to grow"): these change every week;
+- a second version of something already known ("is building Grove" is enough);
 - the current date or time, what Grove promised or did, or opinions about Grove itself.
 Return empty lists when nothing new is worth remembering; that is the usual case."""
 

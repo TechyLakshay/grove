@@ -148,7 +148,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 4.1c Scheduled actions: `schedule_action` tool ("send me a joke at 5:19", "tomorrow 7am tell me the weather"). The task keeps an `instruction`; when due, the worker runs it through the same agent and tools as chat and sends the result (text, screenshots, approval buttons, which the server's bot handles). Write actions still need approval. Times like "5.19 pm" and "9:30 baje" now parse. Telegram: `/reminders` and `/schedules` list what is coming (soonest first, `/drop <n>` cancels); `/tasks` shows only the owner's to-dos.
 - [x] 4.2a Data model redesign (`plan/data-model.md`): split `tasks` into `todos` + `schedules` (+ `schedule_runs`, unique per occurrence); repeating schedules ("every day at 8"); morning brief becomes a schedule; to-dos changed only by visible chat tools, never by the extractor; facts can replace old facts; new conversation after 6 h idle; `/todos`, `/reminders`, `/schedules`. Do before 4.3.
 - [x] 4.2b Speed: chat model with `reasoning_effort: low`, short timeout and no silent retries so the fallback takes over fast on a rate limit; extraction moved off Groq; extraction skipped for small talk and commands; `move_todo`; to-do and schedule tools take several numbers in one call; "tomorrow" between midnight and 4 AM means the day just started.
-- [ ] 4.7 Idempotency keys on all write actions: a write that already ran is never run again when a run is resumed or retried (approvals and schedule runs are already unique). Do before deployment.
+- [x] 4.7 Idempotency keys on all write actions: a write that already ran is never run again when a run is resumed or retried (approvals and schedule runs are already unique). Built: every call to a write or internal tool is saved in `audit_log` with `call_key` = run ID + the model's tool call ID; the same call again returns the saved result instead of running. Failed calls and read-only tools still run again.
 - [x] 4.8 Morning brief cron job (`MORNING_BRIEF_HOUR`, default 8:00 owner time): what is due today and overdue, one focus. More routines later.
 - [x] 4.12 Telegram notifications for pending approvals (scheduled actions send Approve/Reject buttons). Notices for finished goals come with 4.3.
 
@@ -202,13 +202,13 @@ safe to leave running.
 - [ ] 6.6 Private remote access with Tailscale: the API, the noVNC viewer (for `/signin`), and SSH reachable only from the owner's devices. Telegram keeps using polling, so no public URL is needed
 
 ### Staying healthy
-- [ ] 6.7 `/health` checks Postgres and Redis (not just "ok"); the worker writes a heartbeat to Redis every minute
-- [ ] 6.8 Watchdog: if the worker heartbeat stops or a job keeps failing, the owner gets a Telegram alert
-- [ ] 6.9 Logs: JSON logs in production, Docker log rotation so the disk never fills up
+- [x] 6.7 `/health` checks Postgres and Redis (not just "ok"); the worker writes a heartbeat to Redis every minute. Built in `grove/core/health.py`: 503 when the database or Redis is down; the worker's state (running / stopped / unknown) is reported but does not make the server unhealthy. The heartbeat key expires after 3 minutes, and is written only after the worker reached the database.
+- [x] 6.8 Watchdog: if the worker heartbeat stops or a job keeps failing, the owner gets a Telegram alert. Built: the server checks the heartbeat every minute and sends one alert when the worker stops and one when it is back (no repeats). A failed scheduled job already tells the owner (`RUN_FAILED_TEXT`).
+- [x] 6.9 Logs: JSON logs in production (`APP_ENV=production`, structlog), Docker log rotation so the disk never fills up (10 MB x 5 files per service in `docker-compose.yml`)
 - [ ] 6.10 Backups (2.6.5) run on the server every night and a copy goes off the machine (e.g. encrypted to cloud storage); one restore tested on a fresh machine
 
 ### Shipping updates
-- [ ] 6.11 GitHub Actions: ruff + tests on every push; on `main`, build the image and push it to GitHub Container Registry
+- [x] 6.11 GitHub Actions: ruff + tests on every push; on `main`, build the image and push it to GitHub Container Registry (`ghcr.io/<owner>/grove:latest` and `:sha-<commit>`); pull requests only build it
 - [ ] 6.12 Deploy script: back up, `docker compose pull && docker compose up -d`, check `/health`, and roll back to the previous image if it fails
 - [ ] 6.13 `docs/deploy.md`: setting up a new server from zero, updating, restoring a backup, rotating API keys
 

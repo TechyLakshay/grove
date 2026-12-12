@@ -14,13 +14,14 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner
 from grove.api.app import build_tool_registry, create_app
 from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
 from grove.core.database import Channel, MessageRole
+from grove.core.health import HealthChecker, WorkerHeartbeat
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
@@ -32,6 +33,7 @@ from grove.tools.registry import ToolOutbox
 from tests.fakes import (
     TEST_CLOCK,
     TEST_NOW,
+    FakeRedis,
     KeywordEmbeddings,
     make_planner_context,
     make_test_settings,
@@ -151,14 +153,25 @@ def chat_service(
 
 
 @pytest.fixture
-async def client(chat_service: ChatService) -> AsyncIterator[httpx.AsyncClient]:
+def redis() -> FakeRedis:
+    """A fake Redis for the health check."""
+    return FakeRedis()
+
+
+@pytest.fixture
+async def client(
+    chat_service: ChatService, redis: FakeRedis, test_database_url: str
+) -> AsyncIterator[httpx.AsyncClient]:
     """An HTTP client for the app, wired to the test chat service."""
     app = create_app()
-    # Set the service directly instead of running startup, which would read the real .env.
+    # Set the services directly instead of running startup, which would read the real .env.
     app.state.chat_service = chat_service
+    engine = create_async_engine(test_database_url)
+    app.state.health_checker = HealthChecker(engine, redis, WorkerHeartbeat(redis, TEST_CLOCK))
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+    await engine.dispose()
 
 
 def parse_events(response_text: str) -> list[tuple[str, object]]:
@@ -232,11 +245,32 @@ async def test_empty_message_is_rejected(client: httpx.AsyncClient) -> None:
     assert response.status_code == 422
 
 
-async def test_health_says_ok(client: httpx.AsyncClient) -> None:
-    """The health check answers without touching the model or database."""
+async def test_health_reports_each_part(client: httpx.AsyncClient, redis: FakeRedis) -> None:
+    """Database and Redis up: 200 and "ok", with the worker's state alongside."""
+    await WorkerHeartbeat(redis, TEST_CLOCK).beat()
+
     response = await client.get("/health")
 
-    assert response.json() == {"status": "ok"}
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "database": "ok",
+        "redis": "ok",
+        "worker": "running",
+    }
+
+
+async def test_health_is_503_when_redis_is_down(
+    client: httpx.AsyncClient, redis: FakeRedis
+) -> None:
+    """A part the server needs is down: 503, so Docker and monitors see it as unhealthy."""
+    redis.down = True
+
+    response = await client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "unhealthy"
+    assert response.json()["redis"] == "down"
 
 
 async def test_each_exchange_is_sent_for_learning(

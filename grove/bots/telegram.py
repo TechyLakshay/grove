@@ -16,7 +16,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, MessageLimit, ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -182,6 +182,13 @@ class TelegramNotifier:
         async with self._bot:
             for piece in split_message(text, TELEGRAM_PIECE_LENGTH):
                 await self._send_piece(piece)
+
+    async def send_alert(self, text: str) -> None:
+        """Send a warning; if Telegram can't be reached, log it instead of failing the caller."""
+        try:
+            await self.send(text)
+        except TelegramError as error:
+            logger.error("telegram_alert_failed", error=repr(error))
 
     async def send_reply(self, reply: ChatReply) -> None:
         """Send a whole Grove reply: its text, pictures, and Approve/Reject prompts.

@@ -17,6 +17,7 @@ from grove.core.database import (
     ScheduleKind,
     ScheduleRun,
 )
+from grove.core.health import WorkerHeartbeat, WorkerState
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.schedules import ScheduleService
@@ -27,7 +28,7 @@ from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
 from grove.workers.worker import SERVICES_KEY, WorkerServices, run_due_schedules
 from tests.api.test_approvals_flow import make_chat_service
-from tests.fakes import TEST_NOW, TEST_TIMEZONE, ScriptedChatModel, tool_call
+from tests.fakes import TEST_NOW, TEST_TIMEZONE, FakeRedis, ScriptedChatModel, tool_call
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
@@ -134,6 +135,20 @@ async def test_reminder_is_sent_once_and_kept_in_the_chat(
     assert notifier.sent == ["⏰ Reminder: Call mom"]
     assert await saved_messages(services) == notifier.sent
     assert await run_statuses(database_session_factory) == [RunStatus.SENT]
+
+
+async def test_each_check_tells_the_server_the_worker_is_alive(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every run writes the heartbeat, even when nothing is due."""
+    services, _ = make_services(database_session_factory, tmp_path, monkeypatch, [])
+    services.heartbeat = WorkerHeartbeat(FakeRedis(), services.clock)
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    assert await services.heartbeat.worker_state() == WorkerState.RUNNING
 
 
 async def test_repeating_reminder_says_how_to_stop_it(

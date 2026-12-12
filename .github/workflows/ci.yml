@@ -56,6 +56,34 @@ jobs:
       - name: Run tests
         run: uv run pytest
 
+  # Builds Grove's Docker image on every push and pull request, so a broken Dockerfile is
+  # caught early. On main, after the tests pass, the image is also pushed to GitHub's
+  # registry (ghcr.io/<owner>/grove), ready for the server to pull.
+  docker-image:
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the image
+        run: docker build --tag grove:ci .
+
+      - name: Push to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Registry names must be lowercase; GitHub user names may not be.
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/grove"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag grove:ci "$image:latest"
+          docker tag grove:ci "$image:sha-${GITHUB_SHA::7}"
+          docker push "$image:latest"
+          docker push "$image:sha-${GITHUB_SHA::7}"
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

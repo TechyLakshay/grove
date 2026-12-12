@@ -37,6 +37,7 @@ from grove.core.database import (
     create_database_engine,
     create_session_factory,
 )
+from grove.core.health import WorkerHeartbeat, create_redis_client
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
 from grove.memory.dates import describe_repeat
@@ -94,12 +95,15 @@ class WorkerServices(BaseModel):
     identity_path: Path
     # None when Telegram is not set up; runs are then recorded as failed.
     notifier: TelegramNotifier | None
+    # Tells the server "the worker is alive" every minute (see grove/core/health.py).
+    heartbeat: WorkerHeartbeat | None = None
 
 
 async def build_services(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     checkpointer: Checkpointer,
+    heartbeat: WorkerHeartbeat,
 ) -> WorkerServices:
     """Create the services the jobs use."""
     notifier = None
@@ -122,6 +126,7 @@ async def build_services(
         user_file=UserFile(settings.grove_data_path),
         identity_path=settings.identity_path,
         notifier=notifier,
+        heartbeat=heartbeat,
     )
 
 
@@ -129,6 +134,9 @@ async def run_due_schedules(ctx: dict[str, Any]) -> None:
     """Fire every schedule that is due now; each occurrence runs only once."""
     services: WorkerServices = ctx[SERVICES_KEY]
     claimed = await services.schedule_service.claim_due()
+    # Only after the database answered: a worker that can't reach it is not really working.
+    if services.heartbeat is not None:
+        await services.heartbeat.beat()
     # Debug only: this runs every minute, and an empty check is not news.
     logger.debug("schedules_checked", due=len(claimed))
     # Each run on its own: one failing job must not stop the others.
@@ -240,13 +248,17 @@ async def run_worker() -> None:
     configure_logging(settings.log_level, settings.app_env)
     engine = create_database_engine(settings.database_url)
     await check_database_connection(engine)
+    redis = create_redis_client(settings.redis_host, settings.redis_port)
+    heartbeat = WorkerHeartbeat(redis, create_clock(settings))
     try:
         # Shared with the server, so an approval asked here can be answered there.
         async with open_checkpointer(settings.checkpointer_database_url) as checkpointer:
-            services = await build_services(settings, create_session_factory(engine), checkpointer)
+            session_factory = create_session_factory(engine)
+            services = await build_services(settings, session_factory, checkpointer, heartbeat)
             await set_up_morning_brief(settings, services)
             await run_jobs(settings, services)
     finally:
+        await redis.aclose()
         await engine.dispose()
 
 
