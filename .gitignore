@@ -25,3 +25,6 @@ Thumbs.db
 
 # Owner personal data (preferences, lessons, skills)
 grove_data/
+
+# Database and grove_data backups (personal data)
+backups/

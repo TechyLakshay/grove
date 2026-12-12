@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.database import AuditLogEntry, ToolAccess, ToolCallStatus
@@ -21,6 +22,8 @@ logger = get_logger(__name__)
 TOOL_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 MILLISECONDS_PER_SECOND = 1000
 REJECTED_OUTPUT = "The owner rejected this action, so it was not done."
+# Calls to these tools change something, so the same call must never run twice.
+CHANGING_ACCESS = (ToolAccess.INTERNAL, ToolAccess.WRITE)
 
 # Takes the validated input model and returns text for the model to read.
 ToolFunction = Callable[[Any], Awaitable[str]]
@@ -121,6 +124,13 @@ def tool_error(message: str) -> ToolResult:
     return ToolResult(output=f"Error: {message}", status=ToolCallStatus.ERROR)
 
 
+def make_call_key(run_id: str, call_id: str | None) -> str | None:
+    """The idempotency key of one tool call: its run plus the model's ID for the call."""
+    if not call_id:
+        return None
+    return f"{run_id}:{call_id}"
+
+
 class ToolRegistry:
     """Holds the tools and is the only way to call them, so no call skips the audit log."""
 
@@ -189,8 +199,18 @@ class ToolRegistry:
         name: str,
         arguments: dict[str, object],
         conversation_key: str | None = None,
+        call_id: str | None = None,
     ) -> ToolResult:
-        """Check the input, run the tool, and record the call in the audit log."""
+        """Check the input, run the tool, and record the call in the audit log.
+
+        `call_id` is the model's ID for this call. A call that changes something and already
+        ran with the same run and call ID (a retried or resumed run) is not run again.
+        """
+        call_key = make_call_key(run_id, call_id)
+        earlier_result = await self._earlier_result(name, call_key)
+        if earlier_result is not None:
+            logger.info("tool_call_already_done", run_id=run_id, tool=name)
+            return earlier_result
         started = time.perf_counter()
         token = _current_context.set(ToolContext(run_id=run_id, conversation_key=conversation_key))
         try:
@@ -198,7 +218,7 @@ class ToolRegistry:
         finally:
             _current_context.reset(token)
         duration_ms = round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
-        await self._audit(run_id, name, arguments, result, duration_ms)
+        await self._audit(run_id, name, arguments, result, duration_ms, call_key)
         logger.info(
             "tool_called",
             run_id=run_id,
@@ -207,6 +227,22 @@ class ToolRegistry:
             duration_ms=duration_ms,
         )
         return result
+
+    async def _earlier_result(self, name: str, call_key: str | None) -> ToolResult | None:
+        """The saved result if this changing call already ran successfully, else None."""
+        tool = self.find(name)
+        if call_key is None or tool is None or tool.access not in CHANGING_ACCESS:
+            return None
+        async with self._session_factory() as session:
+            earlier = await session.scalar(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.call_key == call_key,
+                    AuditLogEntry.status == ToolCallStatus.OK,
+                )
+            )
+        if earlier is None:
+            return None
+        return ToolResult(output=earlier.output, status=ToolCallStatus.OK)
 
     async def _run(self, name: str, arguments: dict[str, object]) -> ToolResult:
         """Run one tool, turning expected problems into errors the model can read."""
@@ -231,6 +267,7 @@ class ToolRegistry:
         arguments: dict[str, object],
         result: ToolResult,
         duration_ms: int,
+        call_key: str | None = None,
     ) -> None:
         """Write one row to the audit log."""
         tool = self.find(name)
@@ -244,6 +281,7 @@ class ToolRegistry:
             output=result.output,
             status=result.status,
             duration_ms=duration_ms,
+            call_key=call_key,
         )
         async with self._session_factory() as session:
             session.add(entry)

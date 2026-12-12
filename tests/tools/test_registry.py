@@ -100,3 +100,69 @@ async def test_current_time_tool_uses_the_owner_clock() -> None:
     output = await current_time.run(current_time.input_model())
 
     assert output == "Thursday, 2026-11-12, 09:00 PM IST"
+
+
+class Counter:
+    """A tool body that counts how often it really ran, and fails on request."""
+
+    def __init__(self) -> None:
+        """Start at zero."""
+        self.runs = 0
+
+    async def add_one(self, tool_input: GreetInput) -> str:
+        """Count one run, or fail for the name "nobody"."""
+        if tool_input.name == "nobody":
+            raise ToolError("nobody is not a real name")
+        self.runs += 1
+        return f"Added {tool_input.name} (run {self.runs})"
+
+
+def counting_tool(counter: Counter, access: ToolAccess) -> Tool:
+    """A tool that changes something (or only reads), backed by the counter."""
+    return Tool(
+        name="add_name",
+        description="Add a name to a list.",
+        input_model=GreetInput,
+        access=access,
+        run=counter.add_one,
+    )
+
+
+async def test_a_changing_call_runs_once_when_its_run_is_retried(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    database_session: AsyncSession,
+) -> None:
+    """The same run and call ID again gets the saved result; the tool does not run twice."""
+    counter = Counter()
+    registry = ToolRegistry(database_session_factory)
+    registry.register(counting_tool(counter, ToolAccess.INTERNAL))
+
+    first = await registry.call("run-1", "add_name", {"name": "Asha"}, call_id="call-a")
+    retried = await registry.call("run-1", "add_name", {"name": "Asha"}, call_id="call-a")
+    new_call = await registry.call("run-1", "add_name", {"name": "Asha"}, call_id="call-b")
+
+    assert counter.runs == 2
+    assert retried == first
+    assert new_call.output == "Added Asha (run 2)"
+    rows = await audit_rows(database_session)
+    assert [row.call_key for row in rows] == ["run-1:call-a", "run-1:call-b"]
+
+
+async def test_failed_or_read_only_calls_are_run_again(
+    database_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Only a call that succeeded and changed something is skipped on a retry."""
+    reader_counter = Counter()
+    readers = ToolRegistry(database_session_factory)
+    readers.register(counting_tool(reader_counter, ToolAccess.READ))
+    failing = ToolRegistry(database_session_factory)
+    failing.register(counting_tool(Counter(), ToolAccess.WRITE))
+
+    await readers.call("run-1", "add_name", {"name": "Asha"}, call_id="call-a")
+    await readers.call("run-1", "add_name", {"name": "Asha"}, call_id="call-a")
+    first_try = await failing.call("run-2", "add_name", {"name": "nobody"}, call_id="call-a")
+    second_try = await failing.call("run-2", "add_name", {"name": "Ravi"}, call_id="call-a")
+
+    assert reader_counter.runs == 2
+    assert first_try.status == ToolCallStatus.ERROR
+    assert second_try.output == "Added Ravi (run 1)"

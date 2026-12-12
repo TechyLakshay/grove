@@ -44,6 +44,10 @@ class Settings(BaseSettings):
 
     app_env: AppEnvironment = AppEnvironment.DEVELOPMENT
     log_level: LogLevel = "INFO"
+    # Where the API listens. 127.0.0.1 = this machine only; the Docker image sets 0.0.0.0 so
+    # other containers can reach it (its port is still published to localhost only).
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
     models_config_path: Path = Path("config/models.yaml")
     # Owner-editable Markdown data (preferences, later lessons and skills). Git-ignored.
     grove_data_path: Path = Path("grove_data")

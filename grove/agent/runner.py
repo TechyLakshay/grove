@@ -349,4 +349,6 @@ class AgentRunner:
         """Run one call, or record that the owner rejected it."""
         if not approved:
             return await self._tool_registry.record_rejection(run_id, call["name"], call["args"])
-        return await self._tool_registry.call(run_id, call["name"], call["args"], conversation_key)
+        return await self._tool_registry.call(
+            run_id, call["name"], call["args"], conversation_key, call_id=call["id"]
+        )

@@ -5,26 +5,44 @@
 #
 # `fallbacks` (optional) are tried in order when the main model fails, e.g. the provider is
 # down or rate-limited. They can use other providers. The embedding task cannot have fallbacks.
+#
+# Optional per model: reasoning_effort (low = faster, for reasoning models), timeout_seconds,
+# max_retries. A short timeout with max_retries 0 makes the fallback take over within seconds
+# when the main provider is rate-limited, instead of the client waiting quietly.
 
 tasks:
   # Everyday conversation: fast and cheap.
+  # Groq's free tier allows only a few thousand tokens a minute and every chat call sends
+  # ~4,500, so a second call in the same minute would wait ~30 s; it goes to the fallback instead.
   chat:
     provider: groq
     model: openai/gpt-oss-120b
+    reasoning_effort: low
+    timeout_seconds: 20
+    max_retries: 0
     fallbacks:
       - provider: openai
         model: gpt-5.4-mini
+        # OpenAI refuses tools with any other effort on /v1/chat/completions (400 error).
+        reasoning_effort: none
+        timeout_seconds: 30
+        max_retries: 1
 
   # Multi-step reasoning and tool use: a stronger model.
   planning:
     provider: openai
     model: gpt-6.1-sol
 
-  # Pulling facts, preferences, and tasks out of conversations. The 20b model saved junk
-  # (the current time, its own promises) in about 1 of 3 runs; 120b got 18/18 right.
+  # Pulling facts and preferences out of conversations, in the background. The Groq 20b model
+  # saved junk (the current time, its own promises) in about 1 of 3 runs; 120b got 18/18 right.
+  # Kept off Groq so it never uses up the chat model's tokens-per-minute allowance.
   extraction:
-    provider: groq
-    model: openai/gpt-oss-120b
+    provider: openai
+    model: gpt-5.4-mini
+    reasoning_effort: low
+    fallbacks:
+      - provider: groq
+        model: openai/gpt-oss-120b
 
   # Turning text into vectors for memory search. Changing this later means re-embedding
   # all stored memories, so pick once. Groq and Anthropic do not offer embeddings.

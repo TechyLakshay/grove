@@ -1,7 +1,7 @@
 """Fake models shared by several test files, so tests never call a paid API."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -9,9 +9,14 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from grove.api.chat import PlannerContext
 from grove.core.config import Clock, Settings
 from grove.core.database import EMBEDDING_DIMENSIONS
+from grove.memory.schedules import ScheduleService
+from grove.memory.todos import TodoService
 
 # A fixed "now" so date tests never depend on the real day: Thursday 12 Nov 2026, 9pm in India.
 TEST_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -86,3 +91,48 @@ class ScriptedChatModel(BaseChatModel):
 def tool_call(name: str, arguments: dict[str, object], call_id: str = "call-1") -> AIMessage:
     """A model reply that asks for one tool call."""
     return AIMessage(content="", tool_calls=[{"name": name, "args": arguments, "id": call_id}])
+
+
+def make_planner_context(
+    session_factory: async_sessionmaker[AsyncSession], clock: Clock = TEST_CLOCK
+) -> PlannerContext:
+    """The to-do and schedule prompt sections, read from the test database."""
+    return PlannerContext(
+        TodoService(session_factory, clock), ScheduleService(session_factory, clock)
+    )
+
+
+class FakeRedis:
+    """Just enough of Redis for the health checks; `down=True` acts like Redis is unreachable."""
+
+    def __init__(self, down: bool = False) -> None:
+        """Start empty."""
+        self.values: dict[str, str] = {}
+        self.lifetimes: dict[str, timedelta] = {}
+        self.down = down
+
+    def _fail_if_down(self) -> None:
+        """Raise what the real client raises when Redis can't be reached."""
+        if self.down:
+            raise RedisConnectionError("Redis is down (test)")
+
+    async def ping(self) -> bool:
+        """Answer like Redis does."""
+        self._fail_if_down()
+        return True
+
+    async def set(self, key: str, value: str, ex: timedelta | None = None) -> None:
+        """Save a value; the lifetime is only recorded, never counted down."""
+        self._fail_if_down()
+        self.values[key] = value
+        if ex is not None:
+            self.lifetimes[key] = ex
+
+    async def get(self, key: str) -> str | None:
+        """Read a value, or None."""
+        self._fail_if_down()
+        return self.values.get(key)
+
+    def expire(self, key: str) -> None:
+        """Make a key disappear, as Redis does when its lifetime runs out."""
+        self.values.pop(key, None)

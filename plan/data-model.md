@@ -1,6 +1,8 @@
 # Grove's data model: to-dos, schedules, memories (redesign plan)
 
-Status: **proposal**, nothing built yet. Written 15 Nov 2026 after a real chat went wrong.
+Status: **built** (15 Nov 2026, task 4.2a in `TASKS.md`). Written the same day after a real
+chat went wrong. Decisions are in section 8; where the build differs from the plan, see
+section 9.
 
 ---
 
@@ -109,8 +111,10 @@ Same table, stricter rules:
 
 - `user.md`: About me (owner writes) + learned preferences.
 - `users`, `conversations`, `messages`, `approvals`, `audit_log`.
-- `jobs` (Phase 4.3): long background work with a LangGraph thread. A **separate table**, not
-  more columns on to-dos. A schedule of kind `action` can start a job later.
+- Goals Grove keeps working on (Phase 4.3, later): **no separate `jobs` table** (changed 25 Nov).
+  A goal is an `action` schedule plus a `notes` column (what it learned between runs), a
+  `paused` status, and tools to stay quiet or finish itself. A separate table only if work ever
+  needs hours of steps between checkpoints.
 
 ---
 
@@ -186,11 +190,31 @@ the overloaded `tasks` table.
 
 ---
 
-## 8. Open decisions
+## 8. Decisions (owner, 15 Nov 2026)
 
-1. **Should Grove still notice to-dos by itself?** ("I have to finish the demo by Friday" with no
-   "add"). Recommended: yes, but through the `add_todo` **tool** in the visible reply, not the
-   background extractor, so the owner sees "Added to your to-dos: Finish the demo (Fri)".
-2. **Events in memory** ("Owner had an interview on 3 Nov"): keep (useful for "how did the
-   interview go?") but they stay out of the prompt after 30 days, as now.
-3. **Conversation gap**: 6 hours, or "new day at 4 AM"?
+1. **Grove notices to-dos by itself**, visibly: "I have to finish the demo by Friday" → the
+   model calls `add_todo` in the reply and says "Added to your to-dos: Finish the demo (Fri)".
+   The background extractor never touches to-dos.
+2. **Event memories stay** ("Owner had an interview on 3 Nov"), searchable, and out of the
+   prompt after 30 days. Plans are never memories; they are to-dos or nothing.
+3. **Conversation gap: 6 hours** without a message starts a fresh conversation.
+
+---
+
+## 9. As built: where it differs from the plan
+
+| Plan said | Built | Why |
+|---|---|---|
+| `schedules.time_of_day` column | Not needed | The next time keeps the clock time of the last one (`next_occurrence`). |
+| `memories.superseded_by` | The old memory is **deleted** when a new fact names it in `replaces` | Simpler: no filter needed on every search, and the prompt only ever sees current facts. |
+| `memories.last_used_at` | Not yet | Only useful once old facts are pruned; later. |
+| `schedule_runs.message_id` | Not stored | The run's status and error are what `/schedules` and debugging need. |
+| A one-time schedule gets `next_run_at = NULL` | Kept, status `finished` | Shows when it ran. |
+
+Code map:
+- `grove/memory/dates.py`: time words, Hinglish, repeat rules (`split_repeat`, `next_occurrence`).
+- `grove/memory/todos.py`: `TodoService`. `grove/memory/schedules.py`: `ScheduleService`, `claim_due`.
+- `grove/tools/builtin/planner.py`: `add_todo`, `complete_todo`, `drop_todo`, `set_reminder`,
+  `schedule_action`, `move_schedule`, `cancel_schedule`.
+- `grove/workers/worker.py`: one job every minute, `run_due_schedules`.
+- Migration `16af5a035e37`: moves old `tasks` rows (to-dos keep their numbers), then drops `tasks`.

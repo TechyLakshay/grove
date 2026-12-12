@@ -16,7 +16,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, MessageLimit, ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -28,18 +28,12 @@ from telegram.ext import (
 
 from grove.agent.approvals import ApprovalNotPendingError
 from grove.api.chat import ApprovalRequest, ChatReply, ChatService
-from grove.core.database import Channel, Memory, Task
+from grove.core.database import Channel, Memory, ScheduleKind
 from grove.core.logging import get_logger
 from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
+from grove.memory.schedules import ScheduleService, format_schedule
 from grove.memory.service import MemoryService
-from grove.memory.tasks import (
-    TaskService,
-    format_task,
-    format_timed_task,
-    scheduled_actions,
-    to_dos,
-    upcoming_reminders,
-)
+from grove.memory.todos import TodoService, format_todo
 from grove.tools.builtin.browser import BrowserClient
 from grove.tools.registry import ToolError
 
@@ -48,16 +42,27 @@ logger = get_logger(__name__)
 WELCOME_REPLY = (
     "Hi, I'm Grove. Send me a message to chat.\n"
     "/new starts a fresh conversation, /memory shows what I remember, "
-    "/forget removes something, /tasks lists your open tasks, "
-    "/reminders shows upcoming reminders, /schedules shows jobs I'll do at set times, "
+    "/forget removes something, /todos lists your to-dos, "
+    "/reminders shows your reminders, /schedules shows jobs I do at set times, "
     "/signin lets you sign Grove's browser in to a site (e.g. Amazon)."
 )
-NO_OPEN_TASKS_REPLY = "No open tasks. Tell me what you need to do and I'll keep track."
-NO_REMINDERS_REPLY = 'No reminders coming up. Say e.g. "remind me at 6 pm to call mom".'
-NO_SCHEDULES_REPLY = 'No scheduled jobs. Say e.g. "send me a joke at 5:19".'
-TASK_NUMBER_USAGE_REPLY = "Tell me which task by its number from /tasks, e.g. /{command} 3."
-TASK_CLOSED_REPLY = "{verb} #{task_id}."
-TASK_NOT_FOUND_REPLY = "I couldn't find an open task #{task_id}."
+NO_OPEN_TODOS_REPLY = "No open to-dos. Tell me what you need to do and I'll keep track."
+NO_REMINDERS_REPLY = 'No reminders set. Say e.g. "remind me every day at 9 pm to read".'
+NO_SCHEDULES_REPLY = 'No scheduled jobs. Say e.g. "every morning at 7 tell me the weather".'
+DONE_USAGE_REPLY = "Tell me which to-do by its number from /todos, e.g. /done 3."
+DROP_USAGE_REPLY = (
+    "Tell me what to drop: a to-do number from /todos (/drop 3), or a reminder or job from "
+    "/reminders or /schedules (/drop s4)."
+)
+TODO_DONE_REPLY = "Nice work, marked done #{number}: {title}."
+TODO_DROPPED_REPLY = "Dropped #{number}: {title}."
+SCHEDULE_STOPPED_REPLY = "Stopped s{number}: {title}. It won't fire again."
+TODO_NOT_FOUND_REPLY = "I couldn't find an open to-do #{number}."
+NOTHING_TO_DROP_REPLY = "I couldn't find anything open as {item}."
+# Schedules are written "s4", so their numbers never mix up with to-do numbers.
+SCHEDULE_PREFIX = "s"
+REMINDER_KINDS = {ScheduleKind.REMINDER}
+JOB_KINDS = {ScheduleKind.ACTION, ScheduleKind.BRIEF}
 NOTHING_REMEMBERED_REPLY = "I don't remember anything about you yet."
 FORGET_USAGE_REPLY = (
     "Tell me what to forget: /forget <preference key> (e.g. /forget reply_length) "
@@ -178,6 +183,13 @@ class TelegramNotifier:
             for piece in split_message(text, TELEGRAM_PIECE_LENGTH):
                 await self._send_piece(piece)
 
+    async def send_alert(self, text: str) -> None:
+        """Send a warning; if Telegram can't be reached, log it instead of failing the caller."""
+        try:
+            await self.send(text)
+        except TelegramError as error:
+            logger.error("telegram_alert_failed", error=repr(error))
+
     async def send_reply(self, reply: ChatReply) -> None:
         """Send a whole Grove reply: its text, pictures, and Approve/Reject prompts.
 
@@ -225,7 +237,8 @@ class TelegramBot:
         owner_id: int | None,
         chat_service: ChatService,
         memory_service: MemoryService,
-        task_service: TaskService,
+        todo_service: TodoService,
+        schedule_service: ScheduleService,
         browser_client: BrowserClient | None = None,
         viewer_url: str = "",
     ) -> None:
@@ -233,7 +246,8 @@ class TelegramBot:
         self._owner_id = owner_id
         self._chat_service = chat_service
         self._memory_service = memory_service
-        self._task_service = task_service
+        self._todo_service = todo_service
+        self._schedule_service = schedule_service
         self._browser_client = browser_client
         self._viewer_url = viewer_url
         self._application = Application.builder().token(token).build()
@@ -241,7 +255,7 @@ class TelegramBot:
         self._application.add_handler(CommandHandler("new", self.handle_new))
         self._application.add_handler(CommandHandler("memory", self.handle_memory))
         self._application.add_handler(CommandHandler("forget", self.handle_forget))
-        self._application.add_handler(CommandHandler("tasks", self.handle_tasks))
+        self._application.add_handler(CommandHandler(["todos", "tasks"], self.handle_todos))
         self._application.add_handler(CommandHandler("reminders", self.handle_reminders))
         self._application.add_handler(CommandHandler("schedules", self.handle_schedules))
         self._application.add_handler(CommandHandler("done", self.handle_done))
@@ -329,49 +343,44 @@ class TelegramBot:
             return
         await update.message.reply_text(SIGN_IN_REPLY.format(site=site, viewer=self._viewer_url))
 
-    async def handle_tasks(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-        """List the owner's open tasks."""
+    async def handle_todos(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """List the owner's open to-dos (also answers /tasks)."""
         if await self._reject_if_not_owner(update):
             return
-        tasks = to_dos(await self._open_tasks())
-        if not tasks:
-            await update.message.reply_text(NO_OPEN_TASKS_REPLY)
+        owner_id = await self._chat_service.get_owner_id()
+        todos = await self._todo_service.open_todos(owner_id)
+        if not todos:
+            await update.message.reply_text(NO_OPEN_TODOS_REPLY)
             return
-        clock = self._task_service.clock
-        lines = ["Your open tasks:"] + [format_task(task, clock) for task in tasks]
+        clock = self._todo_service.clock
+        lines = ["📝 Your to-dos:"] + [format_todo(todo, clock) for todo in todos]
         lines.append("Use /done <number> when one is finished, or /drop <number> to remove it.")
         await self._send_lines(update, lines)
 
     async def handle_reminders(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-        """List the reminders still to come, soonest first."""
-        if await self._reject_if_not_owner(update):
-            return
-        reminders = upcoming_reminders(await self._open_tasks())
-        if not reminders:
-            await update.message.reply_text(NO_REMINDERS_REPLY)
-            return
-        clock = self._task_service.clock
-        lines = ["⏰ Upcoming reminders:"] + [format_timed_task(task, clock) for task in reminders]
-        lines.append("Use /drop <number> to cancel one.")
-        await self._send_lines(update, lines)
+        """List the active reminders, soonest first."""
+        await self._list_schedules(update, REMINDER_KINDS, "⏰ Reminders:", NO_REMINDERS_REPLY)
 
     async def handle_schedules(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-        """List the jobs Grove will do itself, soonest first."""
+        """List the jobs Grove will do itself (and the morning brief), soonest first."""
+        await self._list_schedules(update, JOB_KINDS, "🤖 Scheduled jobs:", NO_SCHEDULES_REPLY)
+
+    async def _list_schedules(
+        self, update: Update, kinds: set[ScheduleKind], heading: str, empty_reply: str
+    ) -> None:
+        """Send the active schedules of the given kinds."""
         if await self._reject_if_not_owner(update):
             return
-        jobs = scheduled_actions(await self._open_tasks())
-        if not jobs:
-            await update.message.reply_text(NO_SCHEDULES_REPLY)
-            return
-        clock = self._task_service.clock
-        lines = ["🤖 Scheduled jobs:"] + [format_timed_task(task, clock) for task in jobs]
-        lines.append("Use /drop <number> to cancel one.")
-        await self._send_lines(update, lines)
-
-    async def _open_tasks(self) -> list[Task]:
-        """The owner's open tasks: to-dos, reminders, and scheduled jobs."""
         owner_id = await self._chat_service.get_owner_id()
-        return await self._task_service.open_tasks(owner_id)
+        schedules = await self._schedule_service.active(owner_id)
+        chosen = [schedule for schedule in schedules if schedule.kind in kinds]
+        if not chosen:
+            await update.message.reply_text(empty_reply)
+            return
+        clock = self._schedule_service.clock
+        lines = [heading] + [format_schedule(schedule, clock) for schedule in chosen]
+        lines.append("Use /drop s<number> to stop one, e.g. /drop s4.")
+        await self._send_lines(update, lines)
 
     async def _send_lines(self, update: Update, lines: list[str]) -> None:
         """Send a list as one message, split if it is too long for Telegram."""
@@ -379,33 +388,50 @@ class TelegramBot:
             await update.message.reply_text(piece)
 
     async def handle_done(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Mark a task done by its number."""
-        await self._close_task(update, context, "done")
-
-    async def handle_drop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Cancel a task by its number."""
-        await self._close_task(update, context, "drop")
-
-    async def _close_task(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE, command: str
-    ) -> None:
-        """Handle /done and /drop: check the number, then close that task."""
+        """Mark a to-do done by its number."""
         if await self._reject_if_not_owner(update):
             return
         argument = " ".join(context.args or []).strip().lstrip("#")
         if not argument.isdigit():
-            await update.message.reply_text(TASK_NUMBER_USAGE_REPLY.format(command=command))
+            await update.message.reply_text(DONE_USAGE_REPLY)
             return
-        task_id = int(argument)
         owner_id = await self._chat_service.get_owner_id()
-        if command == "done":
-            closed = await self._task_service.complete_task(owner_id, task_id)
-            verb = "Nice work, marked done"
+        todo = await self._todo_service.complete(owner_id, int(argument))
+        if todo is None:
+            await update.message.reply_text(TODO_NOT_FOUND_REPLY.format(number=argument))
+            return
+        await update.message.reply_text(TODO_DONE_REPLY.format(number=todo.id, title=todo.title))
+
+    async def handle_drop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Drop a to-do (/drop 12) or stop a reminder or job (/drop s4)."""
+        if await self._reject_if_not_owner(update):
+            return
+        argument = " ".join(context.args or []).strip().lstrip("#").lower()
+        is_schedule = argument.startswith(SCHEDULE_PREFIX)
+        number = argument.removeprefix(SCHEDULE_PREFIX)
+        if not number.isdigit():
+            await update.message.reply_text(DROP_USAGE_REPLY)
+            return
+        owner_id = await self._chat_service.get_owner_id()
+        if is_schedule:
+            reply = await self._stop_schedule(owner_id, int(number))
         else:
-            closed = await self._task_service.cancel_task(owner_id, task_id)
-            verb = "Removed"
-        reply = TASK_CLOSED_REPLY if closed else TASK_NOT_FOUND_REPLY
-        await update.message.reply_text(reply.format(verb=verb, task_id=task_id))
+            reply = await self._drop_todo(owner_id, int(number))
+        await update.message.reply_text(reply)
+
+    async def _stop_schedule(self, owner_id: int, number: int) -> str:
+        """Cancel a reminder or job and say what happened."""
+        schedule = await self._schedule_service.cancel(owner_id, number)
+        if schedule is None:
+            return NOTHING_TO_DROP_REPLY.format(item=f"{SCHEDULE_PREFIX}{number}")
+        return SCHEDULE_STOPPED_REPLY.format(number=number, title=schedule.title)
+
+    async def _drop_todo(self, owner_id: int, number: int) -> str:
+        """Drop a to-do and say what happened."""
+        todo = await self._todo_service.drop(owner_id, number)
+        if todo is None:
+            return NOTHING_TO_DROP_REPLY.format(item=number)
+        return TODO_DROPPED_REPLY.format(number=number, title=todo.title)
 
     async def handle_message(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Answer a text message from the owner."""

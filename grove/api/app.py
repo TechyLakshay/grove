@@ -8,32 +8,41 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner, Checkpointer, open_checkpointer
-from grove.api.chat import ChatService, chat_router, load_identity
-from grove.bots.telegram import TelegramBot
+from grove.api.chat import ChatService, PlannerContext, chat_router, load_identity
+from grove.bots.telegram import TelegramBot, TelegramNotifier
 from grove.core.config import Clock, Settings, create_clock, load_environment, load_settings
 from grove.core.database import (
     check_database_connection,
     create_database_engine,
     create_session_factory,
 )
+from grove.core.health import (
+    HealthChecker,
+    WorkerHeartbeat,
+    WorkerWatchdog,
+    create_redis_client,
+)
 from grove.core.logging import configure_logging, get_logger
 from grove.memory.conversations import ConversationStore
 from grove.memory.extraction import MemoryExtractor
 from grove.memory.preferences import UserFile
+from grove.memory.schedules import ScheduleService
 from grove.memory.service import MemoryService
-from grove.memory.tasks import TaskService
+from grove.memory.todos import TodoService
 from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
 from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
-from grove.tools.builtin.reminders import build_reminder_tools
+from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
 from grove.tools.registry import ToolOutbox, ToolRegistry
 
@@ -47,8 +56,6 @@ WRONG_EVENT_LOOP_MESSAGE = (
     "Grove needs the selector event loop on Windows. Start it with `uv run grove`, "
     "not with the uvicorn command."
 )
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8000
 
 
 @asynccontextmanager
@@ -66,9 +73,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             open_checkpointer(settings.checkpointer_database_url)
         )
         services = await build_services(settings, create_session_factory(engine), checkpointer)
-        chat_service, memory_service, task_service = services
-        app.state.chat_service = chat_service
-        telegram_bot = build_telegram_bot(settings, chat_service, memory_service, task_service)
+        app.state.chat_service = services.chat
+        start_health_checks(app, settings, engine, exit_stack)
+        telegram_bot = build_telegram_bot(settings, services)
         if telegram_bot is not None:
             await telegram_bot.start()
         logger.info("grove_started", environment=settings.app_env)
@@ -76,16 +83,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if telegram_bot is not None:
             await telegram_bot.stop()
         # Let running extractions finish, so nothing learned from the last messages is lost.
-        await chat_service.wait_for_background_tasks()
+        await services.chat.wait_for_background_tasks()
     await engine.dispose()
+
+
+class GroveServices(BaseModel):
+    """The services shared by the API, the Telegram bot, and the worker."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    chat: ChatService
+    memory: MemoryService
+    todos: TodoService
+    schedules: ScheduleService
 
 
 async def build_services(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     checkpointer: Checkpointer,
-) -> tuple[ChatService, MemoryService, TaskService]:
-    """Create the chat service and the memory and task services it shares with the bot."""
+) -> GroveServices:
+    """Create the chat service and the memory, to-do, and schedule services it shares."""
     model_router = ModelRouter(
         load_models_config(settings.models_config_path),
         build_default_registry(),
@@ -96,7 +114,8 @@ async def build_services(
     # Gives a new owner a user.md to fill in, and moves an old preferences.md into it.
     await user_file.create_if_missing()
     memory_service = MemoryService(session_factory, model_router, user_file, clock)
-    task_service = TaskService(session_factory, clock)
+    todo_service = TodoService(session_factory, clock)
+    schedule_service = ScheduleService(session_factory, clock)
     # Pictures tools make for the owner (screenshots), delivered with Grove's replies.
     tool_outbox = ToolOutbox()
     agent_runner = AgentRunner(
@@ -110,12 +129,17 @@ async def build_services(
         ApprovalStore(session_factory, clock),
         tool_outbox,
         memory_service,
-        task_service,
-        MemoryExtractor(model_router, memory_service, task_service),
+        PlannerContext(todo_service, schedule_service),
+        MemoryExtractor(model_router, memory_service),
         settings.identity_path,
         clock,
     )
-    return chat_service, memory_service, task_service
+    return GroveServices(
+        chat=chat_service,
+        memory=memory_service,
+        todos=todo_service,
+        schedules=schedule_service,
+    )
 
 
 def build_tool_registry(
@@ -134,7 +158,8 @@ def build_tool_registry(
 
     tools = [
         *build_basic_tools(clock),
-        *build_reminder_tools(TaskService(session_factory, clock), owner_id),
+        *build_todo_tools(TodoService(session_factory, clock), owner_id),
+        *build_schedule_tools(ScheduleService(session_factory, clock), owner_id),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
         *build_browser_tools(
@@ -146,12 +171,32 @@ def build_tool_registry(
     return registry
 
 
-def build_telegram_bot(
-    settings: Settings,
-    chat_service: ChatService,
-    memory_service: MemoryService,
-    task_service: TaskService,
-) -> TelegramBot | None:
+def start_health_checks(
+    app: FastAPI, settings: Settings, engine: AsyncEngine, exit_stack: AsyncExitStack
+) -> None:
+    """Set up /health and the watchdog that alerts the owner when the worker stops."""
+    redis = create_redis_client(settings.redis_host, settings.redis_port)
+    exit_stack.push_async_callback(redis.aclose)
+    heartbeat = WorkerHeartbeat(redis, create_clock(settings))
+    app.state.health_checker = HealthChecker(engine, redis, heartbeat)
+    watchdog_task = start_watchdog(settings, heartbeat)
+    if watchdog_task is not None:
+        exit_stack.callback(watchdog_task.cancel)
+
+
+def start_watchdog(settings: Settings, heartbeat: WorkerHeartbeat) -> asyncio.Task | None:
+    """Start watching the worker, if there is a Telegram chat to send alerts to."""
+    if settings.telegram_bot_token is None or settings.telegram_owner_id is None:
+        logger.info("worker_watchdog_disabled", reason="Telegram is not set up")
+        return None
+    notifier = TelegramNotifier(
+        settings.telegram_bot_token.get_secret_value(), settings.telegram_owner_id
+    )
+    watchdog = WorkerWatchdog(heartbeat, notifier.send_alert)
+    return asyncio.create_task(watchdog.run_forever())
+
+
+def build_telegram_bot(settings: Settings, services: GroveServices) -> TelegramBot | None:
     """Create the Telegram bot, or return None when no bot token is set."""
     if settings.telegram_bot_token is None:
         logger.info("telegram_bot_disabled", reason="TELEGRAM_BOT_TOKEN is not set")
@@ -160,9 +205,10 @@ def build_telegram_bot(
     return TelegramBot(
         token,
         settings.telegram_owner_id,
-        chat_service,
-        memory_service,
-        task_service,
+        services.chat,
+        services.memory,
+        services.todos,
+        services.schedules,
         BrowserClient(settings.browser_service_url, settings.signed_in_sites),
         settings.browser_viewer_url,
     )
@@ -186,19 +232,24 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        """Say that the server is up."""
-        return {"status": "ok"}
+    async def health(request: Request) -> JSONResponse:
+        """Report the database, Redis, and worker; 503 if the server can't do its job."""
+        report = await request.app.state.health_checker.check()
+        # 503 "service unavailable": Docker's health check and uptime monitors see it as down.
+        status_code = status.HTTP_200_OK if report.healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+        body = {"status": "ok" if report.healthy else "unhealthy", **report.model_dump()}
+        return JSONResponse(body, status_code=status_code)
 
     return app
 
 
 def run() -> None:
     """Start Grove's server: `uv run grove`."""
+    settings = load_settings()
     uvicorn.run(
         APP_IMPORT_PATH,
         factory=True,
-        host=DEFAULT_HOST,
-        port=DEFAULT_PORT,
+        host=settings.api_host,
+        port=settings.api_port,
         loop=LOOP_FACTORY_IMPORT_PATH,
     )

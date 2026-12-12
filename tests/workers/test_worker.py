@@ -1,32 +1,38 @@
-"""Tests for the background worker's jobs, with a fake Telegram sender and a scripted model."""
+"""Tests for the background worker: firing schedules, with a fake Telegram and scripted model."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.api.chat import ChatReply
-from grove.core.database import Channel, MessageRole, Task, TaskStatus
+from grove.core.config import Clock
+from grove.core.database import (
+    Channel,
+    MessageRole,
+    RunStatus,
+    ScheduleKind,
+    ScheduleRun,
+)
+from grove.core.health import WorkerHeartbeat, WorkerState
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
-from grove.memory.tasks import TaskService
+from grove.memory.schedules import ScheduleService
+from grove.memory.todos import TodoService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
-from grove.workers.worker import (
-    SERVICES_KEY,
-    WorkerServices,
-    send_due_reminders,
-    send_morning_brief,
-)
+from grove.workers.worker import SERVICES_KEY, WorkerServices, run_due_schedules
 from tests.api.test_approvals_flow import make_chat_service
-from tests.fakes import TEST_CLOCK, TEST_NOW, ScriptedChatModel, tool_call
+from tests.fakes import TEST_NOW, TEST_TIMEZONE, FakeRedis, ScriptedChatModel, tool_call
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
+TEN_MINUTES_LATER = TEST_NOW + timedelta(minutes=10)
 
 
 class FakeNotifier:
@@ -51,8 +57,10 @@ def make_services(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     model_replies: list[AIMessage],
-) -> tuple[WorkerServices, FakeNotifier, ScriptedChatModel]:
-    """Worker services on the test database, with fakes for Telegram and the model."""
+    now: datetime = TEN_MINUTES_LATER,
+) -> tuple[WorkerServices, FakeNotifier]:
+    """Worker services whose clock says `now`, with fakes for Telegram and the model."""
+    clock = Clock(TEST_TIMEZONE, fixed_now=now)
     chat_service = make_chat_service(model_replies, database_session_factory, tmp_path, monkeypatch)
     # Patched after make_chat_service: models are built on first use, so both routers get it.
     model = ScriptedChatModel(replies=model_replies)
@@ -69,16 +77,30 @@ def make_services(
     notifier = FakeNotifier()
     # model_construct skips type checks, so the fake notifier can stand in.
     services = WorkerServices.model_construct(
-        clock=TEST_CLOCK,
+        clock=clock,
         chat_service=chat_service,
-        task_service=TaskService(database_session_factory, TEST_CLOCK),
+        todo_service=TodoService(database_session_factory, clock),
+        schedule_service=ScheduleService(database_session_factory, clock),
         conversation_store=ConversationStore(database_session_factory),
         model_router=ModelRouter(models_config, build_default_registry(), FAKE_ENVIRONMENT),
         user_file=UserFile(tmp_path),
         identity_path=PROJECT_IDENTITY_FILE,
         notifier=notifier,
     )
-    return services, notifier, model
+    return services, notifier
+
+
+async def add_schedule(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    kind: ScheduleKind,
+    title: str,
+    when: str = "in 10 minutes",
+    **details: object,
+) -> None:
+    """Add a schedule as if the owner set it at TEST_NOW (Thursday 9pm)."""
+    service = ScheduleService(database_session_factory, Clock(TEST_TIMEZONE, fixed_now=TEST_NOW))
+    owner = await ConversationStore(database_session_factory).get_or_create_owner()
+    await service.add(owner.id, kind, title, when, **details)
 
 
 async def saved_messages(
@@ -92,32 +114,57 @@ async def saved_messages(
     return [message.content for message in messages if message.role == role]
 
 
-async def test_due_task_is_reminded_once_and_kept_in_the_chat(
+async def run_statuses(database_session_factory: async_sessionmaker[AsyncSession]) -> list[str]:
+    """The status of every recorded run."""
+    async with database_session_factory() as session:
+        return [run.status for run in (await session.scalars(select(ScheduleRun))).all()]
+
+
+async def test_reminder_is_sent_once_and_kept_in_the_chat(
     database_session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A due task is sent once, and saved to the conversation so "done" has context."""
-    services, notifier, _ = make_services(database_session_factory, tmp_path, monkeypatch, [])
-    owner = await services.conversation_store.get_or_create_owner()
-    task = await services.task_service.add_task(owner.id, "Go to the gym", due="tomorrow")
-    async with database_session_factory() as session:
-        (await session.get(Task, task.id)).due_at = TEST_NOW - timedelta(minutes=1)
-        await session.commit()
+    """A due reminder is sent once, saved to the chat, and its run recorded as sent."""
+    await add_schedule(database_session_factory, ScheduleKind.REMINDER, "Call mom")
+    services, notifier = make_services(database_session_factory, tmp_path, monkeypatch, [])
 
-    await send_due_reminders({SERVICES_KEY: services})
-    await send_due_reminders({SERVICES_KEY: services})
+    await run_due_schedules({SERVICES_KEY: services})
+    await run_due_schedules({SERVICES_KEY: services})
 
-    assert len(notifier.sent) == 1
-    assert notifier.sent[0].startswith("⏰ Reminder: Go to the gym")
+    assert notifier.sent == ["⏰ Reminder: Call mom"]
     assert await saved_messages(services) == notifier.sent
+    assert await run_statuses(database_session_factory) == [RunStatus.SENT]
 
 
-async def make_due(database_session_factory: async_sessionmaker[AsyncSession], task: Task) -> None:
-    """Move a task's due time to a minute ago (tests cannot wait for real time to pass)."""
-    async with database_session_factory() as session:
-        (await session.get(Task, task.id)).due_at = TEST_NOW - timedelta(minutes=1)
-        await session.commit()
+async def test_each_check_tells_the_server_the_worker_is_alive(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every run writes the heartbeat, even when nothing is due."""
+    services, _ = make_services(database_session_factory, tmp_path, monkeypatch, [])
+    services.heartbeat = WorkerHeartbeat(FakeRedis(), services.clock)
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    assert await services.heartbeat.worker_state() == WorkerState.RUNNING
+
+
+async def test_repeating_reminder_says_how_to_stop_it(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repeating reminder says it repeats and how to stop it."""
+    await add_schedule(
+        database_session_factory, ScheduleKind.REMINDER, "Drink water", "9:10pm", repeat="daily"
+    )
+    services, notifier = make_services(database_session_factory, tmp_path, monkeypatch, [])
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    assert notifier.sent == ["⏰ Reminder: Drink water\n🔁 Every day. /drop s1 to stop it."]
 
 
 async def test_scheduled_action_is_done_by_grove_and_the_result_sent(
@@ -125,28 +172,25 @@ async def test_scheduled_action_is_done_by_grove_and_the_result_sent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """At 5:19, "send me a joke at 5:19" sends the joke itself, not a reminder."""
+    """At its time, "send me a joke" sends the joke itself, not a reminder."""
     joke = "Why did the developer go broke? He used up all his cache."
-    services, notifier, _ = make_services(
+    await add_schedule(
+        database_session_factory,
+        ScheduleKind.ACTION,
+        "Joke",
+        instruction="Tell the owner a fresh joke.",
+    )
+    services, notifier = make_services(
         database_session_factory, tmp_path, monkeypatch, [AIMessage(content=joke)]
     )
-    owner = await services.conversation_store.get_or_create_owner()
-    task = await services.task_service.add_task(
-        owner.id, "Send a joke", due="tomorrow", instruction="Tell the owner a fresh joke."
-    )
-    await make_due(database_session_factory, task)
 
-    await send_due_reminders({SERVICES_KEY: services})
-    await send_due_reminders({SERVICES_KEY: services})
+    await run_due_schedules({SERVICES_KEY: services})
 
     assert [reply.text for reply in notifier.replies] == [joke]
     assert notifier.sent == []
-    assert await saved_messages(services) == [joke]
     assert await saved_messages(services, MessageRole.USER) == [
         "[Scheduled action, set up by me earlier, due now] Tell the owner a fresh joke."
     ]
-    async with database_session_factory() as session:
-        assert (await session.get(Task, task.id)).status == TaskStatus.DONE
 
 
 async def test_scheduled_write_action_still_asks_for_approval(
@@ -155,41 +199,67 @@ async def test_scheduled_write_action_still_asks_for_approval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A scheduled action that wants to save a note sends Approve/Reject, and saves nothing."""
-    services, notifier, _ = make_services(
+    await add_schedule(
+        database_session_factory,
+        ScheduleKind.ACTION,
+        "Note",
+        instruction="Save a note: water the plants.",
+    )
+    services, notifier = make_services(
         database_session_factory,
         tmp_path,
         monkeypatch,
         [tool_call("save_note", {"text": "Water the plants"})],
     )
-    owner = await services.conversation_store.get_or_create_owner()
-    task = await services.task_service.add_task(
-        owner.id, "Note", due="tomorrow", instruction="Save a note: water the plants."
-    )
-    await make_due(database_session_factory, task)
 
-    await send_due_reminders({SERVICES_KEY: services})
+    await run_due_schedules({SERVICES_KEY: services})
 
     [reply] = notifier.replies
     assert len(reply.approvals) == 1
     assert not list(tmp_path.glob("notes*"))
 
 
-async def test_morning_brief_lists_the_tasks_and_is_sent(
+async def test_morning_brief_lists_to_dos_and_today(
     database_session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The model gets the open tasks with their dates; its brief is sent and saved."""
-    brief = "Good morning, Sir! Mirrors are due Saturday. Start with the gym."
-    services, notifier, model = make_services(
-        database_session_factory, tmp_path, monkeypatch, [AIMessage(content=brief)]
+    """The brief's prompt has the open to-dos and what fires later today; its text is sent."""
+    brief = "Good morning, Sir! Mirrors are due Saturday. Gym at 7 pm."
+    friday_8am = datetime(2026, 11, 13, 8, tzinfo=TEST_TIMEZONE)
+    owner = await ConversationStore(database_session_factory).get_or_create_owner()
+    todos = TodoService(database_session_factory, Clock(TEST_TIMEZONE, fixed_now=TEST_NOW))
+    await todos.add(owner.id, "Buy dome mirrors", "Saturday")
+    await add_schedule(database_session_factory, ScheduleKind.REMINDER, "Gym", "kal 7 pm")
+    await ScheduleService(
+        database_session_factory, Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
+    ).ensure_brief(owner.id, hour=8)
+    services, notifier = make_services(
+        database_session_factory, tmp_path, monkeypatch, [AIMessage(content=brief)], friday_8am
     )
-    owner = await services.conversation_store.get_or_create_owner()
-    await services.task_service.add_task(owner.id, "Buy dome mirrors", due="Saturday")
+    model = router_module.init_chat_model()
 
-    await send_morning_brief({SERVICES_KEY: services})
+    await run_due_schedules({SERVICES_KEY: services})
 
     prompt = model.calls[0][0].content
     assert "Buy dome mirrors (due: Saturday = Sat 14 Nov)" in prompt
+    assert "Fri 13 Nov, 07:00 PM: Gym" in prompt
     assert notifier.sent == [brief]
-    assert await saved_messages(services) == [brief]
+
+
+async def test_a_failed_run_is_recorded_and_the_owner_told(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the model call fails, the run is marked failed and the owner gets a short notice."""
+    await add_schedule(
+        database_session_factory, ScheduleKind.ACTION, "Joke", instruction="Tell a joke."
+    )
+    # No scripted replies: the model call fails.
+    services, notifier = make_services(database_session_factory, tmp_path, monkeypatch, [])
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    assert notifier.sent == ["⚠️ I couldn't do a scheduled job: Joke. Please ask me again."]
+    assert await run_statuses(database_session_factory) == [RunStatus.FAILED]

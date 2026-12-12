@@ -1,5 +1,31 @@
 name: grove
 
+# Shared by migrate, grove, and worker: the same image and settings, three commands.
+x-grove-app: &grove-app
+  build: .
+  image: grove:latest
+  restart: unless-stopped
+  # Secrets and settings come from .env; only the addresses differ inside Docker.
+  env_file: .env
+  environment:
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    BROWSER_SERVICE_URL: http://browser:3010
+  volumes:
+    # Owner-editable files stay on the host, so they can be read, edited, and backed up.
+    - ./grove_data:/app/grove_data
+    - ./config:/app/config:ro
+  networks:
+    - default
+    - browser
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -62,6 +88,78 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # ---- Grove itself (profile "app") ----
+  # Started only with `docker compose --profile app up -d` (or COMPOSE_PROFILES=app in .env on
+  # the server). On a laptop where you run `uv run grove`, a plain `docker compose up -d` starts
+  # only the services above: two Groves polling the same Telegram bot would fight.
+
+  # Runs `alembic upgrade head` once, then exits; Grove and the worker wait for it, so an
+  # update never needs a manual migration step and the two never migrate at the same time.
+  migrate:
+    <<: *grove-app
+    profiles: ["app"]
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  grove:
+    <<: *grove-app
+    profiles: ["app"]
+    command: ["grove"]
+    # The API, for this machine only (later reachable from your devices through Tailscale).
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on: &after-migrate
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      browser:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    <<: *grove-app
+    profiles: ["app"]
+    command: ["grove-worker"]
+    depends_on: *after-migrate
+
+  # Nightly backup: `docker compose run --rm backup` (the server's cron runs it, see
+  # docs/deploy.md). Writes a database dump and a copy of grove_data/ to ./backups and keeps
+  # the last BACKUP_KEEP_DAYS days.
+  backup:
+    image: pgvector/pgvector:pg17
+    profiles: ["backup"]
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-grove}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-grove}
+      KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+      - ./grove_data:/grove_data:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        stamp=$$(date +%Y-%m-%d_%H%M)
+        pg_dump --format=custom --file=/backups/grove-$$stamp.dump
+        tar -czf /backups/grove_data-$$stamp.tar.gz -C / grove_data
+        find /backups -name 'grove*' -mtime +$$KEEP_DAYS -delete
+        echo "Backup done: grove-$$stamp.dump and grove_data-$$stamp.tar.gz"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 networks:
   browser:

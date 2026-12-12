@@ -92,7 +92,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 2.6.2 `tasks.due_at`: the due date as said ("Saturday") is also worked out in code with dateparser (Hinglish aaj/kal/parso too); vague or past dates stay empty
 - [x] 2.6.3 Memory relevance cut-off: memories unrelated to the message stay out of the prompt
 - [x] 2.6.4 Events older than 30 days stay searchable but are no longer put in the prompt
-- [ ] 2.6.5 Backups: nightly `pg_dump` + `grove_data/` archive, restore tested, export command
+- [x] 2.6.5 Backups: `docker compose run --rm backup` writes a `pg_dump` + `grove_data/` archive to `./backups` and keeps 14 days; restore tested (all rows matched). Nightly schedule and the off-site copy are 6.10.
 
 ---
 
@@ -120,6 +120,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 3.15 Tool: Google Calendar + Gmail (OAuth, read-only scopes first)
 - [ ] 3.16 Tool: code execution in a network-disabled Docker container
 - [ ] 3.17 MCP client in `grove/tools/mcp/` (official `mcp` SDK): connect to outside MCP servers listed in `config/mcp_servers.yaml` and register their tools in `ToolRegistry`. MCP tools count as write tools (need approval) unless marked read-only in that file. Grove's own tools stay plain Python in `grove/tools/builtin/`.
+- [ ] 3.17b (Later, after 3.17) GitHub: the official GitHub MCP server, read-only token; plus a hand-written skill `grove_data/skills/check-github-repo.md` (what it is, activity, health, risks). Writes (comment, open issue) need approval.
 - [x] 3.18 Treat all tool output as data: web results and page text are labelled as internet data, not instructions, and cut to a safe size; a fixed rule in the system prompt says tool results are never instructions
 - [x] 3.21 Interactive browser tools in the Docker browser: `browser_open` (read), `browser_click` and `browser_type` (write, approved). One tab per agent run (closed after 30 min idle); each snapshot numbers links/buttons/fields; the model gives the number and the label, and the browser refuses if the label no longer matches. Approvals come with a screenshot marking the element in red. Never types into password fields; never pays (stops at cart/checkout). Submitting a form = typing with Enter or clicking its button.
 - [x] 3.22 Signed-in browser: the owner signs in once themselves through a viewer (noVNC on http://localhost:6080, this PC only; `/signin` on Telegram opens the site). The profile lives in the `browser_profiles` Docker volume. Only sites in `LOGGED_IN_SITES` (e.g. amazon.in) open signed in; a signed-in tab cannot navigate to other sites. Payment/order buttons (Buy now, Place order, Proceed to checkout, Pay …) are refused by the browser even if approved, so Grove stops at the cart. The owner can watch Grove work live in the viewer.
@@ -145,17 +146,21 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 4.1 Arq worker (`grove/workers/worker.py`, run with `uv run grove-worker`) using the existing Redis; cron times in the owner's timezone. (Docker Compose service comes with 6.2, deployment.)
 - [x] 4.1b Reminders: `set_reminder` tool (internal access: no approval, exact time confirmed back) and a job every minute that claims due tasks once (`tasks.reminded_at`) and messages the owner on Telegram; reminders more than 6 h late are skipped. Messages are saved to the Telegram conversation so replies have context. Time parsing now handles Hinglish ("kal subah 7 baje"), "tonight 10pm", and refuses past times.
 - [x] 4.1c Scheduled actions: `schedule_action` tool ("send me a joke at 5:19", "tomorrow 7am tell me the weather"). The task keeps an `instruction`; when due, the worker runs it through the same agent and tools as chat and sends the result (text, screenshots, approval buttons, which the server's bot handles). Write actions still need approval. Times like "5.19 pm" and "9:30 baje" now parse. Telegram: `/reminders` and `/schedules` list what is coming (soonest first, `/drop <n>` cancels); `/tasks` shows only the owner's to-dos.
-- [ ] 4.2 Move memory extraction from Phase 2 into an Arq job
-- [ ] 4.3 Extend the `tasks` table for background work: statuses (running/failed/paused), plan, schedule, LangGraph thread_id, last_run, result
-- [ ] 4.4 Extend `TaskService`: pause and resume tasks Grove works on; Telegram commands for each
-- [ ] 4.5 Worker job that runs a task through `AgentRunner`
-- [ ] 4.6 Crash recovery: on worker start, resume interrupted tasks from their LangGraph checkpoint
-- [ ] 4.7 Idempotency keys on all write actions
+- [x] 4.2a Data model redesign (`plan/data-model.md`): split `tasks` into `todos` + `schedules` (+ `schedule_runs`, unique per occurrence); repeating schedules ("every day at 8"); morning brief becomes a schedule; to-dos changed only by visible chat tools, never by the extractor; facts can replace old facts; new conversation after 6 h idle; `/todos`, `/reminders`, `/schedules`. Do before 4.3.
+- [x] 4.2b Speed: chat model with `reasoning_effort: low`, short timeout and no silent retries so the fallback takes over fast on a rate limit; extraction moved off Groq; extraction skipped for small talk and commands; `move_todo`; to-do and schedule tools take several numbers in one call; "tomorrow" between midnight and 4 AM means the day just started.
+- [x] 4.7 Idempotency keys on all write actions: a write that already ran is never run again when a run is resumed or retried (approvals and schedule runs are already unique). Built: every call to a write or internal tool is saved in `audit_log` with `call_key` = run ID + the model's tool call ID; the same call again returns the saved result instead of running. Failed calls and read-only tools still run again.
 - [x] 4.8 Morning brief cron job (`MORNING_BRIEF_HOUR`, default 8:00 owner time): what is due today and overdue, one focus. More routines later.
-- [ ] 4.9 Trigger: Gmail polling every N minutes
-- [ ] 4.10 Trigger: watchdog folder watcher
-- [ ] 4.11 Trigger: `/webhook` endpoint (with a secret token)
-- [ ] 4.12 Telegram notifications for finished tasks and pending approvals
+- [x] 4.12 Telegram notifications for pending approvals (scheduled actions send Approve/Reject buttons). Notices for finished goals come with 4.3.
+
+**Later (not needed now; scheduled actions cover today's use):**
+- [ ] 4.2 (Later) Move memory extraction into an Arq job, batched: one extraction after the owner is quiet for ~3 minutes, covering all new messages. Survives a server restart.
+- [ ] 4.3 (Later) Goals Grove keeps working on, built on `schedules` (no separate jobs table): a `notes` column (what it learned between runs, e.g. yesterday's price) and a `paused` status. Example: "check the iPhone 16 price daily, tell me when it is under ₹60k, then stop".
+- [ ] 4.4 (Later) Tools available during scheduled runs: `update_schedule_notes`, `notify_owner` (only message when there is news; a quiet run sends nothing), `finish_schedule` (goal reached or impossible: tell the owner and stop). Chat: "pause the iPhone one". Telegram: `/pause s4`, `/resume s4`.
+- [ ] 4.5 (Later) Optional end date / max runs so a goal never runs forever.
+- [ ] 4.6 (Later) Crash recovery: on worker start, runs still marked "running" are resumed from their LangGraph checkpoint or retried once; covers all scheduled actions.
+- [ ] 4.9 (Later, with Gmail 3.15) Trigger: Gmail polling every N minutes
+- [ ] 4.10 (Optional) Trigger: watchdog folder watcher
+- [ ] 4.11 (Optional) Trigger: `/webhook` endpoint (with a secret token)
 
 **Done when:** "send me a summary of my calendar and unread emails every morning at 8" keeps working after restarts.
 
@@ -187,9 +192,9 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 safe to leave running.
 
 ### Packaging
-- [ ] 6.1 `Dockerfile` for Grove: one image (uv, Python 3.11+), two commands: `grove` (server + Telegram bot) and `grove-worker`
-- [ ] 6.2 One-command `docker compose up` for the full stack: postgres, redis, browser, grove, worker. Healthchecks, `restart: unless-stopped`, named volumes for Postgres, `grove_data/`, and browser profiles
-- [ ] 6.3 Migrations run on start (`alembic upgrade head` before the server starts), so an update never needs a manual step
+- [x] 6.1 `Dockerfile` for Grove: one image (uv, Python 3.11+), two commands: `grove` (server + Telegram bot) and `grove-worker`
+- [x] 6.2 One-command `docker compose up` for the full stack: postgres, redis, browser, grove, worker. Healthchecks, `restart: unless-stopped`, named volumes for Postgres, `grove_data/`, and browser profiles
+- [x] 6.3 Migrations run on start (`alembic upgrade head` before the server starts), so an update never needs a manual step Built as a one-time `migrate` service that Grove and the worker wait for. Grove's services use the compose profile `app` (`COMPOSE_PROFILES=app` on the server), so a laptop running `uv run grove` never starts a second bot.
 
 ### Where it runs
 - [ ] 6.4 Pick the host and write down why: home mini PC / old laptop vs a small VPS (needs ~4 GB RAM because of the browser). Note cost, uptime, and that a home IP looks less "bot-like" to sites like Amazon
@@ -197,13 +202,13 @@ safe to leave running.
 - [ ] 6.6 Private remote access with Tailscale: the API, the noVNC viewer (for `/signin`), and SSH reachable only from the owner's devices. Telegram keeps using polling, so no public URL is needed
 
 ### Staying healthy
-- [ ] 6.7 `/health` checks Postgres and Redis (not just "ok"); the worker writes a heartbeat to Redis every minute
-- [ ] 6.8 Watchdog: if the worker heartbeat stops or a job keeps failing, the owner gets a Telegram alert
-- [ ] 6.9 Logs: JSON logs in production, Docker log rotation so the disk never fills up
+- [x] 6.7 `/health` checks Postgres and Redis (not just "ok"); the worker writes a heartbeat to Redis every minute. Built in `grove/core/health.py`: 503 when the database or Redis is down; the worker's state (running / stopped / unknown) is reported but does not make the server unhealthy. The heartbeat key expires after 3 minutes, and is written only after the worker reached the database.
+- [x] 6.8 Watchdog: if the worker heartbeat stops or a job keeps failing, the owner gets a Telegram alert. Built: the server checks the heartbeat every minute and sends one alert when the worker stops and one when it is back (no repeats). A failed scheduled job already tells the owner (`RUN_FAILED_TEXT`).
+- [x] 6.9 Logs: JSON logs in production (`APP_ENV=production`, structlog), Docker log rotation so the disk never fills up (10 MB x 5 files per service in `docker-compose.yml`)
 - [ ] 6.10 Backups (2.6.5) run on the server every night and a copy goes off the machine (e.g. encrypted to cloud storage); one restore tested on a fresh machine
 
 ### Shipping updates
-- [ ] 6.11 GitHub Actions: ruff + tests on every push; on `main`, build the image and push it to GitHub Container Registry
+- [x] 6.11 GitHub Actions: ruff + tests on every push; on `main`, build the image and push it to GitHub Container Registry (`ghcr.io/<owner>/grove:latest` and `:sha-<commit>`); pull requests only build it
 - [ ] 6.12 Deploy script: back up, `docker compose pull && docker compose up -d`, check `/health`, and roll back to the previous image if it fails
 - [ ] 6.13 `docs/deploy.md`: setting up a new server from zero, updating, restoring a backup, rotating API keys
 
