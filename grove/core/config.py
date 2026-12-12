@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     models_config_path: Path = Path("config/models.yaml")
+    # Outside apps Grove may use through MCP servers (see plan/connectors.md).
+    connectors_config_path: Path = Path("config/connectors.yaml")
     # Owner-editable Markdown data (preferences, later lessons and skills). Git-ignored.
     grove_data_path: Path = Path("grove_data")
     # Grove's persona. Edit it to change how Grove talks; changes apply on the next message.

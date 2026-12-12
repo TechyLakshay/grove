@@ -12,6 +12,7 @@ conversation, so a reply like "done" or "move it to tomorrow" has the context.
 
 import asyncio
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.runner import Checkpointer, open_checkpointer
 from grove.api.app import build_services as build_grove_services
+from grove.api.app import create_connector_hub
 from grove.api.chat import ChatService, load_identity
 from grove.bots.telegram import TelegramNotifier
 from grove.core.config import Clock, Settings, create_clock, load_environment, load_settings
@@ -47,6 +49,7 @@ from grove.memory.todos import TodoService, format_todo
 from grove.models.config import TaskType, load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
+from grove.tools.registry import Tool
 
 logger = get_logger(__name__)
 
@@ -104,6 +107,7 @@ async def build_services(
     session_factory: async_sessionmaker[AsyncSession],
     checkpointer: Checkpointer,
     heartbeat: WorkerHeartbeat,
+    connector_tools: Sequence[Tool] = (),
 ) -> WorkerServices:
     """Create the services the jobs use."""
     notifier = None
@@ -111,7 +115,7 @@ async def build_services(
         notifier = TelegramNotifier(
             settings.telegram_bot_token.get_secret_value(), settings.telegram_owner_id
         )
-    grove = await build_grove_services(settings, session_factory, checkpointer)
+    grove = await build_grove_services(settings, session_factory, checkpointer, connector_tools)
     return WorkerServices(
         clock=create_clock(settings),
         chat_service=grove.chat,
@@ -252,9 +256,15 @@ async def run_worker() -> None:
     heartbeat = WorkerHeartbeat(redis, create_clock(settings))
     try:
         # Shared with the server, so an approval asked here can be answered there.
-        async with open_checkpointer(settings.checkpointer_database_url) as checkpointer:
+        async with (
+            open_checkpointer(settings.checkpointer_database_url) as checkpointer,
+            # Scheduled actions can use connectors too ("every morning, check my GitHub").
+            create_connector_hub(settings) as connector_hub,
+        ):
             session_factory = create_session_factory(engine)
-            services = await build_services(settings, session_factory, checkpointer, heartbeat)
+            services = await build_services(
+                settings, session_factory, checkpointer, heartbeat, connector_hub.tools()
+            )
             await set_up_morning_brief(settings, services)
             await run_jobs(settings, services)
     finally:

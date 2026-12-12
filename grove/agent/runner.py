@@ -105,7 +105,7 @@ def tool_schema(tool: Tool) -> dict[str, object]:
         "function": {
             "name": tool.name,
             "description": tool.description,
-            "parameters": tool.input_model.model_json_schema(),
+            "parameters": tool.parameters(),
         },
     }
 

@@ -110,6 +110,15 @@ class Tool(BaseModel):
     # For write tools: a picture of what the call will act on (e.g. a screenshot with the
     # button marked), sent with the approval request.
     approval_preview: PreviewFunction | None = None
+    # The input as JSON Schema, for tools that come with one (MCP connectors). Without it, the
+    # schema is made from input_model.
+    parameters_schema: dict[str, Any] | None = None
+
+    def parameters(self) -> dict[str, Any]:
+        """The tool's input as JSON Schema, for the model."""
+        if self.parameters_schema is not None:
+            return self.parameters_schema
+        return self.input_model.model_json_schema()
 
 
 class ToolResult(BaseModel):

@@ -4,7 +4,7 @@ Run it with: uv run grove
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import uvicorn
@@ -44,7 +44,8 @@ from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
-from grove.tools.registry import ToolOutbox, ToolRegistry
+from grove.tools.mcp.connectors import ConnectorHub, load_connectors_config
+from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
 
 logger = get_logger(__name__)
 
@@ -72,7 +73,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         checkpointer = await exit_stack.enter_async_context(
             open_checkpointer(settings.checkpointer_database_url)
         )
-        services = await build_services(settings, create_session_factory(engine), checkpointer)
+        connector_hub = await exit_stack.enter_async_context(create_connector_hub(settings))
+        services = await build_services(
+            settings, create_session_factory(engine), checkpointer, connector_hub.tools()
+        )
         app.state.chat_service = services.chat
         start_health_checks(app, settings, engine, exit_stack)
         telegram_bot = build_telegram_bot(settings, services)
@@ -102,6 +106,7 @@ async def build_services(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     checkpointer: Checkpointer,
+    connector_tools: Sequence[Tool] = (),
 ) -> GroveServices:
     """Create the chat service and the memory, to-do, and schedule services it shares."""
     model_router = ModelRouter(
@@ -120,7 +125,7 @@ async def build_services(
     tool_outbox = ToolOutbox()
     agent_runner = AgentRunner(
         model_router,
-        build_tool_registry(session_factory, clock, settings, tool_outbox),
+        build_tool_registry(session_factory, clock, settings, tool_outbox, connector_tools),
         checkpointer,
     )
     chat_service = ChatService(
@@ -147,8 +152,9 @@ def build_tool_registry(
     clock: Clock,
     settings: Settings,
     tool_outbox: ToolOutbox,
+    connector_tools: Sequence[Tool] = (),
 ) -> ToolRegistry:
-    """Create the registry with every tool Grove's agent may use."""
+    """Create the registry with every tool Grove's agent may use, connectors' tools too."""
     registry = ToolRegistry(session_factory)
     conversation_store = ConversationStore(session_factory)
 
@@ -165,10 +171,16 @@ def build_tool_registry(
         *build_browser_tools(
             BrowserClient(settings.browser_service_url, settings.signed_in_sites), tool_outbox
         ),
+        *connector_tools,
     ]
     for tool in tools:
         registry.register(tool)
     return registry
+
+
+def create_connector_hub(settings: Settings) -> ConnectorHub:
+    """Grove's MCP client for the connectors in config/connectors.yaml (plan/connectors.md)."""
+    return ConnectorHub(load_connectors_config(settings.connectors_config_path), load_environment())
 
 
 def start_health_checks(

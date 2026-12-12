@@ -1,0 +1,25 @@
+# Connectors: outside apps Grove can use through MCP servers. See plan/connectors.md.
+#
+# Each connector is either a local server Grove starts (`command` + `args`) or a remote one
+# (`url`). Its tools reach the model as "<connector>_<tool>", e.g. calculator_calculate.
+#
+# Safety: every tool NOT listed in `read_only_tools` counts as a write, so Grove asks you
+# (Telegram ✅/❌) before each call. Only list tools that just look at things.
+# `env_vars` names .env values this server may see; it never sees any other key.
+# Changes apply when Grove and the worker restart.
+
+connectors:
+  # A small demo server in this repo: exact maths, so Grove never guesses a sum.
+  calculator:
+    description: Exact maths (percentages, totals, splitting a bill).
+    enabled: true
+    command: python
+    args: ["-m", "grove.tools.mcp.calculator_server"]
+    read_only_tools: [calculate]
+
+  # Example of a remote server (not ready yet: needs login support, step 2 of the plan).
+  # github:
+  #   description: Read repositories, issues and pull requests.
+  #   enabled: false
+  #   url: https://api.githubcopilot.com/mcp/
+  #   read_only_tools: [get_file_contents, list_issues, search_repositories]
