@@ -11,9 +11,13 @@ dependencies = [
     "alembic>=1.20.1",
     "arq>=0.28.0",
     "asyncpg>=0.32.0",
+    "cryptography>=50.0.2",
     "dateparser>=1.5.0",
     "ddgs>=9.16.1",
     "fastapi>=0.162.0",
+    "google-api-python-client>=2.204.1",
+    "google-auth>=2.62.0",
+    "google-auth-oauthlib>=1.5.0",
     "httpx>=0.28.1",
     "langchain>=1.4.7",
     "langgraph>=1.2.18",
@@ -38,6 +42,8 @@ dependencies = [
 grove = "grove.api.app:run"
 # `uv run grove-worker` runs reminders and the morning brief in the background.
 grove-worker = "grove.workers.worker:run"
+# `uv run grove-google-login` connects Google once (docs/google-setup.md).
+grove-google-login = "grove.tools.mcp.google_server:login"
 
 [project.optional-dependencies]
 openai = [

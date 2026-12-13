@@ -1,7 +1,7 @@
 # Grove's connectors: outside apps through MCP (plan)
 
-Status: **step 1 built** (13 Dec 2026, task 3.17 in `TASKS.md`). The rest is planned; the
-order is in section 7.
+Status: **step 1 built** (13 Dec 2026, task 3.17 in `TASKS.md`); **Google Calendar read-only
+built** (task 3.15a). The rest is planned; the order is in section 7.
 
 ---
 
@@ -58,11 +58,12 @@ feature.
 | **Remote server, no login** | public demo servers | turned on in the file | `url` |
 | **Remote server with a key** | apps that give API keys | key in `.env`, name it in the file | `url`, `headers_from_env` (step 2) |
 | **Remote server with one-click login (OAuth)** | GitHub, Notion, Linear, Atlassian, Slack | **Connect** button / `/connectors` | `url`, `login: oauth` (step 3) |
-| **Built-in** (our own code, no MCP) | Google Calendar, Gmail, Drive | Connect button with Google's login | `builtin: google` (step 5) |
+| **Our own MCP server** | Google Calendar (built), Gmail, Drive, Sheets | `uv run grove-google-login` once; later the Connect button | `command` (step 5) |
 
-Google is built in on purpose: it is core to a personal agent, and Google's official APIs are
-stable and well documented. Everything else goes through MCP, so a new app usually means a
-few lines of YAML, not new code.
+Google is written by us on purpose: it is core to a personal agent, and Google's official APIs
+are stable and well documented. It is still an MCP server (`grove/tools/mcp/google_server.py`),
+so it goes through the same hub and safety rules as every other connector. Other apps use their
+own MCP servers, so a new app usually means a few lines of YAML, not new code.
 
 ---
 
@@ -162,8 +163,11 @@ confuses the model. Grove will pick the relevant connectors per message (by keyw
 embedding of each connector's description) and give the model only those tools. Built when
 there are more than ~30 tools in total.
 
-### Step 5: Google (built in)
+### Step 5: Google (our own MCP server)
 Calendar, then Gmail, then Drive and Sheets, with google-api-python-client and Google's login.
+Built so far: Calendar read-only, as an MCP server in this repo (`grove/tools/mcp/google_server.py`)
+that Grove starts like any connector; it alone reads the encrypted Google token. Setup:
+`docs/google-setup.md`.
 Read-only scopes first; sending mail or creating events asks for approval. Note: while the
 Google project is in "Testing" mode, Google expires tokens after 7 days; publishing the app
 (no review needed for a personal app with few users) removes that.

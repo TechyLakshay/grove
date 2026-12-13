@@ -122,7 +122,8 @@ def server_target(
     """What the MCP client connects to: a URL, or a command to start with its env values."""
     if config.url is not None:
         return config.url
-    missing = [name for name in config.env_vars if name not in environment]
+    # An empty value (`KEY=` in .env) counts as missing too.
+    missing = [name for name in config.env_vars if not environment.get(name)]
     if missing:
         raise ConnectorsConfigError(f"set {', '.join(missing)} in .env for this connector")
     env = {name: environment[name] for name in config.env_vars}
