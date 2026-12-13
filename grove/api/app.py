@@ -100,6 +100,8 @@ class GroveServices(BaseModel):
     memory: MemoryService
     todos: TodoService
     schedules: ScheduleService
+    # Every tool Grove may use; the worker also reads the calendar through it for the brief.
+    tool_registry: ToolRegistry
 
 
 async def build_services(
@@ -123,11 +125,10 @@ async def build_services(
     schedule_service = ScheduleService(session_factory, clock)
     # Pictures tools make for the owner (screenshots), delivered with Grove's replies.
     tool_outbox = ToolOutbox()
-    agent_runner = AgentRunner(
-        model_router,
-        build_tool_registry(session_factory, clock, settings, tool_outbox, connector_tools),
-        checkpointer,
+    tool_registry = build_tool_registry(
+        session_factory, clock, settings, tool_outbox, connector_tools
     )
+    agent_runner = AgentRunner(model_router, tool_registry, checkpointer)
     chat_service = ChatService(
         ConversationStore(session_factory),
         agent_runner,
@@ -144,6 +145,7 @@ async def build_services(
         memory=memory_service,
         todos=todo_service,
         schedules=schedule_service,
+        tool_registry=tool_registry,
     )
 
 

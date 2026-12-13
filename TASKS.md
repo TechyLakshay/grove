@@ -119,7 +119,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 3.14 Tool: file read/write restricted to a sandbox folder
 - [ ] 3.15 Google as a connector (step 5 of `plan/connectors.md`): Calendar, then Gmail, Drive, Sheets; Google login (OAuth), read-only scopes first; sending or creating asks for approval
   - [x] 3.15a Calendar, read-only: our own MCP server `grove/tools/mcp/google_server.py` (tool `google_calendar_events`: a day or up to 31 days, all shown calendars, search, owner's calendar timezone); one-time login `uv run grove-google-login` (token encrypted with `CONNECTOR_SECRET_KEY`); setup guide `docs/google-setup.md`; off until the owner enables it in `config/connectors.yaml`
-  - [ ] 3.15b Calendar in the morning brief (today's meetings)
+  - [x] 3.15b Calendar in the morning brief (today's events, read through the audited tool registry); brief and persona rewritten to plan the day in Grove's own words (Dots-style), not read lists back
   - [ ] 3.15c Gmail read-only (search, read, unread summary)
   - [ ] 3.15d Calendar writes and Gmail drafts/send, with approval
   - [ ] 3.15e Drive and Sheets
