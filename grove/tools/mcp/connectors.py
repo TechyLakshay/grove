@@ -8,7 +8,7 @@ and need the owner's approval unless the config lists them as read-only.
 
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from enum import StrEnum
 from pathlib import Path
@@ -52,6 +52,7 @@ OUTPUT_HEADER = (
 CUT_NOTE = "[The result is longer; only the first part is shown.]"
 LEFT_OUT_NOTE = "[{kind} content left out]"
 EMPTY_RESULT = "(no result)"
+HIDDEN_KEY_ENDING = "_id"
 CALL_FAILED = "the {connector} connector did not answer: {error}"
 
 
@@ -254,6 +255,7 @@ class ConnectorHub:
             input_model=ConnectorInput,
             access=ToolAccess.READ if read_only else ToolAccess.WRITE,
             run=self._runner(connector, mcp_tool.name),
+            approval_summary=approval_summary(connector, mcp_tool.name),
             parameters_schema=mcp_tool.input_schema,
         )
 
@@ -265,6 +267,26 @@ class ConnectorHub:
             return await self.call(connector, mcp_tool_name, tool_input.model_dump())
 
         return run
+
+
+def approval_summary(connector: str, mcp_tool_name: str) -> Callable[[ConnectorInput], str]:
+    """How a call is shown on the owner's ✅/❌ card.
+
+    For example: "Google · calendar add event · title: Gym · day: 2026-12-14 · start time: 07:00".
+    """
+    action = mcp_tool_name.replace("_", " ")
+
+    def summarize(tool_input: ConnectorInput) -> str:
+        """Describe one call in a line."""
+        details = [
+            f"{key.replace('_', ' ')}: {value}"
+            for key, value in tool_input.model_dump().items()
+            # IDs mean nothing to the owner; the title next to them says which item it is.
+            if value not in (None, "") and not key.endswith(HIDDEN_KEY_ENDING)
+        ]
+        return " · ".join([connector.capitalize(), action, *details])
+
+    return summarize
 
 
 async def list_all_tools(client: Client) -> list[MCPTool]:

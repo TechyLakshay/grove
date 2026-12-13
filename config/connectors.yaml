@@ -17,11 +17,12 @@ connectors:
     args: ["-m", "grove.tools.mcp.calculator_server"]
     read_only_tools: [calculate]
 
-  # Your Google Calendar, read-only (Gmail, Drive and Sheets come later).
+  # Your Google Calendar: reading is free; adding, moving or cancelling an event asks you
+  # ✅/❌ first (those tools are not in read_only_tools). Gmail, Drive and Sheets come later.
   # Set it up once with docs/google-setup.md, then switch `enabled` to true.
   # --folder must match GROVE_DATA_PATH (default grove_data) + /connectors.
   google:
-    description: Your Google Calendar (read-only).
+    description: Your Google Calendar (read; add, move, cancel with approval).
     enabled: true
     command: python
     args: ["-m", "grove.tools.mcp.google_server", "--folder", "grove_data/connectors"]

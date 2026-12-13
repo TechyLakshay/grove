@@ -1,6 +1,7 @@
 # Connect Google to Grove
 
-This connects **your Google Calendar (read-only)** to Grove. It takes about 10 minutes and
+This connects **your Google Calendar** to Grove: it reads your events freely, and adds,
+moves or cancels events on your main calendar only after you tap ✅ in Telegram. It takes about 10 minutes and
 you only do it once. Gmail, Drive and Sheets will use the same project later; you will just
 log in again to allow them.
 
@@ -60,7 +61,8 @@ uv run grove-google-login
   log in again.)
 - A Google page opens in your browser. Choose your account. You may see **"Google hasn't
   verified this app"**: that is normal for your own personal app. Click **Continue**.
-- Allow **"See and download any calendar you can access"** (read-only).
+- Allow both permissions: **see your calendars** and **view and edit events on all your
+  calendars**. (Grove still asks you ✅/❌ before every change.)
 - The terminal says **Google is connected**.
 
 ## 6. Switch the connector on
@@ -79,6 +81,12 @@ The log shows `connector_connected connector=google`. Ask Grove on Telegram:
 - "When is my dentist appointment?"
 
 ---
+
+## Already connected before calendar changes were added?
+
+If you logged in when Grove could only read the calendar, Grove replies that it may only read
+it so far. Run `uv run grove-google-login` once more and allow the new "edit events"
+permission; then restart `uv run grove` and `uv run grove-worker`.
 
 ## The 7-day login limit (and how to remove it)
 

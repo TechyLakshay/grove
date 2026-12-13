@@ -1,7 +1,7 @@
 # Grove's connectors: outside apps through MCP (plan)
 
 Status: **step 1 built** (13 Dec 2026, task 3.17 in `TASKS.md`); **Google Calendar read-only
-built** (task 3.15a). The rest is planned; the order is in section 7.
+built** (task 3.15a), **calendar changes with approval** (3.15d). The rest is planned; the order is in section 7.
 
 ---
 
@@ -165,7 +165,7 @@ there are more than ~30 tools in total.
 
 ### Step 5: Google (our own MCP server)
 Calendar, then Gmail, then Drive and Sheets, with google-api-python-client and Google's login.
-Built so far: Calendar read-only, as an MCP server in this repo (`grove/tools/mcp/google_server.py`)
+Built so far: Calendar read, plus add/move/cancel with approval, as an MCP server in this repo (`grove/tools/mcp/google_server.py`)
 that Grove starts like any connector; it alone reads the encrypted Google token. Setup:
 `docs/google-setup.md`.
 Read-only scopes first; sending mail or creating events asks for approval. Note: while the
