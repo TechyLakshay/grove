@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -16,6 +17,7 @@ from grove.core.database import (
     RunStatus,
     ScheduleKind,
     ScheduleRun,
+    ToolAccess,
 )
 from grove.core.health import WorkerHeartbeat, WorkerState
 from grove.memory.conversations import ConversationStore
@@ -26,9 +28,18 @@ from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
+from grove.tools.registry import Tool, ToolRegistry
 from grove.workers.worker import SERVICES_KEY, WorkerServices, run_due_schedules
 from tests.api.test_approvals_flow import make_chat_service
 from tests.fakes import TEST_NOW, TEST_TIMEZONE, FakeRedis, ScriptedChatModel, tool_call
+
+
+class CalendarInput(BaseModel):
+    """What the brief passes to the calendar tool."""
+
+    start_date: str
+    days: int
+
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
 PROJECT_IDENTITY_FILE = Path(__file__).parents[2] / "config" / "identity.md"
@@ -245,6 +256,46 @@ async def test_morning_brief_lists_to_dos_and_today(
     assert "Buy dome mirrors (due: Saturday = Sat 14 Nov)" in prompt
     assert "Fri 13 Nov, 07:00 PM: Gym" in prompt
     assert notifier.sent == [brief]
+
+
+async def test_morning_brief_includes_today_on_the_calendar(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the calendar connected, today's events are read (audited) into the brief."""
+    friday_8am = datetime(2026, 11, 13, 8, tzinfo=TEST_TIMEZONE)
+    owner = await ConversationStore(database_session_factory).get_or_create_owner()
+    await ScheduleService(
+        database_session_factory, Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
+    ).ensure_brief(owner.id, hour=8)
+    services, _ = make_services(
+        database_session_factory, tmp_path, monkeypatch, [AIMessage(content="Hi")], friday_8am
+    )
+    asked: list[dict[str, object]] = []
+
+    async def read_calendar(tool_input: CalendarInput) -> str:
+        """Act like the Google connector."""
+        asked.append(tool_input.model_dump())
+        return "Fri 13 Nov 2026\n- 13:00–14:00 Hair products and meds run"
+
+    registry = ToolRegistry(database_session_factory)
+    registry.register(
+        Tool(
+            name="google_calendar_events",
+            description="Read the calendar.",
+            input_model=CalendarInput,
+            access=ToolAccess.READ,
+            run=read_calendar,
+        )
+    )
+    services.tool_registry = registry
+    model = router_module.init_chat_model()
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    assert asked == [{"start_date": "2026-11-13", "days": 1}]
+    assert "13:00–14:00 Hair products and meds run" in model.calls[0][0].content
 
 
 async def test_a_failed_run_is_recorded_and_the_owner_told(

@@ -12,6 +12,7 @@ conversation, so a reply like "done" or "move it to tomorrow" has the context.
 
 import asyncio
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.runner import Checkpointer, open_checkpointer
 from grove.api.app import build_services as build_grove_services
+from grove.api.app import create_connector_hub
 from grove.api.chat import ChatService, load_identity
 from grove.bots.telegram import TelegramNotifier
 from grove.core.config import Clock, Settings, create_clock, load_environment, load_settings
@@ -47,25 +49,32 @@ from grove.memory.todos import TodoService, format_todo
 from grove.models.config import TaskType, load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
+from grove.tools.registry import Tool, ToolRegistry
 
 logger = get_logger(__name__)
 
 # Windows has no Unix signals for Arq to listen to; Ctrl+C still stops the worker there.
 HANDLE_SIGNALS = sys.platform != "win32"
 SERVICES_KEY = "services"
-BRIEF_INSTRUCTIONS = """Write your owner's good-morning message for today, as Grove.
-Greet them, then say what is due today and what is overdue (with times), using only the lists
-below; if nothing is due, say so in a line. Suggest one thing to focus on first. Keep it
-short: at most 6 lines, warm, plain sentences, no headings.
+BRIEF_INSTRUCTIONS = """Write your owner's good-morning message for today, as Grove, their
+personal assistant. Make it feel like someone who knows them planned their day, not a list:
+greet them, then walk through the day in time order (calendar events and reminders), mention
+what is due or overdue, point out free time worth using, and suggest the one thing to focus
+on first. Say things in your own words. Use only what is below; if the day is empty, say so
+in a line and suggest something useful from their to-dos. At most 6 short lines, warm, plain
+sentences, no headings.
 
 It is now {now}.
 
 {about_owner}
 
+Calendar today:
+{calendar}
+
 Open to-dos:
 {todos}
 
-Coming up today:
+Reminders and Grove's jobs today:
 {today}"""
 BRIEF_REQUEST = "Write my morning brief."
 # Saved in the chat as the owner's message, so the history shows why Grove spoke up.
@@ -76,6 +85,10 @@ REPEAT_HINT = "\n🔁 {repeat}. /drop s{schedule_id} to stop it."
 RUN_FAILED_TEXT = "⚠️ I couldn't do a scheduled job: {title}. Please ask me again."
 NO_TELEGRAM = "Telegram is not set up"
 EMPTY_LIST = "(none)"
+# The Google connector's tool (config/connectors.yaml); the brief reads today's events with it.
+CALENDAR_TOOL = "google_calendar_events"
+CALENDAR_NOT_CONNECTED = "(calendar not connected)"
+BRIEF_RUN_ID = "brief-{day}"
 NOW_FORMAT = "%A, %d %B %Y, %I:%M %p"
 
 
@@ -97,6 +110,8 @@ class WorkerServices(BaseModel):
     notifier: TelegramNotifier | None
     # Tells the server "the worker is alive" every minute (see grove/core/health.py).
     heartbeat: WorkerHeartbeat | None = None
+    # Grove's tools; the brief reads the calendar through it, so the call is audited.
+    tool_registry: ToolRegistry | None = None
 
 
 async def build_services(
@@ -104,6 +119,7 @@ async def build_services(
     session_factory: async_sessionmaker[AsyncSession],
     checkpointer: Checkpointer,
     heartbeat: WorkerHeartbeat,
+    connector_tools: Sequence[Tool] = (),
 ) -> WorkerServices:
     """Create the services the jobs use."""
     notifier = None
@@ -111,7 +127,7 @@ async def build_services(
         notifier = TelegramNotifier(
             settings.telegram_bot_token.get_secret_value(), settings.telegram_owner_id
         )
-    grove = await build_grove_services(settings, session_factory, checkpointer)
+    grove = await build_grove_services(settings, session_factory, checkpointer, connector_tools)
     return WorkerServices(
         clock=create_clock(settings),
         chat_service=grove.chat,
@@ -127,6 +143,7 @@ async def build_services(
         identity_path=settings.identity_path,
         notifier=notifier,
         heartbeat=heartbeat,
+        tool_registry=grove.tool_registry,
     )
 
 
@@ -224,6 +241,7 @@ async def brief_turns(services: WorkerServices) -> list[ChatTurn]:
     instructions = BRIEF_INSTRUCTIONS.format(
         now=clock.now().strftime(NOW_FORMAT),
         about_owner=about_me_for_prompt(await services.user_file.load()) or "",
+        calendar=await calendar_today(services),
         todos="\n".join(f"- {format_todo(todo, clock)}" for todo in todos) or EMPTY_LIST,
         today="\n".join(f"- {format_schedule(item, clock)}" for item in today) or EMPTY_LIST,
     )
@@ -232,6 +250,21 @@ async def brief_turns(services: WorkerServices) -> list[ChatTurn]:
         ChatTurn(role=MessageRole.SYSTEM, content=f"{identity}\n\n{instructions}"),
         ChatTurn(role=MessageRole.USER, content=BRIEF_REQUEST),
     ]
+
+
+async def calendar_today(services: WorkerServices) -> str:
+    """Today's calendar events for the brief, or a note when the calendar is not connected."""
+    registry = services.tool_registry
+    if registry is None or registry.find(CALENDAR_TOOL) is None:
+        return CALENDAR_NOT_CONNECTED
+    today = services.clock.today()
+    result = await registry.call(
+        BRIEF_RUN_ID.format(day=today.isoformat()),
+        CALENDAR_TOOL,
+        {"start_date": today.isoformat(), "days": 1},
+    )
+    # A failed read (e.g. the Google login expired) is shown as-is, so the brief can say so.
+    return result.output
 
 
 async def set_up_morning_brief(settings: Settings, services: WorkerServices) -> None:
@@ -252,9 +285,15 @@ async def run_worker() -> None:
     heartbeat = WorkerHeartbeat(redis, create_clock(settings))
     try:
         # Shared with the server, so an approval asked here can be answered there.
-        async with open_checkpointer(settings.checkpointer_database_url) as checkpointer:
+        async with (
+            open_checkpointer(settings.checkpointer_database_url) as checkpointer,
+            # Scheduled actions can use connectors too ("every morning, check my GitHub").
+            create_connector_hub(settings) as connector_hub,
+        ):
             session_factory = create_session_factory(engine)
-            services = await build_services(settings, session_factory, checkpointer, heartbeat)
+            services = await build_services(
+                settings, session_factory, checkpointer, heartbeat, connector_hub.tools()
+            )
             await set_up_morning_brief(settings, services)
             await run_jobs(settings, services)
     finally:
