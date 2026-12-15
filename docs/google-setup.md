@@ -1,9 +1,10 @@
 # Connect Google to Grove
 
-This connects **your Google Calendar** to Grove: it reads your events freely, and adds,
-moves or cancels events on your main calendar only after you tap ✅ in Telegram. It takes about 10 minutes and
-you only do it once. Gmail, Drive and Sheets will use the same project later; you will just
-log in again to allow them.
+This connects **your Google Calendar and Google Docs** to Grove. It reads your events and
+docs freely. Adding, moving or cancelling an event, and creating, editing or deleting a doc,
+happens only after you tap ✅ in Telegram. Deleted docs go to Google Drive's trash, where you
+can restore them for 30 days. It takes about 10 minutes and you only do it once. Gmail and
+Sheets will use the same project later; you will just log in again to allow them.
 
 Grove never sees your Google password: you log in on Google's own page, and Google gives
 Grove a token. The token is saved encrypted in `grove_data/connectors/`, which is never
@@ -22,10 +23,12 @@ committed. You can remove Grove's access any time at
 2. Top bar → project picker → **New project**. Name it `Grove`, then **Create**, and make
    sure it is selected.
 
-## 2. Turn on the Calendar API
+## 2. Turn on the Calendar, Docs and Drive APIs
 
 1. Menu → **APIs & Services** → **Library**.
 2. Search **Google Calendar API** → open it → **Enable**.
+3. Go back to the Library and do the same for **Google Docs API** and **Google Drive API**.
+   (Drive is how Grove finds your docs by name and moves deleted ones to the trash.)
 
 ## 3. Set up the login screen (Google Auth Platform)
 
@@ -61,8 +64,10 @@ uv run grove-google-login
   log in again.)
 - A Google page opens in your browser. Choose your account. You may see **"Google hasn't
   verified this app"**: that is normal for your own personal app. Click **Continue**.
-- Allow both permissions: **see your calendars** and **view and edit events on all your
-  calendars**. (Grove still asks you ✅/❌ before every change.)
+- Tick every permission: **see your calendars**, **view and edit events**, **see, edit,
+  create and delete your Google Docs** and **see, edit, create and delete your Google Drive
+  files**. (Grove still asks you ✅/❌ before every change. Drive access is only used for
+  docs for now.)
 - The terminal says **Google is connected**.
 
 ## 6. Switch the connector on
@@ -79,14 +84,19 @@ The log shows `connector_connected connector=google`. Ask Grove on Telegram:
 - "What's on my calendar tomorrow?"
 - "Am I free on Friday at 5 PM?"
 - "When is my dentist appointment?"
+- "What's in my interview notes doc?"
+- "Add today's gym session to my journal doc." (you approve first)
 
 ---
 
-## Already connected before calendar changes were added?
+## Already connected before calendar changes or Docs were added?
 
-If you logged in when Grove could only read the calendar, Grove replies that it may only read
-it so far. Run `uv run grove-google-login` once more and allow the new "edit events"
-permission; then restart `uv run grove` and `uv run grove-worker`.
+If you logged in earlier, Grove replies that it may only read the calendar, or that it
+doesn't have permission for Google Docs yet. Then:
+
+1. Turn on the **Google Docs API** and **Google Drive API** (step 2).
+2. Run `uv run grove-google-login` once more and tick every permission.
+3. Restart `uv run grove` and `uv run grove-worker`.
 
 ## The 7-day login limit (and how to remove it)
 
@@ -112,4 +122,6 @@ The login opens a browser, so do step 5 on your PC. Then copy
 | "The Google login has expired or was removed" | Run `uv run grove-google-login` again (see the 7-day limit above). |
 | "CONNECTOR_SECRET_KEY is not set" / log shows `connector_failed` for google | Add the key to `.env` (step 5) and restart Grove. |
 | "Google Calendar said no: …" | Check the Calendar API is enabled (step 2) for the selected project. |
+| "The Google Docs or Google Drive API is turned off" / "Google Docs said no: …" | Enable the Docs and Drive APIs (step 2), wait a minute, try again. |
+| "doesn't have permission for Google Docs yet" | Log in again and tick every permission (see "Already connected…" above). |
 | Login page says "access blocked" / "not a test user" | Add your Gmail address under Audience → Test users (step 3.5). |

@@ -1,7 +1,7 @@
 # Grove's connectors: outside apps through MCP (plan)
 
 Status: **step 1 built** (13 Dec 2026, task 3.17 in `TASKS.md`); **Google Calendar read-only
-built** (task 3.15a), **calendar changes with approval** (3.15d). The rest is planned; the order is in section 7.
+built** (task 3.15a), **calendar changes with approval** (3.15d), **Google Docs: read, create, edit, delete with approval** (3.15g). The rest is planned; the order is in section 7.
 
 ---
 

@@ -1,20 +1,19 @@
-"""Grove's Google connector: an MCP server for the owner's Google Calendar.
+"""Grove's Google connector: one MCP server for the owner's Calendar, Docs and Gmail.
 
-Reads events, and adds, moves or cancels them on the main calendar. Grove starts this server
-like any connector (config/connectors.yaml); the change tools are not listed as read-only
-there, so the owner approves each one with ✅/❌ first. The owner logs in once with
-`uv run grove-google-login` (docs/google-setup.md); the Google token is saved encrypted with
-CONNECTOR_SECRET_KEY from .env, and only this server ever reads it.
+Each app's API code and tools live in its own module (google_calendar.py, google_docs.py,
+google_gmail.py); this module logs in as the owner and puts their tools into one server.
+Grove starts it like any connector (config/connectors.yaml). Only reading tools are listed
+as read-only there, so the owner approves every change with ✅/❌ first. The owner logs in
+once with `uv run grove-google-login` (docs/google-setup.md); the Google token is saved
+encrypted with CONNECTOR_SECRET_KEY from .env, and only this server ever reads it.
 """
 
 import argparse
 import json
 import os
 import sys
-from collections.abc import Callable
-from datetime import date, time
 from pathlib import Path
-from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet, InvalidToken
 from google.auth.exceptions import GoogleAuthError, RefreshError
@@ -22,31 +21,35 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
 from mcp.server.mcpserver import MCPServer
-from mcp_types import ToolAnnotations
-from pydantic import Field
 
 from grove.tools.mcp.google_calendar import (
-    DEFAULT_DURATION_MINUTES,
-    MAX_DAYS,
-    MAX_DURATION_MINUTES,
-    MAX_TITLE_LENGTH,
     NEEDS_CHANGE_LOGIN,
     Calendar,
-    GoogleConnectorError,
-    explain_http_error,
+    OpenCalendar,
+    add_calendar_tools,
 )
+from grove.tools.mcp.google_common import GoogleConnectorError
+from grove.tools.mcp.google_docs import NEEDS_DOCS_LOGIN, Docs, OpenDocs, add_docs_tools
+from grove.tools.mcp.google_gmail import NEEDS_GMAIL_LOGIN, Gmail, OpenGmail, add_gmail_tools
 
 READ_CALENDARS_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 # View and edit events (not calendars or sharing settings).
 CHANGE_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
-# Asked for at login. Gmail etc. will be added here later, which means logging in again.
-SCOPES = [READ_CALENDARS_SCOPE, CHANGE_EVENTS_SCOPE]
+# Create, read, edit any of the owner's Google Docs.
+DOCS_SCOPE = "https://www.googleapis.com/auth/documents"
+# Drive is needed to find docs by name or text and to move a doc to the trash.
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+# Read, draft and send email, and change labels; never delete an email for good.
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+# Asked for at login. Adding one here means the owner logs in again once.
+SCOPES = [READ_CALENDARS_SCOPE, CHANGE_EVENTS_SCOPE, DOCS_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE]
 CONNECTOR_FOLDER_NAME = "connectors"
 CLIENT_SECRET_FILE = "google_client_secret.json"
 TOKEN_FILE = "google_token.enc"
 SECRET_KEY_VARIABLE = "CONNECTOR_SECRET_KEY"
+# The owner's timezone from .env (passed in through `env_vars`), for email times.
+TIMEZONE_VARIABLE = "TIMEZONE"
 SETUP_GUIDE = "docs/google-setup.md"
 NOT_CONNECTED = (
     "Google is not connected yet. The owner can connect it once with: "
@@ -56,48 +59,6 @@ LOGIN_EXPIRED = (
     "The Google login has expired or was removed. The owner can log in again with: "
     "uv run grove-google-login"
 )
-READ_ONLY = ToolAnnotations(read_only_hint=True)
-CHANGES = ToolAnnotations(read_only_hint=False, destructive_hint=False)
-DELETES = ToolAnnotations(read_only_hint=False, destructive_hint=True)
-CALENDAR_EVENTS_DESCRIPTION = (
-    "Read the owner's Google Calendar: events on a day or over a few days, from every "
-    "calendar they show. Use it for 'what's on today/tomorrow', 'am I free at 5 on Friday', or "
-    "to find an event by name with `search`. Times are in the owner's calendar timezone. "
-    "Main-calendar events show an event_id, needed to move or cancel them; never show event "
-    "IDs to the owner."
-)
-ADD_EVENT_DESCRIPTION = (
-    "Add an event to the owner's main Google Calendar, when they ask to put something on their "
-    "calendar or block time ('add gym with Rahul tomorrow 7am', 'block 2 to 4 for the demo'). "
-    "For a nudge at a time ('remind me at 5'), use set_reminder instead. Times are in the "
-    "owner's calendar timezone; leave start_time empty for an all-day event. The owner "
-    "approves before it is added."
-)
-MOVE_EVENT_DESCRIPTION = (
-    "Move an event on the owner's main calendar to a new day or time. First read the calendar "
-    "with google_calendar_events to get the event's event_id and exact title. Its length stays "
-    "the same unless duration_minutes is given. The owner approves before it changes."
-)
-CANCEL_EVENT_DESCRIPTION = (
-    "Delete an event from the owner's main calendar. First read the calendar with "
-    "google_calendar_events to get the event's event_id and exact title. The owner approves "
-    "before it is deleted."
-)
-
-StartDate = Annotated[date, Field(description="First day, as YYYY-MM-DD.")]
-EventDay = Annotated[date, Field(description="The day, as YYYY-MM-DD.")]
-StartTime = Annotated[
-    time | None, Field(description="Start time as HH:MM (24-hour); empty = all day.")
-]
-EventTitle = Annotated[str, Field(min_length=1, max_length=MAX_TITLE_LENGTH)]
-EventId = Annotated[str, Field(min_length=1, description="The event_id from the calendar.")]
-ExactTitle = Annotated[
-    str, Field(min_length=1, description="The event's exact title, to check it is the right one.")
-]
-Minutes = Annotated[int, Field(ge=5, le=MAX_DURATION_MINUTES, description="Length in minutes.")]
-
-# Gives a logged-in Calendar; True means the call will change events.
-OpenCalendar = Callable[[bool], Calendar]
 
 
 class TokenStore:
@@ -149,12 +110,17 @@ def fresh_credentials(store: TokenStore) -> Credentials:
     return credentials
 
 
-def open_calendar(connector_folder: Path, for_changes: bool) -> Calendar:
-    """A Calendar logged in as the owner; changes need the "edit events" permission."""
+def owner_credentials(connector_folder: Path) -> Credentials:
+    """The owner's Google login, read with the key from the environment."""
     secret_key = os.environ.get(SECRET_KEY_VARIABLE)
     if not secret_key:
         raise GoogleConnectorError(f"{SECRET_KEY_VARIABLE} is not set. {NOT_CONNECTED}")
-    credentials = fresh_credentials(TokenStore(connector_folder / TOKEN_FILE, secret_key))
+    return fresh_credentials(TokenStore(connector_folder / TOKEN_FILE, secret_key))
+
+
+def open_calendar(connector_folder: Path, for_changes: bool) -> Calendar:
+    """A Calendar logged in as the owner; changes need the "edit events" permission."""
+    credentials = owner_credentials(connector_folder)
     if for_changes and not credentials.has_scopes([CHANGE_EVENTS_SCOPE]):
         raise GoogleConnectorError(NEEDS_CHANGE_LOGIN)
     # cache_discovery=False: the API description ships with the library; no file cache needed.
@@ -162,66 +128,41 @@ def open_calendar(connector_folder: Path, for_changes: bool) -> Calendar:
     return Calendar(service)
 
 
-def run_on_calendar(action: Callable[[], str]) -> str:
-    """Run one Calendar call, turning Google and network errors into readable messages."""
+def open_docs(connector_folder: Path) -> Docs:
+    """Google Docs logged in as the owner; a login from before Docs was added must be redone."""
+    credentials = owner_credentials(connector_folder)
+    if not credentials.has_scopes([DOCS_SCOPE, DRIVE_SCOPE]):
+        raise GoogleConnectorError(NEEDS_DOCS_LOGIN)
+    docs_service = build("docs", "v1", credentials=credentials, cache_discovery=False)
+    drive_service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+    return Docs(docs_service, drive_service)
+
+
+def open_gmail(connector_folder: Path) -> Gmail:
+    """Gmail logged in as the owner; a login from before Gmail was added must be redone."""
+    credentials = owner_credentials(connector_folder)
+    if not credentials.has_scopes([GMAIL_SCOPE]):
+        raise GoogleConnectorError(NEEDS_GMAIL_LOGIN)
+    service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
+    return Gmail(service, owner_timezone())
+
+
+def owner_timezone() -> ZoneInfo:
+    """The owner's timezone from the environment, or UTC if it is missing or misspelled."""
     try:
-        return action()
-    except HttpError as error:
-        raise explain_http_error(error) from error
-    except OSError as error:
-        raise GoogleConnectorError(f"Google could not be reached: {error}") from error
+        return ZoneInfo(os.environ.get(TIMEZONE_VARIABLE) or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
 
 
-def create_server(open_calendar_for: OpenCalendar) -> MCPServer:
-    """The MCP server with Grove's Google Calendar tools."""
-    server = MCPServer("google", instructions="The owner's Google Calendar.")
-
-    @server.tool(description=CALENDAR_EVENTS_DESCRIPTION, annotations=READ_ONLY)
-    def calendar_events(
-        start_date: StartDate,
-        days: Annotated[int, Field(ge=1, le=MAX_DAYS, description="How many days.")] = 1,
-        search: Annotated[
-            str | None, Field(description="Only events matching these words.")
-        ] = None,
-    ) -> str:
-        """List calendar events."""
-        return run_on_calendar(lambda: open_calendar_for(False).events(start_date, days, search))
-
-    @server.tool(description=ADD_EVENT_DESCRIPTION, annotations=CHANGES)
-    def calendar_add_event(
-        title: EventTitle,
-        day: EventDay,
-        start_time: StartTime = None,
-        duration_minutes: Minutes = DEFAULT_DURATION_MINUTES,
-        location: Annotated[str | None, Field(description="Where, if said.")] = None,
-    ) -> str:
-        """Add a calendar event."""
-        return run_on_calendar(
-            lambda: open_calendar_for(True).add_event(
-                title, day, start_time, duration_minutes, location
-            )
-        )
-
-    @server.tool(description=MOVE_EVENT_DESCRIPTION, annotations=CHANGES)
-    def calendar_move_event(
-        event_id: EventId,
-        title: ExactTitle,
-        day: EventDay,
-        start_time: StartTime = None,
-        duration_minutes: Minutes | None = None,
-    ) -> str:
-        """Move a calendar event."""
-        return run_on_calendar(
-            lambda: open_calendar_for(True).move_event(
-                event_id, title, day, start_time, duration_minutes
-            )
-        )
-
-    @server.tool(description=CANCEL_EVENT_DESCRIPTION, annotations=DELETES)
-    def calendar_cancel_event(event_id: EventId, title: ExactTitle) -> str:
-        """Cancel a calendar event."""
-        return run_on_calendar(lambda: open_calendar_for(True).cancel_event(event_id, title))
-
+def create_server(
+    open_calendar_for: OpenCalendar, open_docs_for: OpenDocs, open_gmail_for: OpenGmail
+) -> MCPServer:
+    """The MCP server with Grove's Google Calendar, Docs and Gmail tools."""
+    server = MCPServer("google", instructions="The owner's Google Calendar, Docs and Gmail.")
+    add_calendar_tools(server, open_calendar_for)
+    add_docs_tools(server, open_docs_for)
+    add_gmail_tools(server, open_gmail_for)
     return server
 
 
@@ -230,7 +171,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--folder", type=Path, required=True, help="Where the token file is.")
     folder = parser.parse_args().folder
-    create_server(lambda for_changes: open_calendar(folder, for_changes)).run()
+    server = create_server(
+        lambda for_changes: open_calendar(folder, for_changes),
+        lambda: open_docs(folder),
+        lambda: open_gmail(folder),
+    )
+    server.run()
 
 
 def login() -> None:

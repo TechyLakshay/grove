@@ -53,6 +53,9 @@ CUT_NOTE = "[The result is longer; only the first part is shown.]"
 LEFT_OUT_NOTE = "[{kind} content left out]"
 EMPTY_RESULT = "(no result)"
 HIDDEN_KEY_ENDING = "_id"
+# Long values (an email, text added to a doc) are cut on the card: a Telegram message holds
+# 4096 characters, and a card can have two long values (old and new text).
+MAX_CARD_VALUE_LENGTH = 1500
 CALL_FAILED = "the {connector} connector did not answer: {error}"
 
 
@@ -269,6 +272,14 @@ class ConnectorHub:
         return run
 
 
+def card_value(value: object) -> str:
+    """A value as shown on the ✅/❌ card, cut if it is very long."""
+    text = str(value).strip()
+    if len(text) <= MAX_CARD_VALUE_LENGTH:
+        return text
+    return f"{text[:MAX_CARD_VALUE_LENGTH]}… ({len(text)} characters in all)"
+
+
 def approval_summary(connector: str, mcp_tool_name: str) -> Callable[[ConnectorInput], str]:
     """How a call is shown on the owner's ✅/❌ card.
 
@@ -279,7 +290,7 @@ def approval_summary(connector: str, mcp_tool_name: str) -> Callable[[ConnectorI
     def summarize(tool_input: ConnectorInput) -> str:
         """Describe one call in a line."""
         details = [
-            f"{key.replace('_', ' ')}: {value}"
+            f"{key.replace('_', ' ')}: {card_value(value)}"
             for key, value in tool_input.model_dump().items()
             # IDs mean nothing to the owner; the title next to them says which item it is.
             if value not in (None, "") and not key.endswith(HIDDEN_KEY_ENDING)
