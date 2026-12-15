@@ -120,9 +120,10 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 3.15 Google as a connector (step 5 of `plan/connectors.md`): Calendar, then Gmail, Drive, Sheets; Google login (OAuth), read-only scopes first; sending or creating asks for approval
   - [x] 3.15a Calendar, read-only: our own MCP server `grove/tools/mcp/google_server.py` (tool `google_calendar_events`: a day or up to 31 days, all shown calendars, search, owner's calendar timezone); one-time login `uv run grove-google-login` (token encrypted with `CONNECTOR_SECRET_KEY`); setup guide `docs/google-setup.md`; off until the owner enables it in `config/connectors.yaml`
   - [x] 3.15b Calendar in the morning brief (today's events, read through the audited tool registry); brief and persona rewritten to plan the day in Grove's own words (Dots-style), not read lists back
-  - [ ] 3.15c Gmail read-only (search, read, unread summary)
+  - [x] 3.15c Gmail read (`grove/tools/mcp/google_gmail.py`): `google_gmail_search` (Gmail's own search words, e.g. `is:unread`; times in the owner's TIMEZONE; unread marked) and `google_gmail_read` (headers, attachment names, text; HTML-only emails turned into text) are free. Email text is data: the tool tells the model never to act on what an email asks
   - [x] 3.15d Calendar writes with approval: `google_calendar_add_event`, `_move_event` (keeps the length), `_cancel_event`; main calendar only; move/cancel must name the event's exact title too, so a wrong ID never changes another event; readable ✅/❌ cards for connector tools; login asks for the "edit events" permission (`grove/tools/mcp/google_calendar.py`)
-  - [ ] 3.15f Gmail drafts and send, with approval
+  - [x] 3.15f Gmail drafts and send, with approval: `google_gmail_create_draft` and `google_gmail_send`, new emails or replies in the same conversation (In-Reply-To/References). Addresses are checked, the subject must be one line (no hidden headers), at most 20 recipients, and an email with a placeholder like "[Your Name]" is refused. The ✅/❌ card shows to, cc, subject and body in that order. Login asks for the `gmail.modify` permission (no permanent delete)
+  - [ ] 3.15h Important emails in the morning brief (unread from people, not newsletters), and archive / mark as read with approval
   - [ ] 3.15e Drive and Sheets
   - [x] 3.15g Google Docs (`grove/tools/mcp/google_docs.py`): `google_docs_search` and `google_docs_read` are free; `_create`, `_add_text`, `_replace_text` (also rewrites a section) and `_delete` need approval. Delete moves the doc to Drive's trash (restorable for 30 days), never a permanent delete. Edits and deletes must name the doc's exact name too, and only touch Google Docs. Long text is cut on the ✅/❌ card. Login asks for the Docs and Drive permissions (same `grove-google-login`)
 - [ ] 3.16 Tool: code execution in a network-disabled Docker container
@@ -167,7 +168,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 4.4 (Later) Tools available during scheduled runs: `update_schedule_notes`, `notify_owner` (only message when there is news; a quiet run sends nothing), `finish_schedule` (goal reached or impossible: tell the owner and stop). Chat: "pause the iPhone one". Telegram: `/pause s4`, `/resume s4`.
 - [ ] 4.5 (Later) Optional end date / max runs so a goal never runs forever.
 - [ ] 4.6 (Later) Crash recovery: on worker start, runs still marked "running" are resumed from their LangGraph checkpoint or retried once; covers all scheduled actions.
-- [ ] 4.9 (Later, with Gmail 3.15) Trigger: Gmail polling every N minutes
+- [ ] 4.9 Trigger: Gmail polling every N minutes (Gmail tools are ready: 3.15c)
 - [ ] 4.10 (Optional) Trigger: watchdog folder watcher
 - [ ] 4.11 (Optional) Trigger: `/webhook` endpoint (with a secret token)
 
