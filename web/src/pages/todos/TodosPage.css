@@ -1,0 +1,82 @@
+.todo-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pill-form input.todo-add__due {
+  flex: 0 1 180px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.todo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.todo-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.todo-group__late {
+  color: var(--bad-text);
+}
+
+.todo-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+}
+
+.todo-row input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.todo-row__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-row__title {
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.todo-row__note {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.todo-row--closed .todo-row__title {
+  color: var(--text-2);
+}
+
+/* Phones: the to-do gets its own full-width line; "When?" and Add share the line below. */
+@media (max-width: 599px) {
+  .todo-add .pill-form {
+    flex-wrap: wrap;
+    border-radius: 20px;
+    padding: 6px 6px 6px 14px;
+  }
+
+  .todo-add .pill-form input:first-of-type {
+    flex: 1 1 100%;
+  }
+
+  .pill-form input.todo-add__due {
+    flex: 1 1 auto;
+    padding-left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}

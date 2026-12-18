@@ -1,6 +1,6 @@
 # Grove web app
 
-Status: **plan only** (15 Dec 2026). Nothing is built yet.
+Status (15 Dec 2026): design approved (canvas "Grove web app design": OpenDots-style look, light and dark, Grove's own mascots); backend security and the web API built (tasks 7.2.1–7.2.3); frontend in progress (7.2.4).
 
 Goal: a polished, product-quality web app for Grove: the owner chats, approves actions, and
 sees their day, to-dos, schedules, memories, activity and connected apps in one place. It is

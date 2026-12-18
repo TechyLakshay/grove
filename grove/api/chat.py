@@ -231,6 +231,15 @@ class ChatService:
         owner = await self._conversation_store.get_or_create_owner()
         return owner.id
 
+    async def delete_conversations(self, conversation_id: int | None) -> int:
+        """Delete one conversation (or all, when None) and its runs' saved state; return count."""
+        owner_id = await self.get_owner_id()
+        message_ids = await self._conversation_store.owner_message_ids(owner_id, conversation_id)
+        deleted = await self._conversation_store.delete_conversations(owner_id, conversation_id)
+        await self._agent_runner.forget_runs([f"{CHAT_RUN_PREFIX}{i}" for i in message_ids])
+        logger.info("conversations_deleted", count=deleted, all=conversation_id is None)
+        return deleted
+
     async def open_conversation(self, conversation_id: int | None, channel: Channel) -> int:
         """Return the ID of an existing conversation, or start a new one for the owner."""
         if conversation_id is not None:

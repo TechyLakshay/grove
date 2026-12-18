@@ -157,6 +157,20 @@ class ScheduleService:
         async with self._session_factory() as session:
             return list((await session.scalars(statement)).all())
 
+    async def last_runs(self, schedule_ids: list[int]) -> dict[int, ScheduleRun]:
+        """The most recent run of each of these schedules (missing if it never ran)."""
+        if not schedule_ids:
+            return {}
+        latest_ids = (
+            select(func.max(ScheduleRun.id))
+            .where(ScheduleRun.schedule_id.in_(schedule_ids))
+            .group_by(ScheduleRun.schedule_id)
+        )
+        statement = select(ScheduleRun).where(ScheduleRun.id.in_(latest_ids))
+        async with self._session_factory() as session:
+            runs = (await session.scalars(statement)).all()
+        return {run.schedule_id: run for run in runs}
+
     async def cancel(self, user_id: int, schedule_id: int) -> Schedule | None:
         """Stop a schedule; None if the owner has no active schedule with that number."""
         statement = (

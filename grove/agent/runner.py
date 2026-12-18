@@ -163,9 +163,15 @@ class AgentRunner:
     ) -> None:
         """Build the graph once, with the chat model able to call every registered tool."""
         self._tool_registry = tool_registry
+        self._checkpointer = checkpointer
         schemas = [tool_schema(tool) for tool in tool_registry.tools()]
         self._model = model_router.get_model_with_tools(TaskType.CHAT, schemas)
         self._graph = self._build_graph(checkpointer)
+
+    async def forget_runs(self, run_ids: Sequence[str]) -> None:
+        """Delete the saved state of finished runs (e.g. when their chat is deleted)."""
+        for run_id in run_ids:
+            await self._checkpointer.adelete_thread(run_id)
 
     def _build_graph(self, checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
         """Wire the two steps into a loop."""

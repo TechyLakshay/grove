@@ -11,38 +11,30 @@
 # when the main provider is rate-limited, instead of the client waiting quietly.
 
 tasks:
-  # Everyday conversation: fast and cheap.
-  # Groq's free tier allows only a few thousand tokens a minute and every chat call sends
-  # ~4,500, so a second call in the same minute would wait ~30 s; it goes to the fallback instead.
+  # Everything runs on Groq's gpt-oss-120b (the owner's choice: one model, no other providers).
+  # Groq's free tier limits tokens per minute, so a rate-limited call waits and retries
+  # (up to 2 times) instead of failing.
   chat:
     provider: groq
     model: openai/gpt-oss-120b
     reasoning_effort: low
-    timeout_seconds: 20
-    max_retries: 0
-    fallbacks:
-      - provider: openai
-        model: gpt-5.4-mini
-        # OpenAI refuses tools with any other effort on /v1/chat/completions (400 error).
-        reasoning_effort: none
-        timeout_seconds: 30
-        max_retries: 1
+    timeout_seconds: 60
+    max_retries: 2
 
-  # Multi-step reasoning and tool use: a stronger model.
+  # Multi-step reasoning and tool use.
   planning:
-    provider: openai
-    model: gpt-6.1-sol
+    provider: groq
+    model: openai/gpt-oss-120b
+    reasoning_effort: medium
+    max_retries: 2
 
   # Pulling facts and preferences out of conversations, in the background. The Groq 20b model
   # saved junk (the current time, its own promises) in about 1 of 3 runs; 120b got 18/18 right.
-  # Kept off Groq so it never uses up the chat model's tokens-per-minute allowance.
   extraction:
-    provider: openai
-    model: gpt-5.4-mini
+    provider: groq
+    model: openai/gpt-oss-120b
     reasoning_effort: low
-    fallbacks:
-      - provider: groq
-        model: openai/gpt-oss-120b
+    max_retries: 2
 
   # Turning text into vectors for memory search. Changing this later means re-embedding
   # all stored memories, so pick once. Groq and Anthropic do not offer embeddings.

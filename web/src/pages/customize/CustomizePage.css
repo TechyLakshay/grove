@@ -1,0 +1,254 @@
+.customize {
+  min-height: 100vh;
+  padding: 40px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(60% 50% at 50% 0%, rgba(155, 231, 196, 0.45) 0%, rgba(251, 251, 249, 0) 70%),
+    var(--backdrop);
+  color: var(--text);
+}
+
+.customize__dialog {
+  position: relative;
+  width: 100%;
+  max-width: 980px;
+  display: flex;
+  flex-wrap: wrap;
+  border-radius: 28px;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: 0 30px 80px rgba(28, 31, 30, 0.18);
+}
+
+.customize__choices {
+  flex: 3 1 480px;
+  min-width: 0;
+  padding: 30px 30px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.customize__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.choice-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.choice-group__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.choice-group__head h2 {
+  margin: 0 auto 0 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.choice-group__arrow {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.choice-group__row {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 6px 4px;
+}
+
+.color-swatch {
+  flex: none;
+  width: 66px;
+  height: 66px;
+  border-radius: 33px;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: var(--surface);
+}
+
+.color-swatch span {
+  display: block;
+  width: 66px;
+  height: 66px;
+  border-radius: 33px;
+  border: 17px solid;
+}
+
+.color-swatch--on {
+  box-shadow:
+    0 0 0 3px var(--surface),
+    0 0 0 5px var(--strong);
+}
+
+.make-own {
+  flex: none;
+  width: 92px;
+  height: 92px;
+  border-radius: 46px;
+  border: 0;
+  background: var(--surface-2);
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: not-allowed;
+}
+
+.mascot-tile {
+  flex: none;
+  width: 92px;
+  height: 92px;
+  border-radius: 24px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 2px solid transparent;
+  background: var(--surface-2);
+}
+
+.mascot-tile--on {
+  border-color: var(--strong);
+  background: var(--surface);
+}
+
+.customize__preview {
+  flex: 2 1 340px;
+  min-width: 0;
+  padding: 30px 28px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  background: var(--surface-2);
+}
+
+.customize__close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+}
+
+.customize__name {
+  width: 100%;
+  max-width: 300px;
+  margin-top: 34px;
+  height: 76px;
+  padding: 0 16px;
+  border-radius: 14px;
+  border: 2px solid;
+  background: var(--surface);
+  text-align: center;
+  font: 800 40px var(--font-display);
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.customize__stage {
+  position: relative;
+  flex: 1;
+  min-height: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.customize__halo {
+  position: absolute;
+  width: 260px;
+  height: 260px;
+  left: 50%;
+  top: 50%;
+  margin: -130px 0 0 -130px;
+  border-radius: 130px;
+  opacity: 0.35;
+}
+
+.customize__stage > span {
+  position: relative;
+}
+
+.customize__caption {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+}
+
+.customize__save {
+  width: 100%;
+  max-width: 300px;
+  height: 50px;
+  border: 0;
+  border-radius: 25px;
+  background: var(--strong);
+  color: var(--on-strong);
+  font: 600 15px var(--font-body);
+  cursor: pointer;
+}
+
+.customize__save:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+/* Mood preview buttons under the big mascot. */
+.customize__moods {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.mood-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font: 500 12px var(--font-body);
+  cursor: pointer;
+}
+
+.mood-chip:hover {
+  background: var(--surface-2);
+}
+
+.mood-chip--on {
+  background: var(--strong);
+  border-color: var(--strong);
+  color: var(--on-strong);
+}

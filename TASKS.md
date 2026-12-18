@@ -230,8 +230,14 @@ and Grove comes back by itself after the server reboots.
 ## Phase 7 — Polish and publish (2–3 weeks)
 
 - [ ] 7.1 README: pitch, features, architecture diagram, setup (links to `docs/deploy.md`), choosing/switching providers, screenshots
-- [ ] 7.2 Streamlit dashboard: tasks, memories, preferences, costs, audit log, eval scores
-- [ ] 7.2b (Later) Canvas: let Grove draw live views (task boards, charts, forms) in its own web interface. Parked until Grove has a UI beyond Telegram.
+- [ ] 7.2 Web app instead of a Streamlit dashboard (`plan/ui.md`, `docs/web.md`). Design: canvas "Grove web app design" (look from OpenDots, MIT; Grove's own name, orb, mascots, light + dark).
+  - [x] 7.2.1 Backend security (`grove/api/auth.py`): Argon2 password hash (`uv run grove-web-password`), sessions in Redis stored only as SHA-256 fingerprints (HttpOnly, SameSite=Strict cookie; 12 h idle / 7 days; sign out everywhere), 5 wrong passwords = 15 min block, same-site check (custom header + Origin + Sec-Fetch-Site) on every changing request, strict security headers (CSP `script-src 'self'`, no framing), API docs pages off
+  - [x] 7.2.2 Web API (`grove/api/web.py`, `web_views.py`): session/login, today, conversations + messages, streaming chat (`web` channel) and approvals, to-dos (add, done, drop), schedules (cancel), activity (no tool arguments or output), memories (forget), profile ("About me" edit), appearance (`grove_data/appearance.json`), connectors (status + read-only split), health. Response models list exactly the allowed fields; a test checks no secret or email text appears in any answer
+  - [x] 7.2.3 FastAPI serves `web/dist` (unknown page paths get index.html; unknown /api paths stay 404); Docker builds the web app in a Node stage
+  - [x] 7.2.4 Frontend (`web/`, React + Vite + TypeScript, strict): every page from the design wired to the API (Home, Chat with streaming + inline approvals + Stop, Approvals, To-dos, Schedules, Activity, Memories, Connectors, Settings, Customize, Login), light/dark, Grove's own mascots and pixel pets; one API client, tested SSE parser, safe Markdown (no raw HTML, no images), fonts bundled (no outside requests); 38 tests
+  - [ ] 7.2.5 CI runs the web checks (lint, typecheck, tests, build, npm audit) — added to ci.yml; still to do: one end-to-end check in a real browser
+  - [ ] 7.2.6 Later: pause/resume schedules, one-click Connect (3.17c), the live browser viewer as a side panel, voice
+- [ ] 7.2b (Later) Canvas: let Grove draw live views (task boards, charts, forms) in the web app.
 - [ ] 7.3 Two-minute demo video or GIF
 - [ ] 7.4 (Optional) Voice: faster-whisper (speech-to-text) + Piper (text-to-speech) via Telegram voice notes
 - [ ] 7.5 CONTRIBUTING.md, issue templates, changelog

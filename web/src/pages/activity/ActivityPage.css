@@ -1,0 +1,35 @@
+.activity-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filter-chip {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 17px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font: 500 13px var(--font-body);
+  cursor: pointer;
+}
+
+.filter-chip[aria-pressed='true'] {
+  background: var(--strong);
+  color: var(--on-strong);
+}
+
+.t .activity-access {
+  color: var(--text-2);
+}
+
+.activity-more {
+  align-self: center;
+}
+
+.activity-footnote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}

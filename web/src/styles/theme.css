@@ -1,0 +1,114 @@
+/* Grove's colour tokens. Every component uses these through var(--...).
+   .g-light and .g-dark are set on <html> by the theme switch; before React starts, the OS
+   preference decides (the media query below), so the page never flashes the wrong theme. */
+
+:root,
+.g-light {
+  color-scheme: light;
+  --bg: #fbfbf9;
+  --surface: #ffffff;
+  --surface-2: #f4f3ef;
+  --border: #e6e4de;
+  --text: #1c1f1e;
+  --text-2: #3a403d;
+  --muted: #666c68;
+  --bubble: #f2f2ef;
+  --warn-bg: #fff6f1;
+  --warn-line: #f0d3c4;
+  --warn-text: #7e2f18;
+  --ok-bg: #e4f1eb;
+  --ok-text: #1f6b52;
+  --bad-bg: #fbe9e6;
+  --bad-text: #a3301f;
+  --violet-bg: #eceafb;
+  --violet-text: #4b3fa8;
+  --strong: #1c1f1e;
+  --on-strong: #ffffff;
+  --rail: #f1f0ec;
+  --panel: #fafaf8;
+  --glow-a: 0.55;
+  --shadow: rgba(28, 31, 30, 0.07);
+  --focus: #14805e;
+  --backdrop: #e9e8e3;
+}
+
+.g-dark {
+  color-scheme: dark;
+  --bg: #0d1110;
+  --surface: #161c1a;
+  --surface-2: #1d2422;
+  --border: #29322f;
+  --text: #ecf2ef;
+  --text-2: #c7d1cd;
+  --muted: #94a19b;
+  --bubble: #1d2422;
+  --warn-bg: #2b1b15;
+  --warn-line: #4d2d21;
+  --warn-text: #f6b59b;
+  --ok-bg: #14302a;
+  --ok-text: #8fe0bc;
+  --bad-bg: #35181a;
+  --bad-text: #f2a3a0;
+  --violet-bg: #232042;
+  --violet-text: #c3bbfa;
+  --strong: #ecf2ef;
+  --on-strong: #0d1110;
+  --rail: #0a0e0d;
+  --panel: #111614;
+  --glow-a: 0.22;
+  --shadow: rgba(0, 0, 0, 0.45);
+  --focus: #8fe0bc;
+  --backdrop: #070a09;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.g-light) {
+    color-scheme: dark;
+    --bg: #0d1110;
+    --surface: #161c1a;
+    --surface-2: #1d2422;
+    --border: #29322f;
+    --text: #ecf2ef;
+    --text-2: #c7d1cd;
+    --muted: #94a19b;
+    --bubble: #1d2422;
+    --warn-bg: #2b1b15;
+    --warn-line: #4d2d21;
+    --warn-text: #f6b59b;
+    --ok-bg: #14302a;
+    --ok-text: #8fe0bc;
+    --bad-bg: #35181a;
+    --bad-text: #f2a3a0;
+    --violet-bg: #232042;
+    --violet-text: #c3bbfa;
+    --strong: #ecf2ef;
+    --on-strong: #0d1110;
+    --rail: #0a0e0d;
+    --panel: #111614;
+    --glow-a: 0.22;
+    --shadow: rgba(0, 0, 0, 0.45);
+    --focus: #8fe0bc;
+    --backdrop: #070a09;
+  }
+}
+
+/* Colours that are the same in both themes. */
+:root {
+  --accent: #14805e;
+  --on-accent: #ffffff;
+  --online: #2e9e6b;
+  --alert: #c8462c;
+  --orb: radial-gradient(circle at 30% 30%, #b8f5d8 0%, #3cc48f 35%, #1d7f8c 70%, #5b4fcf 100%);
+  --orb-shadow: rgba(46, 160, 120, 0.35);
+  --glow: #9be7c4;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', sans-serif;
+
+  /* The Chat page's "Today" panel is always dark (aurora and stars). */
+  --night: #0b1513;
+  --night-text: #eef5f2;
+  --night-muted: #a9bdb5;
+  --night-soft: #cfe0d9;
+  --night-mint: #9be7c4;
+  --night-orange: #f4a27f;
+}

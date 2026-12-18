@@ -93,6 +93,26 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = None
 
+    # The web app (web/). The owner's password, hashed with Argon2: `uv run grove-web-password`
+    # prints this line. Without it the web app only shows how to set one.
+    web_password_hash: SecretStr | None = None
+    # Send the login cookie over HTTPS only. Turn on when the web app is opened over HTTPS
+    # (e.g. through Tailscale); plain http://localhost needs it off.
+    web_secure_cookies: bool = False
+    # A login lasts this many days at most, and ends sooner after this many idle hours.
+    web_session_days: int = Field(default=7, ge=1, le=90)
+    web_session_idle_hours: int = Field(default=12, ge=1, le=24 * 30)
+    # Other addresses the web app is opened from, comma-separated, e.g. the Tailscale one
+    # "https://my-pc.tail1234.ts.net". Behind such a proxy Grove sees its own address as
+    # 127.0.0.1:8000, so without this the same-site check would refuse every change.
+    web_allowed_origins: str = ""
+
+    @property
+    def allowed_web_origins(self) -> set[str]:
+        """WEB_ALLOWED_ORIGINS as a set of origins, without trailing slashes."""
+        origins = self.web_allowed_origins.split(",")
+        return {origin.strip().rstrip("/").lower() for origin in origins if origin.strip()}
+
     @field_validator("timezone")
     @classmethod
     def check_timezone(cls, timezone: str) -> str:

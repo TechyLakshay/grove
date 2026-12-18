@@ -21,6 +21,7 @@ logger = get_logger(__name__)
 # Model-facing names: short, lowercase, and the same rules every provider accepts.
 TOOL_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 MILLISECONDS_PER_SECOND = 1000
+RECENT_CALL_LIMIT = 50
 REJECTED_OUTPUT = "The owner rejected this action, so it was not done."
 # Calls to these tools change something, so the same call must never run twice.
 CHANGING_ACCESS = (ToolAccess.INTERNAL, ToolAccess.WRITE)
@@ -147,6 +148,16 @@ class ToolRegistry:
         """Use the given database for the audit log."""
         self._session_factory = session_factory
         self._tools: dict[str, Tool] = {}
+
+    async def recent_calls(
+        self, limit: int = RECENT_CALL_LIMIT, before_id: int | None = None
+    ) -> list[AuditLogEntry]:
+        """The latest audit log entries, newest first; `before_id` pages further back."""
+        statement = select(AuditLogEntry).order_by(AuditLogEntry.id.desc()).limit(limit)
+        if before_id is not None:
+            statement = statement.where(AuditLogEntry.id < before_id)
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
 
     def register(self, tool: Tool) -> None:
         """Add a tool."""

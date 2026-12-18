@@ -6,16 +6,33 @@ Run it with: uv run grove
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from starlette.exceptions import HTTPException
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner, Checkpointer, open_checkpointer
+from grove.api.auth import (
+    LoginLimiter,
+    PasswordChecker,
+    SecurityHeadersMiddleware,
+    SessionStore,
+    WebSecurity,
+)
 from grove.api.chat import ChatService, PlannerContext, chat_router, load_identity
+from grove.api.web import WebServices, public_router
+from grove.api.web import router as web_router
+from grove.api.web_views import AppearanceFile
 from grove.bots.telegram import TelegramBot, TelegramNotifier
 from grove.core.config import Clock, Settings, create_clock, load_environment, load_settings
 from grove.core.database import (
@@ -53,6 +70,10 @@ APP_IMPORT_PATH = "grove.api.app:create_app"
 # psycopg (used by LangGraph's checkpointer) refuses Windows' default ProactorEventLoop, so
 # uvicorn is told to build the selector loop, which is already the default on Linux and macOS.
 LOOP_FACTORY_IMPORT_PATH = "asyncio:SelectorEventLoop"
+# The built web app (`npm run build` in web/), served at / when it exists.
+WEB_DIST_PATH = Path("web/dist")
+INDEX_FILE = "index.html"
+API_PATH_PREFIX = "/api/"
 WRONG_EVENT_LOOP_MESSAGE = (
     "Grove needs the selector event loop on Windows. Start it with `uv run grove`, "
     "not with the uvicorn command."
@@ -78,7 +99,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings, create_session_factory(engine), checkpointer, connector_hub.tools()
         )
         app.state.chat_service = services.chat
-        start_health_checks(app, settings, engine, exit_stack)
+        redis = create_redis_client(settings.redis_host, settings.redis_port)
+        exit_stack.push_async_callback(redis.aclose)
+        start_health_checks(app, settings, engine, redis, exit_stack)
+        app.state.web_security = build_web_security(settings, redis)
+        app.state.web_services = build_web_services(
+            settings, services, connector_hub, app.state.health_checker
+        )
         telegram_bot = build_telegram_bot(settings, services)
         if telegram_bot is not None:
             await telegram_bot.start()
@@ -100,6 +127,10 @@ class GroveServices(BaseModel):
     memory: MemoryService
     todos: TodoService
     schedules: ScheduleService
+    conversations: ConversationStore
+    approvals: ApprovalStore
+    user_file: UserFile
+    clock: Clock
     # Every tool Grove may use; the worker also reads the calendar through it for the brief.
     tool_registry: ToolRegistry
 
@@ -129,10 +160,12 @@ async def build_services(
         session_factory, clock, settings, tool_outbox, connector_tools
     )
     agent_runner = AgentRunner(model_router, tool_registry, checkpointer)
+    conversation_store = ConversationStore(session_factory)
+    approval_store = ApprovalStore(session_factory, clock)
     chat_service = ChatService(
-        ConversationStore(session_factory),
+        conversation_store,
         agent_runner,
-        ApprovalStore(session_factory, clock),
+        approval_store,
         tool_outbox,
         memory_service,
         PlannerContext(todo_service, schedule_service),
@@ -145,6 +178,10 @@ async def build_services(
         memory=memory_service,
         todos=todo_service,
         schedules=schedule_service,
+        conversations=conversation_store,
+        approvals=approval_store,
+        user_file=user_file,
+        clock=clock,
         tool_registry=tool_registry,
     )
 
@@ -186,16 +223,54 @@ def create_connector_hub(settings: Settings) -> ConnectorHub:
 
 
 def start_health_checks(
-    app: FastAPI, settings: Settings, engine: AsyncEngine, exit_stack: AsyncExitStack
+    app: FastAPI, settings: Settings, engine: AsyncEngine, redis: Redis, exit_stack: AsyncExitStack
 ) -> None:
     """Set up /health and the watchdog that alerts the owner when the worker stops."""
-    redis = create_redis_client(settings.redis_host, settings.redis_port)
-    exit_stack.push_async_callback(redis.aclose)
     heartbeat = WorkerHeartbeat(redis, create_clock(settings))
     app.state.health_checker = HealthChecker(engine, redis, heartbeat)
     watchdog_task = start_watchdog(settings, heartbeat)
     if watchdog_task is not None:
         exit_stack.callback(watchdog_task.cancel)
+
+
+def build_web_security(settings: Settings, redis: Redis) -> WebSecurity:
+    """The web app's password check, sessions and login limit (see auth.py)."""
+    sessions = SessionStore(
+        redis,
+        max_age=timedelta(days=settings.web_session_days),
+        idle_timeout=timedelta(hours=settings.web_session_idle_hours),
+    )
+    return WebSecurity(
+        sessions,
+        PasswordChecker(settings.web_password_hash),
+        LoginLimiter(redis),
+        settings.web_secure_cookies,
+        settings.allowed_web_origins,
+    )
+
+
+def build_web_services(
+    settings: Settings,
+    services: GroveServices,
+    connector_hub: ConnectorHub,
+    health_checker: HealthChecker,
+) -> WebServices:
+    """The services behind the web app's pages."""
+    return WebServices(
+        chat=services.chat,
+        conversations=services.conversations,
+        approvals=services.approvals,
+        todos=services.todos,
+        schedules=services.schedules,
+        memory=services.memory,
+        user_file=services.user_file,
+        appearance=AppearanceFile(settings.grove_data_path),
+        tool_registry=services.tool_registry,
+        connectors_config=load_connectors_config(settings.connectors_config_path),
+        connector_hub=connector_hub,
+        health_checker=health_checker,
+        clock=services.clock,
+    )
 
 
 def start_watchdog(settings: Settings, heartbeat: WorkerHeartbeat) -> asyncio.Task | None:
@@ -228,6 +303,22 @@ def build_telegram_bot(settings: Settings, services: GroveServices) -> TelegramB
     )
 
 
+class SinglePageApp(StaticFiles):
+    """Serves the built web app; any unknown page path gets index.html (the app routes it)."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        """The file asked for, or index.html for app pages like /chat/12."""
+        try:
+            return await super().get_response(path, scope)
+        except HTTPException as error:
+            # Unknown API paths stay a real 404 instead of turning into the app's page.
+            # (Checked on the URL path: `path` here uses the system's separators.)
+            is_api = str(scope["path"]).startswith(API_PATH_PREFIX)
+            if error.status_code != status.HTTP_404_NOT_FOUND or is_api:
+                raise
+            return await super().get_response(INDEX_FILE, scope)
+
+
 class WrongEventLoopError(Exception):
     """Grove was started on an event loop the checkpointer's database driver cannot use."""
 
@@ -242,8 +333,13 @@ def check_event_loop() -> None:
 
 def create_app() -> FastAPI:
     """Create the FastAPI app with all routes."""
-    app = FastAPI(title="Grove", lifespan=lifespan)
+    # No /docs pages: their scripts come from a CDN (blocked by our security policy), and
+    # they would map out the whole API for anyone who can reach the server.
+    app = FastAPI(title="Grove", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(chat_router)
+    app.include_router(public_router)
+    app.include_router(web_router)
 
     @app.get("/health")
     async def health(request: Request) -> JSONResponse:
@@ -254,6 +350,9 @@ def create_app() -> FastAPI:
         body = {"status": "ok" if report.healthy else "unhealthy", **report.model_dump()}
         return JSONResponse(body, status_code=status_code)
 
+    # Added last, so every route above wins over the web app's files.
+    if WEB_DIST_PATH.is_dir():
+        app.mount("/", SinglePageApp(directory=WEB_DIST_PATH, html=True), name="web")
     return app
 
 

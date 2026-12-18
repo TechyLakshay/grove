@@ -71,6 +71,7 @@ class Channel(StrEnum):
 
     TELEGRAM = "telegram"
     API = "api"
+    WEB = "web"
 
 
 class MessageRole(StrEnum):

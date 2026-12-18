@@ -1,12 +1,13 @@
 """Saving chat messages and loading the recent history of a conversation."""
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.database import Channel, Conversation, Message, MessageRole, User
 
 # How many earlier messages the model sees. More gives better context but costs more tokens.
 HISTORY_MESSAGE_LIMIT = 20
+CONVERSATION_LIST_LIMIT = 30
 OWNER_NAME = "Owner"
 
 
@@ -67,6 +68,54 @@ class ConversationStore:
             session.add(message)
             await session.commit()
             return message
+
+    async def latest_conversations(
+        self, user_id: int, limit: int = CONVERSATION_LIST_LIMIT
+    ) -> list[tuple[Conversation, str | None]]:
+        """The owner's conversations, newest first, each with its first message from the owner."""
+        first_message_ids = (
+            select(func.min(Message.id).label("message_id"), Message.conversation_id)
+            .where(Message.role == MessageRole.USER)
+            .group_by(Message.conversation_id)
+            .subquery()
+        )
+        statement = (
+            select(Conversation, Message.content)
+            .outerjoin(first_message_ids, first_message_ids.c.conversation_id == Conversation.id)
+            .outerjoin(Message, Message.id == first_message_ids.c.message_id)
+            .where(Conversation.user_id == user_id)
+            .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            rows = (await session.execute(statement)).all()
+        return [(conversation, first_message) for conversation, first_message in rows]
+
+    async def owner_message_ids(self, user_id: int, conversation_id: int | None) -> list[int]:
+        """IDs of the owner's messages in one conversation (or in all, when None)."""
+        statement = (
+            select(Message.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Conversation.user_id == user_id, Message.role == MessageRole.USER)
+        )
+        if conversation_id is not None:
+            statement = statement.where(Conversation.id == conversation_id)
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def delete_conversations(self, user_id: int, conversation_id: int | None) -> int:
+        """Delete one of the owner's conversations (or all, when None); return how many.
+
+        Their messages and waiting approvals go too (the database cascades). Memories and
+        to-dos learned from them stay; they only lose the link to the message.
+        """
+        statement = delete(Conversation).where(Conversation.user_id == user_id)
+        if conversation_id is not None:
+            statement = statement.where(Conversation.id == conversation_id)
+        async with self._session_factory() as session:
+            deleted = (await session.execute(statement)).rowcount
+            await session.commit()
+        return deleted
 
     async def recent_messages(
         self, conversation_id: int, limit: int = HISTORY_MESSAGE_LIMIT

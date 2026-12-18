@@ -15,6 +15,7 @@ from grove.core.database import Schedule, ScheduleStatus, Todo, TodoStatus
 from grove.memory.dates import format_spoken_day, format_spoken_time, parse_due
 
 OPEN_TODO_LIMIT = 30
+CLOSED_TODO_LIMIT = 50
 TODOS_INTRO = (
     'Things your owner said they need to do and have not finished. "overdue" ones are not '
     "today's: ask once whether they are still needed, instead of listing them as due today."
@@ -96,6 +97,17 @@ class TodoService:
             select(Todo)
             .where(Todo.user_id == user_id, Todo.status == TodoStatus.OPEN)
             .order_by(Todo.due_on.asc().nulls_last(), Todo.due_at.asc().nulls_last(), Todo.id)
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def closed_todos(self, user_id: int, limit: int = CLOSED_TODO_LIMIT) -> list[Todo]:
+        """Done and dropped to-dos, most recently closed first."""
+        statement = (
+            select(Todo)
+            .where(Todo.user_id == user_id, Todo.status != TodoStatus.OPEN)
+            .order_by(Todo.closed_at.desc().nulls_last(), Todo.id.desc())
             .limit(limit)
         )
         async with self._session_factory() as session:

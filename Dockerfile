@@ -2,6 +2,15 @@
 #   grove          the API server + Telegram bot
 #   grove-worker   reminders, scheduled actions, the morning brief
 #   alembic        database migrations, run once before the other two start
+
+# The web app (web/) is built in its own stage; only its finished files reach the final image.
+FROM node:24-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 # uv installs the exact versions from uv.lock. Pinned so a new uv never changes a build.
@@ -25,6 +34,7 @@ COPY grove ./grove
 COPY migrations ./migrations
 COPY alembic.ini ./
 COPY config ./config
+COPY --from=web /web/dist ./web/dist
 RUN uv sync --frozen --no-dev --extra all
 
 # A non-root user, so a bug in Grove cannot change the system inside the container.

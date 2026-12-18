@@ -133,6 +133,12 @@ class FakeRedis:
         self._fail_if_down()
         return self.values.get(key)
 
+    async def delete(self, key: str) -> None:
+        """Remove a key."""
+        self._fail_if_down()
+        self.values.pop(key, None)
+        self.lifetimes.pop(key, None)
+
     def expire(self, key: str) -> None:
         """Make a key disappear, as Redis does when its lifetime runs out."""
         self.values.pop(key, None)

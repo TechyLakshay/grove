@@ -1,0 +1,353 @@
+.sidebar {
+  flex: 1;
+  display: flex;
+  width: 100%;
+  min-width: 296px;
+  color: var(--text);
+}
+
+/* ---------- Icon rail (64px) ---------- */
+
+.rail {
+  width: 64px;
+  flex: none;
+  padding: 14px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: var(--rail);
+  border-right: 1px solid var(--border);
+}
+
+.rail__spacer {
+  height: 8px;
+}
+
+.rail__link {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.rail__link:hover {
+  background: var(--surface-2);
+}
+
+.rail__link.active {
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  color: var(--text);
+}
+
+.rail__badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: #e2553b;
+  border: 2px solid var(--rail);
+  box-sizing: content-box;
+}
+
+.rail__bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.rail__avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ---------- Side panel (232px) ---------- */
+
+.panel {
+  flex: 1;
+  min-width: 0;
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.panel__brand {
+  padding: 0 8px;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.panel__new-chat {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.panel__new-chat:hover,
+.recent-chat:hover,
+.panel__link:hover {
+  background: var(--surface-2);
+}
+
+.panel__group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.panel__group--chats {
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.panel__heading {
+  padding: 0 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.agent-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  text-decoration: none;
+}
+
+a.agent-card {
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.agent-card__face {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: flex;
+}
+
+.agent-card__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agent-card__name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-card__role {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.agent-card__online {
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 4px;
+  background: var(--online);
+}
+
+.agent-card--soon {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.agent-card__placeholder {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 14px;
+  border: 1px dashed var(--border);
+}
+
+.recent-chat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  text-decoration: none;
+}
+
+.recent-chat.active {
+  background: var(--surface);
+}
+
+.recent-chat__title {
+  width: 100%;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-chat__meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.panel__lists {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.panel__link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.panel__link.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.panel__count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.panel__badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--alert);
+  padding: 1px 7px;
+  border-radius: 9px;
+}
+
+/* Deleting chats: a bin per chat (shown on hover or keyboard focus, always on touch screens)
+   and one next to the heading for all of them. */
+.panel__heading--row {
+  display: flex;
+  align-items: center;
+}
+
+.recent-chat-row {
+  position: relative;
+}
+
+.recent-chat-row .recent-chat {
+  padding-right: 36px;
+}
+
+.chat-bin {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.chat-bin:hover,
+.chat-bin:focus-visible {
+  background: var(--bad-bg);
+  color: var(--bad-text);
+}
+
+.chat-bin--all {
+  margin-left: auto;
+}
+
+.recent-chat-row .chat-bin {
+  position: absolute;
+  top: 6px;
+  right: 4px;
+  opacity: 0;
+}
+
+.recent-chat-row:hover .chat-bin,
+.recent-chat-row:focus-within .chat-bin {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .recent-chat-row .chat-bin {
+    opacity: 1;
+  }
+}
+
+.chat-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bad-bg);
+}
+
+.chat-confirm__question {
+  flex: 1 1 100%;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bad-text);
+}
+
+.chat-confirm__error {
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--bad-text);
+}
