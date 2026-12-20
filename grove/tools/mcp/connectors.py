@@ -262,6 +262,7 @@ class ConnectorHub:
                 connector, mcp_tool.name, list(mcp_tool.input_schema.get("properties", {}))
             ),
             parameters_schema=mcp_tool.input_schema,
+            connector=connector,
         )
 
     def _runner(self, connector: str, mcp_tool_name: str) -> ToolFunction:

@@ -247,6 +247,11 @@ class Schedule(Base):
     instruction: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
     # A reminder about a to-do; closing the to-do cancels the reminder.
     todo_id: Mapped[int | None] = mapped_column(ForeignKey("todos.id", ondelete="SET NULL"))
+    # The chat it was set up in; its results are delivered back there (None: no chat, or the
+    # chat was deleted, so they go to the latest Telegram conversation).
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
     # As the owner said it ("every day at 8am"), so a wrongly worked-out time is easy to spot.
     when_text: Mapped[str] = mapped_column(String(MAX_DUE_LENGTH))
     # None = once; otherwise a rule worked out in code, e.g. "daily" or "weekly:mon,thu".

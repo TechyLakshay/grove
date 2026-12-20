@@ -93,6 +93,13 @@
   gap: 12px;
 }
 
+/* Items keep their full height and the list scrolls. Without this, flexbox may squash an item
+   whose overflow is hidden (the approval card, for its rounded corners) and cut off its
+   Approve / Reject buttons. */
+.chat__messages > * {
+  flex-shrink: 0;
+}
+
 .chat__empty {
   margin: auto 0;
   padding: 12px 0 24px;
@@ -225,6 +232,26 @@
   background: var(--bad-bg);
   color: var(--bad-text);
   font-size: 12px;
+}
+
+/* A job the owner scheduled earlier, run now: a quiet label, not a message they typed. */
+.chat__scheduled {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 90%;
+  margin: 6px 0;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.chat__scheduled strong {
+  color: var(--text-2);
+  font-weight: 600;
 }
 
 .chat__composer {

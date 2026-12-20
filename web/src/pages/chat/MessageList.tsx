@@ -1,4 +1,4 @@
-import { Paperclip } from 'lucide-react';
+import { AlarmClock, Paperclip } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { StreamEvent } from '../../api/types';
 import { Markdown } from '../../components/Markdown';
@@ -126,6 +126,15 @@ function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewPr
       return (
         <p className="chat__notice" role="status">
           {item.text}
+        </p>
+      );
+    case 'scheduled':
+      return (
+        <p className="chat__scheduled">
+          <AlarmClock size={13} strokeWidth={2} aria-hidden="true" />
+          <span>
+            <strong>Scheduled</strong> · {item.text}
+          </span>
         </p>
       );
   }

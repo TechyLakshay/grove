@@ -35,7 +35,8 @@ export type Conversation = {
 
 export type ChatMessage = {
   id: number;
-  role: 'user' | 'assistant';
+  // 'scheduled': a job the owner set up earlier that Grove ran (content = its instruction).
+  role: 'user' | 'assistant' | 'scheduled';
   content: string; // plain text / Markdown from the model: render without raw HTML
   created_at: string;
 };

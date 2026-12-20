@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addItem, applyStreamEvent, type ChatItem } from './chatItems';
+import { addItem, applyStreamEvent, itemsFromHistory, type ChatItem } from './chatItems';
 
 describe('applyStreamEvent', () => {
   it('grows one reply from tokens, then starts a new one after an approval card', () => {
@@ -22,5 +22,24 @@ describe('applyStreamEvent', () => {
     const approval = { event: 'approval', data: { approval_id: 9, summary: 'Send' } } as const;
     const items = applyStreamEvent(applyStreamEvent([], approval), approval);
     expect(items).toHaveLength(1);
+  });
+});
+
+describe('scheduled runs in history', () => {
+  it('shows a job Grove ran on schedule as a label, not as a message the owner typed', () => {
+    const items = itemsFromHistory(
+      [
+        {
+          id: 7,
+          role: 'scheduled',
+          content: 'Send the best thought of the day.',
+          created_at: '2026-12-18T13:01:00+05:30',
+        },
+      ],
+      [],
+    );
+    expect(items).toEqual([
+      { kind: 'scheduled', key: 'message-7', text: 'Send the best thought of the day.' },
+    ]);
   });
 });

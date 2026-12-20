@@ -20,6 +20,7 @@ from grove.core.database import (
     Conversation,
     Memory,
     Message,
+    MessageRole,
     Schedule,
     ScheduleRun,
     Todo,
@@ -27,10 +28,14 @@ from grove.core.database import (
 )
 from grove.memory.dates import format_spoken_day, format_spoken_time
 from grove.memory.preferences import write_atomically
+from grove.memory.schedules import SCHEDULED_ACTION_PREFIX
 
 APPEARANCE_FILE_NAME = "appearance.json"
 MAX_TITLE_LENGTH = 60
 NEW_CHAT_TITLE = "New chat"
+SCHEDULED_TITLE = "Scheduled: "
+# How the web app is told a message was a scheduled action Grove ran, not something typed.
+SCHEDULED_ROLE = "scheduled"
 # Tool name starts → the app the owner knows. Checked in order; the first match wins.
 APP_NAMES = (
     ("google_gmail_", "Gmail"),
@@ -244,9 +249,20 @@ def readable_action(tool_name: str) -> str:
     return tool_name.replace("_", " ")
 
 
+def scheduled_instruction(text: str) -> str | None:
+    """The instruction of a due scheduled action, or None for an ordinary message."""
+    if not text.startswith(SCHEDULED_ACTION_PREFIX):
+        return None
+    return text.removeprefix(SCHEDULED_ACTION_PREFIX).strip()
+
+
 def conversation_view(conversation: Conversation, first_message: str | None) -> ConversationView:
     """A conversation, titled with the start of the owner's first message."""
-    title = " ".join((first_message or "").split()) or NEW_CHAT_TITLE
+    first = first_message or ""
+    instruction = scheduled_instruction(first)
+    if instruction is not None:
+        first = f"{SCHEDULED_TITLE}{instruction}"
+    title = " ".join(first.split()) or NEW_CHAT_TITLE
     if len(title) > MAX_TITLE_LENGTH:
         title = f"{title[: MAX_TITLE_LENGTH - 1]}…"
     return ConversationView(
@@ -258,11 +274,14 @@ def conversation_view(conversation: Conversation, first_message: str | None) -> 
 
 
 def message_view(message: Message) -> MessageView:
-    """A chat message."""
+    """A chat message; a due scheduled action shows as role "scheduled" with its instruction."""
+    instruction = (
+        scheduled_instruction(message.content) if message.role == MessageRole.USER else None
+    )
     return MessageView(
         id=message.id,
-        role=str(message.role),
-        content=message.content,
+        role=SCHEDULED_ROLE if instruction is not None else str(message.role),
+        content=instruction if instruction is not None else message.content,
         created_at=message.created_at,
     )
 

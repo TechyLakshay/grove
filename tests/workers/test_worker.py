@@ -204,6 +204,56 @@ async def test_scheduled_action_is_done_by_grove_and_the_result_sent(
     ]
 
 
+async def test_a_schedule_set_up_in_a_web_chat_answers_in_that_chat(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result goes back into the chat it was asked in (and to Telegram), not a new one."""
+    store = ConversationStore(database_session_factory)
+    owner = await store.get_or_create_owner()
+    web_chat = await store.start_conversation(owner.id, Channel.WEB)
+    await add_schedule(
+        database_session_factory,
+        ScheduleKind.ACTION,
+        "Thought",
+        instruction="Send the owner the best thought of the day.",
+        conversation_id=web_chat.id,
+    )
+    thought = "Small steps every day beat one big leap."
+    services, notifier = make_services(
+        database_session_factory, tmp_path, monkeypatch, [AIMessage(content=thought)]
+    )
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    messages = await store.recent_messages(web_chat.id)
+    assert [message.content for message in messages][-1] == thought
+    assert [reply.text for reply in notifier.replies] == [thought]
+    assert await store.latest_conversation(owner.id, Channel.TELEGRAM) is None
+
+
+async def test_a_reminder_from_a_deleted_chat_falls_back_to_telegram(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If its chat was deleted, the reminder still arrives, in the Telegram conversation."""
+    store = ConversationStore(database_session_factory)
+    owner = await store.get_or_create_owner()
+    web_chat = await store.start_conversation(owner.id, Channel.WEB)
+    await add_schedule(
+        database_session_factory, ScheduleKind.REMINDER, "Stretch", conversation_id=web_chat.id
+    )
+    await store.delete_conversations(owner.id, web_chat.id)
+    services, notifier = make_services(database_session_factory, tmp_path, monkeypatch, [])
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    assert notifier.sent == ["⏰ Reminder: Stretch"]
+    assert await saved_messages(services) == notifier.sent
+
+
 async def test_scheduled_write_action_still_asks_for_approval(
     database_session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,

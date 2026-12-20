@@ -6,7 +6,8 @@ export type ChatItem =
   | { kind: 'user'; key: string; text: string }
   | { kind: 'assistant'; key: string; text: string; attachments: string[] }
   | { kind: 'approval'; key: string; approvalId: number; summary: string; decided: boolean }
-  | { kind: 'notice'; key: string; text: string };
+  | { kind: 'notice'; key: string; text: string }
+  | { kind: 'scheduled'; key: string; text: string };
 
 let keyCounter = 0;
 
@@ -21,11 +22,12 @@ export function itemsFromHistory(
   messages: ChatMessage[],
   pendingApprovals: ApprovalItem[],
 ): ChatItem[] {
-  const fromMessages: ChatItem[] = messages.map((message) =>
-    message.role === 'user'
-      ? { kind: 'user', key: `message-${message.id}`, text: message.content }
-      : { kind: 'assistant', key: `message-${message.id}`, text: message.content, attachments: [] },
-  );
+  const fromMessages: ChatItem[] = messages.map((message): ChatItem => {
+    const key = `message-${message.id}`;
+    if (message.role === 'user') return { kind: 'user', key, text: message.content };
+    if (message.role === 'scheduled') return { kind: 'scheduled', key, text: message.content };
+    return { kind: 'assistant', key, text: message.content, attachments: [] };
+  });
   const fromApprovals: ChatItem[] = pendingApprovals.map((approval) => ({
     kind: 'approval',
     key: `approval-${approval.id}`,

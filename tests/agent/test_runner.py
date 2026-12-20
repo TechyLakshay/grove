@@ -287,3 +287,87 @@ async def test_postgres_checkpointer_saves_each_step(
 
     saved_messages = saved.checkpoint["channel_values"]["messages"]
     assert [message.type for message in saved_messages] == ["human", "ai", "tool", "ai"]
+
+
+class SearchInput(BaseModel):
+    """Words to search for."""
+
+    query: str = ""
+
+
+async def fake_mail_search(_tool_input: SearchInput) -> str:
+    """Answer like a mailbox would."""
+    return "1 email from Rahul: running late."
+
+
+async def test_the_model_can_load_an_app_the_message_did_not_name(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No Gmail words: the first call has no Gmail tools, load_tools adds them for the next."""
+    mail_tool = Tool(
+        name="google_gmail_search",
+        description="Search the owner's email.",
+        input_model=SearchInput,
+        access=ToolAccess.READ,
+        run=fake_mail_search,
+        connector="google",
+    )
+    registry = build_tool_registry(
+        database_session_factory,
+        TEST_CLOCK,
+        make_test_settings(tmp_path),
+        ToolOutbox(),
+        [mail_tool],
+    )
+    model = ScriptedChatModel(
+        replies=[
+            tool_call("load_tools", {"groups": ["gmail"]}),
+            tool_call("google_gmail_search", {"query": "Rahul"}, call_id="call-2"),
+            AIMessage(content="Rahul says he's running late."),
+        ]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), registry, InMemorySaver())
+    question = [ChatTurn(role=MessageRole.USER, content="What did Rahul say?")]
+
+    reply = "".join([text async for text in runner.stream_reply("load-run", question)])
+
+    first, second, _third = model.tool_sets
+    assert "google_gmail_search" not in first and "load_tools" in first
+    assert "google_gmail_search" in second
+    assert "current_time" in first and "current_time" in second
+    assert reply == "Rahul says he's running late."
+    async with database_session_factory() as session:
+        names = (await session.scalars(select(AuditLogEntry.tool_name))).all()
+    assert names == ["load_tools", "google_gmail_search"]
+
+
+async def test_a_message_about_an_app_gets_its_tools_from_the_start(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A message about email sends the Gmail tools on the first call, no loading needed."""
+    mail_tool = Tool(
+        name="google_gmail_search",
+        description="Search the owner's email.",
+        input_model=SearchInput,
+        access=ToolAccess.READ,
+        run=fake_mail_search,
+        connector="google",
+    )
+    registry = build_tool_registry(
+        database_session_factory,
+        TEST_CLOCK,
+        make_test_settings(tmp_path),
+        ToolOutbox(),
+        [mail_tool],
+    )
+    model = ScriptedChatModel(replies=[AIMessage(content="One unread.")])
+    runner = AgentRunner(make_router(model, monkeypatch), registry, InMemorySaver())
+    question = [ChatTurn(role=MessageRole.USER, content="Any unread mail?")]
+
+    "".join([text async for text in runner.stream_reply("mail-run", question)])
+
+    assert "google_gmail_search" in model.tool_sets[0]

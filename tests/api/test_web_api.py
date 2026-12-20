@@ -425,3 +425,22 @@ async def test_the_built_web_app_is_served_for_every_page_but_not_for_api_paths(
     assert page.headers["x-frame-options"] == "DENY"
     assert unknown_api.status_code == 404
     assert "<title>" not in unknown_api.text
+
+
+def test_a_scheduled_run_shows_as_a_label_not_as_something_the_owner_typed() -> None:
+    """The internal "[Scheduled action…]" text becomes role "scheduled" and a clean title."""
+    from grove.api.web_views import conversation_view, message_view
+    from grove.core.database import Conversation, Message, MessageRole
+    from grove.memory.schedules import SCHEDULED_ACTION_PREFIX
+
+    text = f"{SCHEDULED_ACTION_PREFIX}Send the best thought of the day."
+    message = Message(id=1, role=MessageRole.USER, content=text, created_at=TEST_CLOCK.now())
+    conversation = Conversation(id=2, channel="web", updated_at=TEST_CLOCK.now())
+
+    view = message_view(message)
+
+    assert (view.role, view.content) == ("scheduled", "Send the best thought of the day.")
+    assert (
+        conversation_view(conversation, text).title
+        == "Scheduled: Send the best thought of the day."
+    )

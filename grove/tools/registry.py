@@ -32,12 +32,23 @@ ToolFunction = Callable[[Any], Awaitable[str]]
 PreviewFunction = Callable[[Any], Awaitable[bytes | None]]
 
 
+# Start of the name ToolContext gives a chat, followed by its number (conversation-12).
+CONVERSATION_KEY_PREFIX = "conversation-"
+
+
 class ToolContext(BaseModel):
     """Who a tool call is for: its agent run, and the conversation it belongs to (if any)."""
 
     run_id: str
     # e.g. "conversation-12": lets a tool keep state across the messages of one conversation.
     conversation_key: str | None = None
+
+    @property
+    def conversation_id(self) -> int | None:
+        """The chat this call belongs to, from its key ("conversation-12" -> 12), if any."""
+        key = self.conversation_key or ""
+        number = key.removeprefix(CONVERSATION_KEY_PREFIX)
+        return int(number) if key.startswith(CONVERSATION_KEY_PREFIX) and number.isdigit() else None
 
     @property
     def session_key(self) -> str:
@@ -49,6 +60,11 @@ class ToolContext(BaseModel):
 # conversation, and the outbox to know whose reply a picture belongs to. Set only while the
 # registry runs or previews a tool.
 _current_context: ContextVar[ToolContext | None] = ContextVar("tool_context", default=None)
+
+
+def tool_context_if_any() -> ToolContext | None:
+    """Who the current tool call is for, or None outside a tool call (e.g. in a test)."""
+    return _current_context.get()
 
 
 def current_tool_context() -> ToolContext:
@@ -114,6 +130,9 @@ class Tool(BaseModel):
     # The input as JSON Schema, for tools that come with one (MCP connectors). Without it, the
     # schema is made from input_model.
     parameters_schema: dict[str, Any] | None = None
+    # The connector (outside app) this tool came from, e.g. "google"; None for Grove's own.
+    # Used to group tools, so the model only gets an app's tools when they are needed.
+    connector: str | None = None
 
     def parameters(self) -> dict[str, Any]:
         """The tool's input as JSON Schema, for the model."""

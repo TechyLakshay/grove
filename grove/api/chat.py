@@ -21,7 +21,7 @@ from grove.memory.schedules import ScheduleService, format_schedules_section
 from grove.memory.service import MemoryService
 from grove.memory.todos import TodoService, format_todos_section
 from grove.models.router import ChatTurn
-from grove.tools.registry import Attachment, ToolOutbox
+from grove.tools.registry import CONVERSATION_KEY_PREFIX, Attachment, ToolOutbox
 
 logger = get_logger(__name__)
 
@@ -33,9 +33,11 @@ CORE_RULES = """## Rules that always apply
   do not know something about them, ask.
 - You can search the web with the web_search tool for anything current or that you are unsure
   of; say where the information came from.
-- Your owner's apps (calendar, email, ...) reach you only as connector tools, named after the
-  app (e.g. google_calendar_events). When a question needs an app, call its tool. If no tool
-  for that app is in your list, say it is not connected yet.
+- Your owner's apps (calendar, email, docs, the browser, ...) reach you as tools named after
+  the app (e.g. google_calendar_events). To keep you fast, only some apps' tools are in your
+  list at a time: when a task needs an app whose tools you don't see, call load_tools with its
+  group first, then use them. Only if load_tools doesn't offer that app, say it isn't
+  connected yet.
 - Questions about their day or schedule ("my calendar", "what do I have today", "am I free
   later") get the whole picture: read the calendar (if connected) and look at the to-dos and
   reminders below, then answer as one plan for the day: what is next and how soon, free
@@ -48,6 +50,10 @@ CORE_RULES = """## Rules that always apply
   owner, call set_reminder; for something YOU should do then (send a joke, tell them the
   weather, find news), call schedule_action. To change or stop one (including the morning
   brief), use move_schedule or cancel_schedule. Tell them the exact time the tool returned.
+- Never pick a time or a repeat the owner didn't ask for: if they didn't say when ("schedule
+  a thought of the day"), ask when before calling a tool. When they correct a schedule you just
+  made ("not 8am, in 1 minute"), change that one with move_schedule (load the manage tools if
+  you need them) instead of adding a second one, and say the old time is gone.
 - Be quick: each tool round makes your owner wait. Pass all numbers in one call
   (drop_todo [3, 4, 5]), and make independent calls together in one step, not one by one.
 - Between midnight and 4 AM, your owner's "tomorrow" means the day that has just started.
@@ -88,7 +94,6 @@ SENT_TODAY_FORMAT = "%H:%M"
 SENT_EARLIER_FORMAT = "%a %d %b %H:%M"
 MAX_MESSAGE_LENGTH = 8000
 CHAT_RUN_PREFIX = "chat-"
-CONVERSATION_KEY_PREFIX = "conversation-"
 # After this long without a message, the next one starts a fresh conversation, so requests
 # from days ago stop coming back. Memories, to-dos, and schedules still carry over.
 CONVERSATION_GAP = timedelta(hours=6)

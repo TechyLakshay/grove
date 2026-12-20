@@ -40,6 +40,8 @@ from grove.memory.dates import (
 # A firing this late is skipped instead of sent (the moment has passed).
 LATE_LIMIT = timedelta(hours=6)
 ACTIVE_SCHEDULE_LIMIT = 30
+# How a due scheduled action is put to the agent; the web app shows such messages as a label.
+SCHEDULED_ACTION_PREFIX = "[Scheduled action, set up by me earlier, due now] "
 BRIEF_TITLE = "Morning brief"
 SCHEDULES_INTRO = (
     "Reminders and jobs that will fire at a set time (🔁 = repeating). To change one, use "
@@ -128,8 +130,12 @@ class ScheduleService:
         repeat: str | None = None,
         instruction: str | None = None,
         todo_id: int | None = None,
+        conversation_id: int | None = None,
     ) -> Schedule:
-        """Save a new schedule; raises ScheduleTimeError if the time is unclear or past."""
+        """Save a new schedule; raises ScheduleTimeError if the time is unclear or past.
+
+        `conversation_id` is the chat it was set up in; its results are delivered there.
+        """
         next_run_at, rule = first_run(when_text, repeat, self.clock.now())
         async with self._session_factory() as session:
             schedule = Schedule(
@@ -138,6 +144,7 @@ class ScheduleService:
                 title=title,
                 instruction=instruction,
                 todo_id=todo_id,
+                conversation_id=conversation_id,
                 when_text=when_text,
                 repeat=rule,
                 next_run_at=next_run_at,

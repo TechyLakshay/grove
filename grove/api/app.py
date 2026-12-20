@@ -63,6 +63,7 @@ from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
 from grove.tools.mcp.connectors import ConnectorHub, load_connectors_config
 from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
+from grove.tools.selection import ToolSelector, build_load_tools_tool
 
 logger = get_logger(__name__)
 
@@ -214,6 +215,8 @@ def build_tool_registry(
     ]
     for tool in tools:
         registry.register(tool)
+    # Lets the model add an app's tools when the per-message choice missed them.
+    registry.register(build_load_tools_tool(ToolSelector(tools)))
     return registry
 
 
