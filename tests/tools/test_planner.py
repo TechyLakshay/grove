@@ -1,9 +1,10 @@
 """Tests for the planner tools: to-dos and schedules change only through these, visibly."""
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from grove.core.database import ToolAccess, ToolCallStatus
+from grove.core.database import Channel, Schedule, ToolAccess, ToolCallStatus
 from grove.memory.conversations import ConversationStore
 from grove.memory.schedules import ScheduleService
 from grove.memory.todos import TodoService
@@ -123,3 +124,23 @@ async def test_several_to_dos_move_in_one_call(registry: ToolRegistry) -> None:
         "Moved: #2 Update resume (due: today = Thu 12 Nov)",
         "Not found (nothing changed): #99.",
     ]
+
+
+async def test_a_schedule_remembers_the_chat_it_was_set_up_in(
+    registry: ToolRegistry, database_session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Asked in chat 12, the job is saved with chat 12, so its result is delivered there."""
+    store = ConversationStore(database_session_factory)
+    owner = await store.get_or_create_owner()
+    chat = await store.start_conversation(owner.id, Channel.WEB)
+
+    await registry.call(
+        "chat-9",
+        "schedule_action",
+        {"instruction": "Send the best thought of the day.", "when": "in 1 minute"},
+        f"conversation-{chat.id}",
+    )
+
+    async with database_session_factory() as session:
+        saved = (await session.scalars(select(Schedule))).one()
+    assert saved.conversation_id == chat.id

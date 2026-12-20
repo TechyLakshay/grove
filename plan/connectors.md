@@ -1,7 +1,7 @@
 # Grove's connectors: outside apps through MCP (plan)
 
 Status: **step 1 built** (13 Dec 2026, task 3.17 in `TASKS.md`); **Google Calendar read-only
-built** (task 3.15a), **calendar changes with approval** (3.15d). The rest is planned; the order is in section 7.
+built** (task 3.15a), **calendar changes with approval** (3.15d), **Google Docs: read, create, edit, delete with approval** (3.15g), **Gmail: read, drafts and send with approval** (3.15c, 3.15f). Each Google app is one module with its API code and tools (`google_calendar.py`, `google_docs.py`, `google_gmail.py`); `google_common.py` holds what they share, and `google_server.py` logs in and builds the one server. The rest is planned; the order is in section 7.
 
 ---
 

@@ -1,0 +1,99 @@
+.approval-card {
+  align-self: stretch;
+  border-radius: 22px;
+  background: var(--surface);
+  border: 1px solid var(--warn-line);
+  box-shadow: 0 8px 30px var(--shadow);
+  overflow: hidden;
+}
+
+.approval-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 12px 18px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.approval-card__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.approval-card__meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-card__body {
+  padding: 14px 18px;
+}
+
+/* The summary is plain text from the server, shown as text with its line breaks. */
+.approval-card__summary {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.approval-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px 14px;
+}
+
+.approval-card__hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-card__rejected {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.approval-card .inline-error {
+  flex-basis: 100%;
+}
+
+/* On the Approvals page: a card plus Grove's reply after the decision. */
+.approval-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.approval-entry__reply {
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--bubble);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.approval-entry__reply > a {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--ok-text);
+}
+
+.approval-entry__summary {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

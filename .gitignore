@@ -28,3 +28,7 @@ grove_data/
 
 # Database and grove_data backups (personal data)
 backups/
+
+# Web app (web/): installed packages and build output
+node_modules/
+web/dist/

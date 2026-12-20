@@ -27,7 +27,7 @@ from grove.core.database import (
 )
 from grove.memory.schedules import ScheduleService, ScheduleTimeError, format_schedule
 from grove.memory.todos import TodoService, format_todo
-from grove.tools.registry import Tool, ToolError
+from grove.tools.registry import Tool, ToolError, tool_context_if_any
 
 GetOwnerId = Callable[[], Awaitable[int]]
 CloseTodo = Callable[[int, int], Awaitable[Todo | None]]
@@ -50,13 +50,15 @@ DROP_TODO_DESCRIPTION = (
 SET_REMINDER_DESCRIPTION = (
     "Remind the owner at a time: they get '⏰ Reminder: ...' on Telegram. Use it when they ask "
     "to be reminded. For repeating reminders ('every day at 8', 'every Monday 9am', 'every 2 "
-    "hours'), set repeat. Tell them the exact time it was set for."
+    "hours'), set repeat. Tell them the exact time it was set for. Only use a time the owner "
+    "said; if they didn't say when, ask them first, never pick one."
 )
 SCHEDULE_ACTION_DESCRIPTION = (
     "Schedule something for Grove to DO at a time, once or repeating: 'send me a joke at 5:19', "
     "'every day at 7am tell me the weather in Mohali', 'weekdays 10pm summarise AI news'. At "
     "that time Grove carries out the instruction with its tools and sends the result. Use "
-    "set_reminder instead when the owner only wants to be reminded to do something themselves."
+    "set_reminder instead when the owner only wants to be reminded to do something themselves. "
+    "Only use a time the owner said; if they didn't say when, ask them first, never pick one."
 )
 MOVE_SCHEDULE_DESCRIPTION = (
     "Change the time of reminders, scheduled jobs, or the morning brief, by their numbers (e.g. "
@@ -66,7 +68,10 @@ MOVE_SCHEDULE_DESCRIPTION = (
 CANCEL_SCHEDULE_DESCRIPTION = (
     "Stop reminders, scheduled jobs, or the morning brief, by their numbers, in one call."
 )
-WHEN_DESCRIPTION = "When, in the owner's words, e.g. 'today 6 pm', 'kal subah 7 baje', '8am'."
+WHEN_DESCRIPTION = (
+    "When, copied from the owner's own words, e.g. 'today 6 pm', 'kal subah 7 baje', '8am'. "
+    "If their messages give no time at all, do not call this tool: ask them when first."
+)
 REPEAT_DESCRIPTION = (
     "Only for repeating: 'daily', 'weekdays', 'weekends', 'weekly', days like 'mon, thu', or "
     "'every 2 hours'. Leave empty for once."
@@ -338,9 +343,12 @@ class ScheduleTools:
     ) -> Schedule:
         """Save a schedule, turning an unclear time into a message for the model."""
         owner_id = await self._get_owner_id()
+        # The chat this was asked in, so the result is delivered back there.
+        context = tool_context_if_any()
+        conversation_id = context.conversation_id if context is not None else None
         try:
             return await self._service.add(
-                owner_id, kind, title, when, repeat, instruction, todo_id
+                owner_id, kind, title, when, repeat, instruction, todo_id, conversation_id
             )
         except ScheduleTimeError as error:
             raise ToolError(f"{error}{TIME_HELP}") from error

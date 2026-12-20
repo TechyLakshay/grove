@@ -1,17 +1,28 @@
 """The owner's Google Calendar: read events, and add, move or cancel them.
 
-Used by the Google MCP server (google_server.py). Changes only ever touch the owner's main
-calendar, and Grove asks the owner to approve each one before the server is even called
-(the change tools are not in `read_only_tools` in config/connectors.yaml).
+Part of the Google MCP server (google_server.py): the Calendar API code and its tools.
+Changes only ever touch the owner's main calendar, and Grove asks the owner to approve each
+one before the server is even called (the change tools are not in `read_only_tools` in
+config/connectors.yaml).
 """
 
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from googleapiclient.discovery import Resource
-from googleapiclient.errors import HttpError
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver import MCPServer
+from pydantic import Field
+
+from grove.tools.mcp.google_common import (
+    CHANGES,
+    DELETES,
+    READ_ONLY,
+    GoogleConnectorError,
+    run_google_call,
+    same_title,
+)
 
 MAX_DAYS = 31
 MAX_EVENTS = 50
@@ -30,23 +41,47 @@ TITLE_MISMATCH = (
     "Event {event_id} is called {actual!r}, not {expected!r}, so nothing was changed. Read "
     "the calendar again and use the event_id next to the right event."
 )
+APP_NAME = "Google Calendar"
 NEEDS_CHANGE_LOGIN = (
     "Grove may only read the calendar so far. To let it add and change events, the owner "
     "logs in again once with: uv run grove-google-login"
 )
+CALENDAR_EVENTS_DESCRIPTION = (
+    "Read the owner's Google Calendar: events on a day or over a few days, from every "
+    "calendar they show. Use it for 'what's on today/tomorrow', 'am I free at 5 on Friday', or "
+    "to find an event by name with `search`. Times are in the owner's calendar timezone. "
+    "Main-calendar events show an event_id, needed to move or cancel them; never show event "
+    "IDs to the owner."
+)
+ADD_EVENT_DESCRIPTION = (
+    "Add an event to the owner's main Google Calendar, when they ask to put something on their "
+    "calendar or block time ('add gym with Rahul tomorrow 7am', 'block 2 to 4 for the demo'). "
+    "For a nudge at a time ('remind me at 5'), use set_reminder instead. Times are in the "
+    "owner's calendar timezone; leave start_time empty for an all-day event. The owner "
+    "approves before it is added."
+)
+MOVE_EVENT_DESCRIPTION = (
+    "Move an event on the owner's main calendar to a new day or time. First read the calendar "
+    "with google_calendar_events to get the event's event_id and exact title. Its length stays "
+    "the same unless duration_minutes is given. The owner approves before it changes."
+)
+CANCEL_EVENT_DESCRIPTION = (
+    "Delete an event from the owner's main calendar. First read the calendar with "
+    "google_calendar_events to get the event's event_id and exact title. The owner approves "
+    "before it is deleted."
+)
 
-
-class GoogleConnectorError(ToolError):
-    """Google could not be used; the message reaches Grove (other errors are hidden)."""
-
-
-def explain_http_error(error: HttpError) -> GoogleConnectorError:
-    """Turn a Google API error into a message the model can pass on to the owner."""
-    if error.status_code == 403 and "insufficient" in str(error.reason).lower():
-        return GoogleConnectorError(NEEDS_CHANGE_LOGIN)
-    if error.status_code in (404, 410):
-        return GoogleConnectorError("That event was not found; it may have been deleted.")
-    return GoogleConnectorError(f"Google Calendar said no: {error.reason}")
+StartDate = Annotated[date, Field(description="First day, as YYYY-MM-DD.")]
+EventDay = Annotated[date, Field(description="The day, as YYYY-MM-DD.")]
+StartTime = Annotated[
+    time | None, Field(description="Start time as HH:MM (24-hour); empty = all day.")
+]
+EventTitle = Annotated[str, Field(min_length=1, max_length=MAX_TITLE_LENGTH)]
+EventId = Annotated[str, Field(min_length=1, description="The event_id from the calendar.")]
+ExactTitle = Annotated[
+    str, Field(min_length=1, description="The event's exact title, to check it is the right one.")
+]
+Minutes = Annotated[int, Field(ge=5, le=MAX_DURATION_MINUTES, description="Length in minutes.")]
 
 
 def day_window(start: date, days: int, timezone: ZoneInfo) -> tuple[datetime, datetime]:
@@ -115,11 +150,6 @@ def describe_when(day: date, start_time: time | None, duration_minutes: int) -> 
     starts_at = datetime.combine(day, start_time)
     ends_at = starts_at + timedelta(minutes=duration_minutes)
     return f"{day:{DAY_FORMAT}}, {starts_at:{TIME_FORMAT}}–{ends_at:{TIME_FORMAT}}"
-
-
-def same_title(first: str, second: str) -> bool:
-    """Whether two event titles match, ignoring case and extra spaces."""
-    return " ".join(first.split()).casefold() == " ".join(second.split()).casefold()
 
 
 def duration_of(event: dict[str, Any]) -> int:
@@ -240,3 +270,62 @@ class Calendar:
         )
         events = request.execute().get("items", [])
         return [event for event in events if event.get("status") != "cancelled"]
+
+
+# Gives a logged-in Calendar; True means the call will change events.
+OpenCalendar = Callable[[bool], Calendar]
+
+
+def run_on_calendar(action: Callable[[], str]) -> str:
+    """Run one Calendar call with readable errors."""
+    return run_google_call(action, APP_NAME, NEEDS_CHANGE_LOGIN)
+
+
+def add_calendar_tools(server: MCPServer, open_calendar_for: OpenCalendar) -> None:
+    """Calendar: read events; add, move and cancel them."""
+
+    @server.tool(description=CALENDAR_EVENTS_DESCRIPTION, annotations=READ_ONLY)
+    def calendar_events(
+        start_date: StartDate,
+        days: Annotated[int, Field(ge=1, le=MAX_DAYS, description="How many days.")] = 1,
+        search: Annotated[
+            str | None, Field(description="Only events matching these words.")
+        ] = None,
+    ) -> str:
+        """List calendar events."""
+        return run_on_calendar(lambda: open_calendar_for(False).events(start_date, days, search))
+
+    @server.tool(description=ADD_EVENT_DESCRIPTION, annotations=CHANGES)
+    def calendar_add_event(
+        title: EventTitle,
+        day: EventDay,
+        start_time: StartTime = None,
+        duration_minutes: Minutes = DEFAULT_DURATION_MINUTES,
+        location: Annotated[str | None, Field(description="Where, if said.")] = None,
+    ) -> str:
+        """Add a calendar event."""
+        return run_on_calendar(
+            lambda: open_calendar_for(True).add_event(
+                title, day, start_time, duration_minutes, location
+            )
+        )
+
+    @server.tool(description=MOVE_EVENT_DESCRIPTION, annotations=CHANGES)
+    def calendar_move_event(
+        event_id: EventId,
+        title: ExactTitle,
+        day: EventDay,
+        start_time: StartTime = None,
+        duration_minutes: Minutes | None = None,
+    ) -> str:
+        """Move a calendar event."""
+        return run_on_calendar(
+            lambda: open_calendar_for(True).move_event(
+                event_id, title, day, start_time, duration_minutes
+            )
+        )
+
+    @server.tool(description=CANCEL_EVENT_DESCRIPTION, annotations=DELETES)
+    def calendar_cancel_event(event_id: EventId, title: ExactTitle) -> str:
+        """Cancel a calendar event."""
+        return run_on_calendar(lambda: open_calendar_for(True).cancel_event(event_id, title))

@@ -21,6 +21,7 @@ logger = get_logger(__name__)
 # Model-facing names: short, lowercase, and the same rules every provider accepts.
 TOOL_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 MILLISECONDS_PER_SECOND = 1000
+RECENT_CALL_LIMIT = 50
 REJECTED_OUTPUT = "The owner rejected this action, so it was not done."
 # Calls to these tools change something, so the same call must never run twice.
 CHANGING_ACCESS = (ToolAccess.INTERNAL, ToolAccess.WRITE)
@@ -31,12 +32,23 @@ ToolFunction = Callable[[Any], Awaitable[str]]
 PreviewFunction = Callable[[Any], Awaitable[bytes | None]]
 
 
+# Start of the name ToolContext gives a chat, followed by its number (conversation-12).
+CONVERSATION_KEY_PREFIX = "conversation-"
+
+
 class ToolContext(BaseModel):
     """Who a tool call is for: its agent run, and the conversation it belongs to (if any)."""
 
     run_id: str
     # e.g. "conversation-12": lets a tool keep state across the messages of one conversation.
     conversation_key: str | None = None
+
+    @property
+    def conversation_id(self) -> int | None:
+        """The chat this call belongs to, from its key ("conversation-12" -> 12), if any."""
+        key = self.conversation_key or ""
+        number = key.removeprefix(CONVERSATION_KEY_PREFIX)
+        return int(number) if key.startswith(CONVERSATION_KEY_PREFIX) and number.isdigit() else None
 
     @property
     def session_key(self) -> str:
@@ -48,6 +60,11 @@ class ToolContext(BaseModel):
 # conversation, and the outbox to know whose reply a picture belongs to. Set only while the
 # registry runs or previews a tool.
 _current_context: ContextVar[ToolContext | None] = ContextVar("tool_context", default=None)
+
+
+def tool_context_if_any() -> ToolContext | None:
+    """Who the current tool call is for, or None outside a tool call (e.g. in a test)."""
+    return _current_context.get()
 
 
 def current_tool_context() -> ToolContext:
@@ -113,6 +130,9 @@ class Tool(BaseModel):
     # The input as JSON Schema, for tools that come with one (MCP connectors). Without it, the
     # schema is made from input_model.
     parameters_schema: dict[str, Any] | None = None
+    # The connector (outside app) this tool came from, e.g. "google"; None for Grove's own.
+    # Used to group tools, so the model only gets an app's tools when they are needed.
+    connector: str | None = None
 
     def parameters(self) -> dict[str, Any]:
         """The tool's input as JSON Schema, for the model."""
@@ -147,6 +167,16 @@ class ToolRegistry:
         """Use the given database for the audit log."""
         self._session_factory = session_factory
         self._tools: dict[str, Tool] = {}
+
+    async def recent_calls(
+        self, limit: int = RECENT_CALL_LIMIT, before_id: int | None = None
+    ) -> list[AuditLogEntry]:
+        """The latest audit log entries, newest first; `before_id` pages further back."""
+        statement = select(AuditLogEntry).order_by(AuditLogEntry.id.desc()).limit(limit)
+        if before_id is not None:
+            statement = statement.where(AuditLogEntry.id < before_id)
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
 
     def register(self, tool: Tool) -> None:
         """Add a tool."""

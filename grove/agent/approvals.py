@@ -15,6 +15,7 @@ from grove.core.database import Approval, ApprovalStatus
 
 # An old request may no longer make sense ("book the 5 pm slot" two days later).
 APPROVAL_LIFETIME = timedelta(hours=24)
+APPROVAL_LIST_LIMIT = 50
 
 
 class ApprovalNotPendingError(Exception):
@@ -56,6 +57,23 @@ class ApprovalStore:
             session.add(approval)
             await session.commit()
             return approval
+
+    async def latest(self, pending: bool, limit: int = APPROVAL_LIST_LIMIT) -> list[Approval]:
+        """Requests still waiting (newest first), or ones already decided or expired."""
+        waiting = Approval.status == ApprovalStatus.PENDING
+        statement = (
+            select(Approval)
+            .where(waiting if pending else ~waiting)
+            .order_by(Approval.id.desc())
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            approvals = list((await session.scalars(statement)).all())
+        if not pending:
+            return approvals
+        # Old requests can no longer be approved; leave them out of the "waiting" list.
+        oldest_allowed = self._clock.now() - APPROVAL_LIFETIME
+        return [approval for approval in approvals if approval.created_at >= oldest_allowed]
 
     async def decide(self, approval_id: int, approved: bool) -> Approval:
         """Record the owner's decision; raises if it was already decided or has expired."""

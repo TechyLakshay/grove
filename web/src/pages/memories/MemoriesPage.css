@@ -1,0 +1,156 @@
+.memories-layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: flex-start;
+}
+
+.memories-card {
+  min-width: 0;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memories-card--about {
+  flex: 1 1 320px;
+}
+
+.memories-card--facts {
+  flex: 2 1 460px;
+  gap: 6px;
+}
+
+.memories-card__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.memories-card__head--wrap {
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.memories-card__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.memories-card__subtitle {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.memories-card__lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.about-text {
+  width: 100%;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 14px/1.6 var(--font-body);
+  resize: vertical;
+}
+
+.memories-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.preferences {
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.preferences__list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preferences__row {
+  display: flex;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.preferences__row dt {
+  width: 110px;
+  flex: none;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.preferences__row dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.memories-count {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.memories-search {
+  margin-left: auto;
+  width: 200px;
+  height: 36px;
+  background: var(--surface-2);
+}
+
+.memory-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.memory-row:last-child {
+  border-bottom: 0;
+}
+
+.memory-row__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.memory-row__content {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.memory-row__when {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.memory-row__forget {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}

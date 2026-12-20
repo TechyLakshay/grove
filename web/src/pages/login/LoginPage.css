@@ -1,0 +1,129 @@
+.login {
+  position: relative;
+  overflow: hidden;
+  min-height: 100vh;
+  padding: 48px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.login__glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1000px;
+  height: 700px;
+  margin: -420px 0 0 -500px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--glow) 0%, rgba(155, 231, 196, 0) 100%);
+  opacity: var(--glow-a);
+  pointer-events: none;
+}
+
+.login__card {
+  position: relative;
+  width: 100%;
+  max-width: 400px;
+  padding: 36px 32px;
+  border-radius: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 20px 60px var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.login__intro {
+  text-align: center;
+}
+
+.login__intro h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.login__intro p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.login__note {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.login__field {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login__field label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login__field input {
+  height: 46px;
+  padding: 0 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 15px var(--font-body);
+}
+
+.login__card .inline-error {
+  align-self: stretch;
+}
+
+.login__submit {
+  width: 100%;
+  height: 46px;
+  border: 0;
+  border-radius: 23px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 15px var(--font-body);
+  cursor: pointer;
+}
+
+.login__submit:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.login__small {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+}
+
+.login__theme {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--muted);
+  font: 12px var(--font-body);
+  cursor: pointer;
+}

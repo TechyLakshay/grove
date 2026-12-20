@@ -1,0 +1,290 @@
+/* Styles for the shared components in this folder. */
+
+.confirm-delete {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.confirm-delete__question {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bad-text);
+}
+
+/* Assistant messages. */
+.markdown {
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown pre,
+.markdown blockquote,
+.markdown table {
+  margin: 0 0 10px;
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: 22px;
+}
+
+.markdown a {
+  color: var(--ok-text);
+  text-underline-offset: 2px;
+}
+
+.markdown pre {
+  overflow-x: auto;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+  color: var(--text-2);
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.markdown th,
+.markdown td {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+
+.markdown-image {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* ---------- The mascot: blinking, breathing and moods ---------- */
+
+.mascot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+
+.mascot svg {
+  overflow: visible;
+}
+
+.mascot__figure,
+.mascot__shadow,
+.mascot__eyes,
+.mascot__dots circle,
+.mascot__drop {
+  transform-box: fill-box;
+}
+
+.mascot__figure {
+  transform-origin: 50% 100%;
+}
+
+.mascot__shadow {
+  fill: #000000;
+  opacity: 0.13;
+  transform-origin: center;
+}
+
+/* Eyes move smoothly to where each mood looks. */
+.mascot__look {
+  transition: transform 0.35s ease;
+}
+
+.mascot__eyes {
+  transform-origin: center;
+}
+
+.mascot--blinks .mascot__eyes {
+  animation: mascot-blink 4.6s infinite;
+}
+
+.mascot--alive .mascot__figure {
+  animation: mascot-breathe 3.6s ease-in-out infinite;
+}
+
+.mascot--alive .mascot__shadow {
+  animation: mascot-shadow 3.6s ease-in-out infinite;
+}
+
+.mascot--alive.mascot--thinking .mascot__figure {
+  animation: mascot-tilt 2.6s ease-in-out infinite;
+}
+
+.mascot--alive.mascot--waiting .mascot__figure {
+  animation: mascot-sway 1.6s ease-in-out infinite;
+}
+
+.mascot--alive.mascot--happy .mascot__figure {
+  animation: mascot-hop 0.55s ease-in-out 3;
+}
+
+.mascot--alive.mascot--oops .mascot__figure {
+  animation: mascot-shake 0.35s ease-in-out 2;
+}
+
+.mascot__dots circle {
+  transform-origin: center;
+  animation: mascot-dot 1.2s ease-in-out infinite;
+}
+
+.mascot__dots circle:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.mascot__dots circle:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+.mascot__drop {
+  transform-origin: center top;
+  animation: mascot-drop 1.6s ease-in-out infinite;
+}
+
+.mascot__glow {
+  animation: mascot-glow 2.4s ease-in-out infinite;
+}
+
+@keyframes mascot-blink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  94% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes mascot-breathe {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.015, 1.035);
+  }
+}
+
+@keyframes mascot-shadow {
+  0%,
+  100% {
+    transform: scaleX(1);
+  }
+  50% {
+    transform: scaleX(0.94);
+  }
+}
+
+@keyframes mascot-tilt {
+  0%,
+  100% {
+    transform: rotate(-5deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes mascot-sway {
+  0%,
+  100% {
+    transform: rotate(-2deg);
+  }
+  50% {
+    transform: rotate(2deg);
+  }
+}
+
+@keyframes mascot-hop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  30% {
+    transform: translateY(0) scale(1.06, 0.94);
+  }
+  60% {
+    transform: translateY(-9px) scale(0.97, 1.04);
+  }
+}
+
+@keyframes mascot-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes mascot-dot {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+}
+
+@keyframes mascot-drop {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.9;
+  }
+  50% {
+    transform: translateY(3px);
+    opacity: 0.6;
+  }
+}
+
+@keyframes mascot-glow {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot *,
+  .mascot__look {
+    animation: none !important;
+    transition: none !important;
+  }
+}

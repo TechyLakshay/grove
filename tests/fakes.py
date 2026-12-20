@@ -71,6 +71,9 @@ class ScriptedChatModel(BaseChatModel):
     replies: list[AIMessage]
     # Every list of messages the model was called with, to check what it was shown.
     calls: list[list[BaseMessage]] = []
+    # The tool names each call could use (shared by the copies bind_tools makes).
+    tool_sets: list[list[str]] = []
+    bound_names: list[str] = []
 
     @property
     def _llm_type(self) -> str:
@@ -78,11 +81,14 @@ class ScriptedChatModel(BaseChatModel):
         return "scripted"
 
     def bind_tools(self, tools: Sequence[object], **_: object) -> "ScriptedChatModel":
-        """Accept tools like a real model; the script already decides what to call."""
-        return self
+        """Accept tools like a real model, remembering their names; the script decides calls."""
+        names = [tool["function"]["name"] for tool in tools if isinstance(tool, dict)]
+        # A shallow copy shares `calls`, `replies` and `tool_sets` with the original.
+        return self.model_copy(update={"bound_names": names})
 
     def _generate(self, messages: list[BaseMessage], *_: object, **__: object) -> ChatResult:
         """Return the next prepared reply."""
+        self.tool_sets.append(list(self.bound_names))
         self.calls.append(list(messages))
         reply = self.replies[len(self.calls) - 1]
         return ChatResult(generations=[ChatGeneration(message=reply)])
@@ -132,6 +138,12 @@ class FakeRedis:
         """Read a value, or None."""
         self._fail_if_down()
         return self.values.get(key)
+
+    async def delete(self, key: str) -> None:
+        """Remove a key."""
+        self._fail_if_down()
+        self.values.pop(key, None)
+        self.lifetimes.pop(key, None)
 
     def expire(self, key: str) -> None:
         """Make a key disappear, as Redis does when its lifetime runs out."""

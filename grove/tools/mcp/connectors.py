@@ -53,6 +53,9 @@ CUT_NOTE = "[The result is longer; only the first part is shown.]"
 LEFT_OUT_NOTE = "[{kind} content left out]"
 EMPTY_RESULT = "(no result)"
 HIDDEN_KEY_ENDING = "_id"
+# Long values (an email, text added to a doc) are cut on the card: a Telegram message holds
+# 4096 characters, and a card can have two long values (old and new text).
+MAX_CARD_VALUE_LENGTH = 1500
 CALL_FAILED = "the {connector} connector did not answer: {error}"
 
 
@@ -255,8 +258,11 @@ class ConnectorHub:
             input_model=ConnectorInput,
             access=ToolAccess.READ if read_only else ToolAccess.WRITE,
             run=self._runner(connector, mcp_tool.name),
-            approval_summary=approval_summary(connector, mcp_tool.name),
+            approval_summary=approval_summary(
+                connector, mcp_tool.name, list(mcp_tool.input_schema.get("properties", {}))
+            ),
             parameters_schema=mcp_tool.input_schema,
+            connector=connector,
         )
 
     def _runner(self, connector: str, mcp_tool_name: str) -> ToolFunction:
@@ -269,8 +275,18 @@ class ConnectorHub:
         return run
 
 
-def approval_summary(connector: str, mcp_tool_name: str) -> Callable[[ConnectorInput], str]:
-    """How a call is shown on the owner's ✅/❌ card.
+def card_value(value: object) -> str:
+    """A value as shown on the ✅/❌ card, cut if it is very long."""
+    text = str(value).strip()
+    if len(text) <= MAX_CARD_VALUE_LENGTH:
+        return text
+    return f"{text[:MAX_CARD_VALUE_LENGTH]}… ({len(text)} characters in all)"
+
+
+def approval_summary(
+    connector: str, mcp_tool_name: str, field_order: list[str]
+) -> Callable[[ConnectorInput], str]:
+    """How a call is shown on the owner's ✅/❌ card, fields in the tool's own order.
 
     For example: "Google · calendar add event · title: Gym · day: 2026-12-14 · start time: 07:00".
     """
@@ -278,11 +294,15 @@ def approval_summary(connector: str, mcp_tool_name: str) -> Callable[[ConnectorI
 
     def summarize(tool_input: ConnectorInput) -> str:
         """Describe one call in a line."""
+        values = tool_input.model_dump()
+        # The tool's order (to, subject, body), not whatever order the model sent them in.
+        keys = [key for key in field_order if key in values]
+        keys += [key for key in values if key not in field_order]
         details = [
-            f"{key.replace('_', ' ')}: {value}"
-            for key, value in tool_input.model_dump().items()
+            f"{key.replace('_', ' ')}: {card_value(values[key])}"
+            for key in keys
             # IDs mean nothing to the owner; the title next to them says which item it is.
-            if value not in (None, "") and not key.endswith(HIDDEN_KEY_ENDING)
+            if values[key] not in (None, "") and not key.endswith(HIDDEN_KEY_ENDING)
         ]
         return " · ".join([connector.capitalize(), action, *details])
 

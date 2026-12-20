@@ -41,10 +41,15 @@ from grove.core.database import (
 )
 from grove.core.health import WorkerHeartbeat, create_redis_client
 from grove.core.logging import configure_logging, get_logger
-from grove.memory.conversations import ConversationStore
+from grove.memory.conversations import ConversationNotFoundError, ConversationStore
 from grove.memory.dates import describe_repeat
 from grove.memory.preferences import UserFile, about_me_for_prompt
-from grove.memory.schedules import ClaimedRun, ScheduleService, format_schedule
+from grove.memory.schedules import (
+    SCHEDULED_ACTION_PREFIX,
+    ClaimedRun,
+    ScheduleService,
+    format_schedule,
+)
 from grove.memory.todos import TodoService, format_todo
 from grove.models.config import TaskType, load_models_config
 from grove.models.providers import build_default_registry
@@ -78,7 +83,6 @@ Reminders and Grove's jobs today:
 {today}"""
 BRIEF_REQUEST = "Write my morning brief."
 # Saved in the chat as the owner's message, so the history shows why Grove spoke up.
-SCHEDULED_ACTION_PROMPT = "[Scheduled action, set up by me earlier, due now] {instruction}"
 REMINDER_TEXT = "⏰ Reminder: {title}"
 TODO_HINT = '\n\nReply "done" when it\'s finished, or /done {todo_id}.'
 REPEAT_HINT = "\n🔁 {repeat}. /drop s{schedule_id} to stop it."
@@ -172,7 +176,7 @@ async def record_result(services: WorkerServices, run: ClaimedRun, result: objec
     logger.error("schedule_run_failed", schedule_id=run.schedule.id, error=repr(result))
     await services.schedule_service.finish_run(run.run_id, RunStatus.FAILED, repr(result))
     if services.notifier is not None:
-        await deliver(services, RUN_FAILED_TEXT.format(title=run.schedule.title))
+        await deliver(services, RUN_FAILED_TEXT.format(title=run.schedule.title), run.schedule)
 
 
 async def fire(services: WorkerServices, schedule: Schedule) -> None:
@@ -185,7 +189,7 @@ async def fire(services: WorkerServices, schedule: Schedule) -> None:
     elif schedule.kind == ScheduleKind.BRIEF:
         await send_morning_brief(services)
     else:
-        await deliver(services, reminder_text(schedule))
+        await deliver(services, reminder_text(schedule), schedule)
 
 
 def reminder_text(schedule: Schedule) -> str:
@@ -200,18 +204,32 @@ def reminder_text(schedule: Schedule) -> str:
     return text
 
 
-async def deliver(services: WorkerServices, text: str) -> None:
-    """Send a message to the owner and add it to their Telegram conversation."""
+async def delivery_conversation(services: WorkerServices, schedule: Schedule | None) -> int:
+    """The chat a schedule's result goes to: the one it was set up in, else Telegram's latest."""
+    if schedule is not None and schedule.conversation_id is not None:
+        try:
+            conversation = await services.conversation_store.get_conversation(
+                schedule.conversation_id
+            )
+        except ConversationNotFoundError:
+            logger.info("schedule_chat_gone", schedule_id=schedule.id)
+        else:
+            return conversation.id
+    return await services.chat_service.continue_latest_conversation(Channel.TELEGRAM)
+
+
+async def deliver(services: WorkerServices, text: str, schedule: Schedule | None = None) -> None:
+    """Send a message to the owner on Telegram and add it to the schedule's chat."""
     await services.notifier.send(text)
-    conversation_id = await services.chat_service.continue_latest_conversation(Channel.TELEGRAM)
+    conversation_id = await delivery_conversation(services, schedule)
     await services.conversation_store.add_message(conversation_id, MessageRole.ASSISTANT, text)
 
 
 async def run_scheduled_action(services: WorkerServices, schedule: Schedule) -> None:
-    """Run the instruction through Grove's agent, as a message in the owner's chat."""
+    """Run the instruction in the chat it was set up in; the reply also goes to Telegram."""
     chat_service = services.chat_service
-    conversation_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
-    prompt = SCHEDULED_ACTION_PROMPT.format(instruction=schedule.instruction)
+    conversation_id = await delivery_conversation(services, schedule)
+    prompt = f"{SCHEDULED_ACTION_PREFIX}{schedule.instruction}"
     reply = await chat_service.reply(conversation_id, prompt)
     await services.notifier.send_reply(reply)
     # Memory extraction runs in the background; let it finish before the job ends.

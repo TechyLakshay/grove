@@ -41,8 +41,9 @@ from pydantic import BaseModel
 from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
-from grove.models.router import ChatTurn, ModelRouter
+from grove.models.router import ChatModel, ChatTurn, ModelRouter
 from grove.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
+from grove.tools.selection import LOAD_TOOLS_NAME, ToolSelector
 
 logger = get_logger(__name__)
 
@@ -65,11 +66,21 @@ LANGCHAIN_MESSAGE_TYPES: dict[MessageRole, type[BaseMessage]] = {
 }
 
 
-class AgentState(TypedDict):
-    """What the graph passes between steps: the conversation so far."""
+def add_groups(current: list[str] | None, new: list[str] | None) -> list[str] | None:
+    """Merge tool groups added by a step into the run's groups (None means every tool)."""
+    if current is None or new is None:
+        return None if current is None else current
+    return sorted({*current, *new})
+
+
+class AgentState(TypedDict, total=False):
+    """What the graph passes between steps: the conversation so far, and its tool groups."""
 
     # add_messages appends what a step returns instead of replacing the whole list.
     messages: Annotated[list[AnyMessage], add_messages]
+    # The optional tool groups the model gets (besides core); load_tools adds to them.
+    # Missing (a run saved before groups existed) means every tool, as before.
+    tool_groups: Annotated[list[str] | None, add_groups]
 
 
 class PendingAction(BaseModel):
@@ -98,6 +109,24 @@ async def open_checkpointer(database_url: str) -> AsyncIterator[AsyncPostgresSav
         yield checkpointer
 
 
+def without_titles(schema: object) -> object:
+    """A JSON Schema without its "title" entries, which Pydantic adds to every field.
+
+    The model reads field names and descriptions; titles like "Due Text" only repeat the
+    name, and with dozens of tools they cost hundreds of tokens on every call.
+    """
+    if isinstance(schema, dict):
+        return {
+            key: without_titles(value)
+            for key, value in schema.items()
+            # A property that is itself called "title" (e.g. an event's title) stays.
+            if not (key == "title" and isinstance(value, str))
+        }
+    if isinstance(schema, list):
+        return [without_titles(item) for item in schema]
+    return schema
+
+
 def tool_schema(tool: Tool) -> dict[str, object]:
     """Describe a tool in the function-calling format every provider understands."""
     return {
@@ -105,7 +134,7 @@ def tool_schema(tool: Tool) -> dict[str, object]:
         "function": {
             "name": tool.name,
             "description": tool.description,
-            "parameters": tool.parameters(),
+            "parameters": without_titles(tool.parameters()),
         },
     }
 
@@ -163,9 +192,17 @@ class AgentRunner:
     ) -> None:
         """Build the graph once, with the chat model able to call every registered tool."""
         self._tool_registry = tool_registry
-        schemas = [tool_schema(tool) for tool in tool_registry.tools()]
-        self._model = model_router.get_model_with_tools(TaskType.CHAT, schemas)
+        self._checkpointer = checkpointer
+        self._model_router = model_router
+        self._selector = ToolSelector(tool_registry.tools())
+        # One model per set of tools, built the first time that set is needed.
+        self._models: dict[tuple[str, ...], ChatModel] = {}
         self._graph = self._build_graph(checkpointer)
+
+    async def forget_runs(self, run_ids: Sequence[str]) -> None:
+        """Delete the saved state of finished runs (e.g. when their chat is deleted)."""
+        for run_id in run_ids:
+            await self._checkpointer.adelete_thread(run_id)
 
     def _build_graph(self, checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
         """Wire the two steps into a loop."""
@@ -185,8 +222,14 @@ class AgentRunner:
         `conversation_key` lets tools keep state (e.g. a browser tab) across its messages.
         """
         # Sizes and counts only: message text is the owner's personal data, so it is not logged.
-        logger.info("agent_run_started", run_id=run_id, prompt_messages=len(turns))
-        start_state = {"messages": [to_langchain_message(turn) for turn in turns]}
+        groups = self._selector.pick(turns)
+        logger.info(
+            "agent_run_started", run_id=run_id, prompt_messages=len(turns), tool_groups=groups
+        )
+        start_state: AgentState = {
+            "messages": [to_langchain_message(turn) for turn in turns],
+            "tool_groups": groups,
+        }
         async for text in self._run(run_config(run_id, conversation_key), start_state):
             yield text
 
@@ -280,7 +323,8 @@ class AgentRunner:
     ) -> dict[str, list[AnyMessage]]:
         """Ask the model for its next move: an answer, or tools to call."""
         started = time.perf_counter()
-        reply = await self._model.ainvoke(state["messages"])
+        tools = self._selector.tools_for(state.get("tool_groups"))
+        reply = await self._model_with(tools).ainvoke(state["messages"])
         # Token counts are logged now, so cost tracking can later be added from them.
         usage = reply.usage_metadata or {}
         logger.info(
@@ -290,15 +334,22 @@ class AgentRunner:
             model=reply.response_metadata.get("model_name", UNKNOWN_MODEL),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
+            tools_sent=len(tools),
             tools_requested=[call["name"] for call in reply.tool_calls],
             invalid_tool_calls=len(reply.invalid_tool_calls),
             duration_ms=elapsed_ms(started),
         )
         return {"messages": [reply]}
 
-    async def _run_tools(
-        self, state: AgentState, config: RunnableConfig
-    ) -> dict[str, list[AnyMessage]]:
+    def _model_with(self, tools: Sequence[Tool]) -> ChatModel:
+        """The chat model with exactly these tools, reused for the same set."""
+        key = tuple(tool.name for tool in tools)
+        if key not in self._models:
+            schemas = [tool_schema(tool) for tool in tools]
+            self._models[key] = self._model_router.get_model_with_tools(TaskType.CHAT, schemas)
+        return self._models[key]
+
+    async def _run_tools(self, state: AgentState, config: RunnableConfig) -> AgentState:
         """Get the owner's decision on every write call, then run the tools."""
         last_message = state["messages"][-1]
         run_id = config["configurable"]["thread_id"]
@@ -321,7 +372,18 @@ class AgentRunner:
             results.append(
                 ToolMessage(content=result.output, tool_call_id=call["id"], status=status)
             )
-        return {"messages": results}
+        return {"messages": results, "tool_groups": self._loaded_groups(last_message.tool_calls)}
+
+    def _loaded_groups(self, tool_calls: Sequence[ToolCall]) -> list[str]:
+        """The groups this step's load_tools calls asked for (the next model call gets them)."""
+        asked = [
+            name
+            for call in tool_calls
+            if call["name"] == LOAD_TOOLS_NAME
+            for name in call["args"].get("groups", [])
+            if isinstance(name, str)
+        ]
+        return self._selector.known(asked)
 
     def _ask_owner(self, tool_calls: Sequence[ToolCall]) -> dict[str, bool]:
         """Pause for each write call in turn; return {tool call ID: approved?}."""

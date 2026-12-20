@@ -1,0 +1,39 @@
+.schedule-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+
+.schedule-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 20px;
+}
+
+.schedule-stat__label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.schedule-stat__value {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.schedule-stat__note {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.schedule-stat__note--ok {
+  color: var(--ok-text);
+}
+
+.t .schedule-name {
+  font-weight: 600;
+}
+
+.t .schedule-when {
+  color: var(--text-2);
+}

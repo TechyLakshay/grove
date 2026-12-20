@@ -1,0 +1,99 @@
+.security-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  border-radius: 18px;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.security-banner svg {
+  flex: none;
+}
+
+.connector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.connector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.app-tile {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 12px;
+  color: #ffffff;
+  font-size: 17px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.connector-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+}
+
+.connector-card__top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.connector-card__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.connector-card__name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.connector-card__state {
+  margin-top: 4px;
+}
+
+.connector-card__description {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.connector-card__line {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.connector-card__key {
+  color: var(--muted);
+}
+
+.connector-card__step {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.connector-soon {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+}

@@ -247,6 +247,13 @@ class UserFile:
         text = await asyncio.to_thread(self.path.read_text, encoding="utf-8")
         return parse_user_file(text)
 
+    async def set_about_me(self, about_me: str) -> PreferenceProfile:
+        """Replace the owner's own "About me" text (only the owner does this, e.g. on the web)."""
+        async with self._write_lock:
+            profile = (await self.load()).model_copy(update={"about_me": about_me.strip()})
+            await asyncio.to_thread(write_atomically, self.path, render_user_file(profile))
+            return profile
+
     async def upsert(self, preference: Preference) -> None:
         """Save a new or changed preference."""
         async with self._write_lock:

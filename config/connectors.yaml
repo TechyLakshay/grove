@@ -17,17 +17,19 @@ connectors:
     args: ["-m", "grove.tools.mcp.calculator_server"]
     read_only_tools: [calculate]
 
-  # Your Google Calendar: reading is free; adding, moving or cancelling an event asks you
-  # ✅/❌ first (those tools are not in read_only_tools). Gmail, Drive and Sheets come later.
+  # Your Google Calendar, Docs and Gmail: reading is free. Adding, moving or cancelling an
+  # event, creating, editing or deleting a doc, and saving a draft or sending an email asks you
+  # ✅/❌ first (those tools are not in read_only_tools). Deleted docs go to Drive's trash.
+  # TIMEZONE (from .env) shows email times in your timezone. Sheets come later.
   # Set it up once with docs/google-setup.md, then switch `enabled` to true.
   # --folder must match GROVE_DATA_PATH (default grove_data) + /connectors.
   google:
-    description: Your Google Calendar (read; add, move, cancel with approval).
+    description: Your Google Calendar, Docs and Gmail (read freely; changes with approval).
     enabled: true
     command: python
     args: ["-m", "grove.tools.mcp.google_server", "--folder", "grove_data/connectors"]
-    env_vars: [CONNECTOR_SECRET_KEY]
-    read_only_tools: [calendar_events]
+    env_vars: [CONNECTOR_SECRET_KEY, TIMEZONE]
+    read_only_tools: [calendar_events, docs_search, docs_read, gmail_search, gmail_read]
 
   # Example of a remote server (not ready yet: needs login support, step 2 of the plan).
   # github:
