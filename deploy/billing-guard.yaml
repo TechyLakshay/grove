@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Grove billing guard. A monthly AWS budget that emails you at 50% and 80% of the limit, and
+  automatically STOPS the Grove EC2 server when actual spend reaches the stop threshold.
+  Needed only on an AWS Paid plan (the Free plan never charges you). See docs/deploy.md.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Where budget alerts go.
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+    Description: The Grove server to stop (EC2 console, Instances, Instance ID, e.g. i-0abc...).
+  MonthlyLimitUsd:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    Description: Monthly spend limit in US dollars.
+  StopAtPercent:
+    Type: Number
+    Default: 100
+    MinValue: 1
+    MaxValue: 1000
+    Description: Stop the server when actual spend reaches this percent of the limit.
+
+Resources:
+  GroveBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: grove-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyLimitUsd
+          Unit: USD
+        # Count usage before credits, so the budget shows what Grove really costs. With
+        # credits included, spend reads $0 until the credits are gone and nothing ever fires.
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: PERCENTAGE
+            Threshold: 50
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: PERCENTAGE
+            Threshold: 80
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: PERCENTAGE
+            Threshold: 100
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+  # The role AWS Budgets uses to stop the server. AWS's managed policy allows only starting and
+  # stopping EC2/RDS instances through Systems Manager, nothing else.
+  BudgetActionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: budgets.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSBudgetsActions_RolePolicyForResourceAdministrationWithSSM
+
+  StopGroveServer:
+    Type: AWS::Budgets::BudgetsAction
+    Properties:
+      BudgetName: !Ref GroveBudget
+      ActionType: RUN_SSM_DOCUMENTS
+      ApprovalModel: AUTOMATIC
+      NotificationType: ACTUAL
+      ActionThreshold:
+        Type: PERCENTAGE
+        Value: !Ref StopAtPercent
+      ExecutionRoleArn: !GetAtt BudgetActionRole.Arn
+      Definition:
+        SsmActionDefinition:
+          Subtype: STOP_EC2_INSTANCES
+          Region: !Ref AWS::Region
+          InstanceIds:
+            - !Ref InstanceId
+      Subscribers:
+        - Type: EMAIL
+          Address: !Ref AlertEmail
+
+Outputs:
+  BudgetName:
+    Value: !Ref GroveBudget
+  StopActionId:
+    Value: !GetAtt StopGroveServer.ActionId

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from googleapiclient.discovery import Resource
 from mcp.server.mcpserver import MCPServer
-from pydantic import Field
+from pydantic import Field, WithJsonSchema
 
 from grove.tools.mcp.google_common import (
     CHANGES,
@@ -28,6 +28,8 @@ MAX_DAYS = 31
 MAX_EVENTS = 50
 # Holidays and shared calendars are useful; dozens of them only fill the prompt.
 MAX_CALENDARS = 10
+# 24-hour clock time, "00:00" to "23:59".
+CLOCK_TIME_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d$"
 MAX_DETAILS_LENGTH = 200
 MAX_TITLE_LENGTH = 200
 DEFAULT_DURATION_MINUTES = 60
@@ -73,8 +75,11 @@ CANCEL_EVENT_DESCRIPTION = (
 
 StartDate = Annotated[date, Field(description="First day, as YYYY-MM-DD.")]
 EventDay = Annotated[date, Field(description="The day, as YYYY-MM-DD.")]
+# Sent to the model as plain "HH:MM" text, not JSON Schema's "time" format: that format means
+# HH:MM:SS, and Groq rejects a tool call that sends "22:00" before Grove ever sees it.
+ClockTime = Annotated[time, WithJsonSchema({"type": "string", "pattern": CLOCK_TIME_PATTERN})]
 StartTime = Annotated[
-    time | None, Field(description="Start time as HH:MM (24-hour); empty = all day.")
+    ClockTime | None, Field(description="Start time as HH:MM (24-hour); empty = all day.")
 ]
 EventTitle = Annotated[str, Field(min_length=1, max_length=MAX_TITLE_LENGTH)]
 EventId = Annotated[str, Field(min_length=1, description="The event_id from the calendar.")]

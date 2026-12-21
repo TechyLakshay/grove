@@ -1,5 +1,6 @@
 """Tests for the Google connector: Calendar (read, add, move, cancel), login and all tools."""
 
+import re
 from datetime import date, time
 from pathlib import Path
 from typing import Any
@@ -323,6 +324,22 @@ async def test_reading_is_free_and_every_change_needs_approval(
         == "Google · calendar add event · title: Gym with Rahul · day: 2026-12-14 · "
         "start time: 07:00"
     )
+
+
+async def test_start_time_is_sent_to_the_model_as_hh_mm_text() -> None:
+    """Groq checks tool calls against JSON Schema: "time" format would reject "22:00"."""
+    server = create_server(lambda _for_changes: Calendar(FakeCalendarService()), no_docs, no_gmail)
+    async with ConnectorHub(ConnectorsConfig(), {}) as hub:
+        await hub.add("google", GOOGLE_CONFIG, server)
+        schemas = {tool.name: tool.parameters_schema for tool in hub.tools()}
+
+    for name in ("google_calendar_add_event", "google_calendar_move_event"):
+        start_time = schemas[name]["properties"]["start_time"]
+        assert '"format"' not in str(start_time).replace("'", '"')
+        clock = next(option for option in start_time["anyOf"] if option["type"] == "string")
+        assert re.fullmatch(clock["pattern"], "22:00")
+        assert not re.fullmatch(clock["pattern"], "24:00")
+        assert not re.fullmatch(clock["pattern"], "10pm")
 
 
 async def test_problems_reach_grove_with_what_to_do() -> None:

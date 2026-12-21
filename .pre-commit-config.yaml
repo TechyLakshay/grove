@@ -5,6 +5,8 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
+        # CloudFormation's !Ref / !GetAtt tags are not plain YAML; cfn-lint checks that file.
+        exclude: ^deploy/billing-guard\.yaml$
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files
