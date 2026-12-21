@@ -219,8 +219,8 @@ safe to leave running.
 
 ### Shipping updates
 - [x] 6.11 GitHub Actions: ruff + tests on every push; on `main`, build the image and push it to GitHub Container Registry (`ghcr.io/<owner>/grove:latest` and `:sha-<commit>`); pull requests only build it
-- [ ] 6.12 Deploy script: back up, `docker compose pull && docker compose up -d`, check `/health`, and roll back to the previous image if it fails
-- [ ] 6.13 `docs/deploy.md`: setting up a new server from zero, updating, restoring a backup, rotating API keys
+- [ ] 6.12 Deploy script: back up, `docker compose pull && docker compose up -d`, check `/health`, and roll back to the previous image if it fails First version: `deploy/update.sh` (back up, `git pull`, rebuild, wait for `/health`); no automatic rollback yet.
+- [x] 6.13 `docs/deploy.md`: setting up a new server from zero, updating, restoring a backup, rotating API keys Written for AWS EC2 (Free plan, t3.small, Tailscale, no open ports) with `deploy/setup-server.sh` and the `deploy/billing-guard.yaml` budget that stops the server. Key rotation not covered yet.
 
 **Done when:** the laptop is off, a reminder still arrives on time, the morning brief comes at 8:00,
 and Grove comes back by itself after the server reboots.
