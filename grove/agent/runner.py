@@ -42,6 +42,7 @@ from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
 from grove.models.router import ChatModel, ChatTurn, ModelRouter
+from grove.models.tracing import Tracer
 from grove.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
 from grove.tools.selection import LOAD_TOOLS_NAME, ToolSelector
 
@@ -59,6 +60,10 @@ INVALID_CALL_FEEDBACK = "Error: your call to {name} was not valid JSON ({error})
 PARAGRAPH_BREAK = "\n\n"
 MILLISECONDS_PER_SECOND = 1000
 UNKNOWN_MODEL = "unknown"
+# Schema keys the model doesn't need (see compact_schema).
+SCHEMA_KEYS_TO_DROP = frozenset({"minLength", "maxLength", "minItems", "maxItems"})
+NULL_OPTION = {"type": "null"}
+NULLABLE_OPTION_COUNT = 2
 LANGCHAIN_MESSAGE_TYPES: dict[MessageRole, type[BaseMessage]] = {
     MessageRole.SYSTEM: SystemMessage,
     MessageRole.USER: HumanMessage,
@@ -81,6 +86,14 @@ class AgentState(TypedDict, total=False):
     # The optional tool groups the model gets (besides core); load_tools adds to them.
     # Missing (a run saved before groups existed) means every tool, as before.
     tool_groups: Annotated[list[str] | None, add_groups]
+
+
+class RunUsage(BaseModel):
+    """How much one run cost: model calls and tokens, summed over its steps."""
+
+    model_calls: int
+    input_tokens: int
+    output_tokens: int
 
 
 class PendingAction(BaseModel):
@@ -109,22 +122,47 @@ async def open_checkpointer(database_url: str) -> AsyncIterator[AsyncPostgresSav
         yield checkpointer
 
 
-def without_titles(schema: object) -> object:
-    """A JSON Schema without its "title" entries, which Pydantic adds to every field.
+def compact_schema(schema: object) -> object:
+    """A tool's JSON Schema with only what the model needs to call it right.
 
-    The model reads field names and descriptions; titles like "Due Text" only repeat the
-    name, and with dozens of tools they cost hundreds of tokens on every call.
+    Every tool's schema is sent on every model call, so leftovers cost tokens each time:
+    Pydantic's "title" entries only repeat the field names, and length limits and
+    `default: null` don't change what the model writes. Grove still checks the limits
+    itself when a tool is called, and tells the model if a value is too long.
     """
-    if isinstance(schema, dict):
-        return {
-            key: without_titles(value)
-            for key, value in schema.items()
-            # A property that is itself called "title" (e.g. an event's title) stays.
-            if not (key == "title" and isinstance(value, str))
-        }
     if isinstance(schema, list):
-        return [without_titles(item) for item in schema]
-    return schema
+        return [compact_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    schema = without_null_option(schema)
+    return {
+        key: compact_schema(value)
+        for key, value in schema.items()
+        if key not in SCHEMA_KEYS_TO_DROP
+        and not (key == "default" and value is None)
+        # A property that is itself called "title" (e.g. an event's title) stays.
+        and not (key == "title" and isinstance(value, str))
+    }
+
+
+def without_null_option(schema: dict[str, Any]) -> dict[str, Any]:
+    """`anyOf: [X, null]` (Pydantic's optional field) as just X: not being required says it."""
+    options = schema.get("anyOf")
+    if not isinstance(options, list) or len(options) != NULLABLE_OPTION_COUNT:
+        return schema
+    others = [option for option in options if option != NULL_OPTION]
+    if len(others) != 1:
+        return schema
+    rest = {key: value for key, value in schema.items() if key != "anyOf"}
+    return {**others[0], **rest}
+
+
+def tool_parameters(tool: Tool) -> object:
+    """A tool's compact input schema, without the top-level description (a code docstring)."""
+    parameters = compact_schema(tool.parameters())
+    if isinstance(parameters, dict):
+        parameters.pop("description", None)
+    return parameters
 
 
 def tool_schema(tool: Tool) -> dict[str, object]:
@@ -134,7 +172,7 @@ def tool_schema(tool: Tool) -> dict[str, object]:
         "function": {
             "name": tool.name,
             "description": tool.description,
-            "parameters": without_titles(tool.parameters()),
+            "parameters": tool_parameters(tool),
         },
     }
 
@@ -189,11 +227,16 @@ class AgentRunner:
         model_router: ModelRouter,
         tool_registry: ToolRegistry,
         checkpointer: BaseCheckpointSaver,
+        tracer: Tracer | None = None,
     ) -> None:
-        """Build the graph once, with the chat model able to call every registered tool."""
+        """Build the graph once, with the chat model able to call every registered tool.
+
+        With a `tracer`, every run is also sent to Langfuse (grove/models/tracing.py).
+        """
         self._tool_registry = tool_registry
         self._checkpointer = checkpointer
         self._model_router = model_router
+        self._tracer = tracer or Tracer()
         self._selector = ToolSelector(tool_registry.tools())
         # One model per set of tools, built the first time that set is needed.
         self._models: dict[tuple[str, ...], ChatModel] = {}
@@ -230,7 +273,7 @@ class AgentRunner:
             "messages": [to_langchain_message(turn) for turn in turns],
             "tool_groups": groups,
         }
-        async for text in self._run(run_config(run_id, conversation_key), start_state):
+        async for text in self._run(self._traced_config(run_id, conversation_key), start_state):
             yield text
 
     async def resume_reply(
@@ -239,8 +282,13 @@ class AgentRunner:
         """Continue a paused run with the owner's decision, and yield the rest of the reply."""
         logger.info("agent_run_resumed", run_id=run_id, approved=approved)
         resume = Command(resume={"approved": approved})
-        async for text in self._run(run_config(run_id, conversation_key), resume):
+        async for text in self._run(self._traced_config(run_id, conversation_key), resume):
             yield text
+
+    def _traced_config(self, run_id: str, conversation_key: str | None) -> RunnableConfig:
+        """The run's settings, plus Langfuse's when tracing is on (one session per chat)."""
+        tracing = self._tracer.run_config(run_id, session_id=conversation_key)
+        return {**run_config(run_id, conversation_key), **tracing}
 
     async def pending_actions(self, run_id: str) -> list[PendingAction]:
         """The write actions a paused run is waiting on; empty if the run is not paused."""
@@ -248,6 +296,21 @@ class AgentRunner:
         return [
             PendingAction(interrupt_id=pause.id, **pause.value) for pause in saved_state.interrupts
         ]
+
+    async def run_usage(self, run_id: str) -> RunUsage:
+        """The model calls and tokens of a run's latest request, from its saved state."""
+        saved_state = await self._graph.aget_state(run_config(run_id))
+        replies = [
+            message
+            for message in messages_since_request(saved_state.values.get("messages", []))
+            if isinstance(message, AIMessage)
+        ]
+        usages = [reply.usage_metadata or {} for reply in replies]
+        return RunUsage(
+            model_calls=len(replies),
+            input_tokens=sum(usage.get("input_tokens", 0) for usage in usages),
+            output_tokens=sum(usage.get("output_tokens", 0) for usage in usages),
+        )
 
     async def preview_action(
         self, run_id: str, action: PendingAction, conversation_key: str | None = None

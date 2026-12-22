@@ -114,6 +114,14 @@ ALL_ADAPTERS: list[ProviderAdapter] = [
         supports_embeddings=False,
     ),
     ProviderAdapter(
+        # NVIDIA's hosted models at build.nvidia.com (key starts with "nvapi-").
+        name="nvidia",
+        langchain_provider="nvidia",
+        package_name="langchain-nvidia-ai-endpoints",
+        api_key_env_var="NVIDIA_API_KEY",
+        supports_embeddings=False,
+    ),
+    ProviderAdapter(
         name="ollama",
         langchain_provider="ollama",
         package_name="langchain-ollama",

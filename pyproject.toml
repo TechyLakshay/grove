@@ -64,8 +64,16 @@ google = [
 ollama = [
     "langchain-ollama>=1.1.0",
 ]
+# NVIDIA's hosted models (build.nvidia.com), e.g. Nemotron. Free key with rate limits.
+nvidia = [
+    "langchain-nvidia-ai-endpoints>=1.5.0",
+]
+# Langfuse: traces of each agent run (docs/tracing.md). Off unless its keys are in .env.
+tracing = [
+    "langfuse>=5.3.0",
+]
 all = [
-    "grove-agent[openai,anthropic,groq,google,ollama]",
+    "grove-agent[openai,anthropic,groq,google,ollama,nvidia,tracing]",
 ]
 
 [build-system]
@@ -118,4 +126,8 @@ testpaths = ["tests"]
 # Async test functions run without needing a decorator on each one.
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra --strict-markers"
+# Evals call the real model (they cost tokens), so they only run when asked: pytest -m eval
+addopts = "-ra --strict-markers -m 'not eval'"
+markers = [
+    "eval: runs Grove's eval tasks with the real model (tests/evals/); run with -m eval",
+]

@@ -156,7 +156,7 @@ async def test_connector_tools_need_approval_unless_listed_as_read_only() -> Non
     by_name = {tool.name: tool for tool in tools}
     assert by_name["notebook_read_lines"].access == ToolAccess.READ
     assert by_name["notebook_add_line"].access == ToolAccess.WRITE
-    assert by_name["notebook_add_line"].description == "(notebook connector) Save a line."
+    assert by_name["notebook_add_line"].description == "Save a line."
     schema = tool_schema(by_name["notebook_add_line"])["function"]["parameters"]
     assert schema["required"] == ["text"]
 

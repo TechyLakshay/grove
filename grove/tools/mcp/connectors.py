@@ -254,7 +254,8 @@ class ConnectorHub:
         description = mcp_tool.description or mcp_tool.title or mcp_tool.name
         return Tool(
             name=grove_tool_name(connector, mcp_tool.name),
-            description=f"({connector} connector) {description}"[:MAX_DESCRIPTION_LENGTH],
+            # The tool name already starts with the connector's name, so it isn't repeated.
+            description=description[:MAX_DESCRIPTION_LENGTH],
             input_model=ConnectorInput,
             access=ToolAccess.READ if read_only else ToolAccess.WRITE,
             run=self._runner(connector, mcp_tool.name),

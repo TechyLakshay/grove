@@ -31,6 +31,17 @@ connectors:
     env_vars: [CONNECTOR_SECRET_KEY, TIMEZONE]
     read_only_tools: [calendar_events, docs_search, docs_read, gmail_search, gmail_read]
 
+  # Your Slack, as you: reading and searching is free. Sending, editing, deleting a message and
+  # adding a reaction ask you ✅/❌ first. Set it up once with docs/slack-setup.md (a Slack app
+  # and SLACK_USER_TOKEN in .env), then switch `enabled` to true.
+  slack:
+    description: Your Slack (read and search freely; send, edit, delete, react with approval).
+    enabled: false
+    command: python
+    args: ["-m", "grove.tools.mcp.slack_server"]
+    env_vars: [SLACK_USER_TOKEN, TIMEZONE]
+    read_only_tools: [channels, read, search]
+
   # Example of a remote server (not ready yet: needs login support, step 2 of the plan).
   # github:
   #   description: Read repositories, issues and pull requests.

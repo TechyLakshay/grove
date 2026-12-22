@@ -48,17 +48,14 @@ DROP_TODO_DESCRIPTION = (
     "one call."
 )
 SET_REMINDER_DESCRIPTION = (
-    "Remind the owner at a time: they get '⏰ Reminder: ...' on Telegram. Use it when they ask "
-    "to be reminded. For repeating reminders ('every day at 8', 'every Monday 9am', 'every 2 "
-    "hours'), set repeat. Tell them the exact time it was set for. Only use a time the owner "
-    "said; if they didn't say when, ask them first, never pick one."
+    "Remind the owner to do something at a time, once or repeating. Tell them the exact time "
+    "it was set for. Only use a time the owner said; if they didn't say when, ask first."
 )
 SCHEDULE_ACTION_DESCRIPTION = (
-    "Schedule something for Grove to DO at a time, once or repeating: 'send me a joke at 5:19', "
-    "'every day at 7am tell me the weather in Mohali', 'weekdays 10pm summarise AI news'. At "
-    "that time Grove carries out the instruction with its tools and sends the result. Use "
-    "set_reminder instead when the owner only wants to be reminded to do something themselves. "
-    "Only use a time the owner said; if they didn't say when, ask them first, never pick one."
+    "Schedule something for Grove to DO at a time, once or repeating ('every day at 7am tell "
+    "me the weather'): Grove then carries out the instruction and sends the result. For the "
+    "owner doing something themselves, use set_reminder. Only use a time the owner said; if "
+    "they didn't say when, ask first."
 )
 MOVE_SCHEDULE_DESCRIPTION = (
     "Change the time of reminders, scheduled jobs, or the morning brief, by their numbers (e.g. "
@@ -68,13 +65,9 @@ MOVE_SCHEDULE_DESCRIPTION = (
 CANCEL_SCHEDULE_DESCRIPTION = (
     "Stop reminders, scheduled jobs, or the morning brief, by their numbers, in one call."
 )
-WHEN_DESCRIPTION = (
-    "When, copied from the owner's own words, e.g. 'today 6 pm', 'kal subah 7 baje', '8am'. "
-    "If their messages give no time at all, do not call this tool: ask them when first."
-)
+WHEN_DESCRIPTION = "When, in the owner's own words, e.g. 'today 6 pm', 'kal subah 7 baje'."
 REPEAT_DESCRIPTION = (
-    "Only for repeating: 'daily', 'weekdays', 'weekends', 'weekly', days like 'mon, thu', or "
-    "'every 2 hours'. Leave empty for once."
+    "Only if repeating: 'daily', 'weekdays', 'weekly', 'mon, thu', 'every 2 hours'."
 )
 TIME_HELP = (
     " Ask the owner for a clear time, like 'today 6 pm', 'in 30 minutes', or 'every day 8am'."
@@ -135,10 +128,7 @@ class ScheduleActionInput(BaseModel):
     instruction: str = Field(
         min_length=1,
         max_length=MAX_INSTRUCTION_LENGTH,
-        description=(
-            "What Grove should do at that time, as an instruction to Grove, "
-            "e.g. 'tell the owner a fresh joke'."
-        ),
+        description="What Grove should do then, e.g. 'tell the owner a fresh joke'.",
     )
     when: str = Field(min_length=1, max_length=MAX_DUE_LENGTH, description=WHEN_DESCRIPTION)
     repeat: str | None = Field(

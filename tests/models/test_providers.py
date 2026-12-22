@@ -92,10 +92,17 @@ def test_unknown_provider_error_lists_known_providers() -> None:
 
 
 def test_default_registry_contains_all_built_in_providers() -> None:
-    """The default registry knows the five built-in providers."""
+    """The default registry knows the six built-in providers."""
     registry = build_default_registry()
 
-    assert registry.provider_names() == ["anthropic", "google", "groq", "ollama", "openai"]
+    assert registry.provider_names() == [
+        "anthropic",
+        "google",
+        "groq",
+        "nvidia",
+        "ollama",
+        "openai",
+    ]
 
 
 def test_embedding_support_matches_providers() -> None:

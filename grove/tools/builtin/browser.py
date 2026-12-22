@@ -41,7 +41,11 @@ SIGNED_IN_NOTE = (
 BROWSER_OPEN_DESCRIPTION = (
     "Open a web page in your own browser tab, to look at it and then click or type in it. "
     "Returns the page's visible text and a numbered list of its links, buttons, and fields. "
-    "Use browse_page instead when you only need to read a page."
+    "Use browse_page instead when you only need to read a page. Then use browser_click / "
+    "browser_type with element numbers from the latest list, one action at a time; read links "
+    "and prices from the list instead of clicking each item. Never pay, order, or enter "
+    "passwords, card details or OTPs: stop at the cart or checkout and tell the owner it is "
+    "ready for them. The tab stays open across this conversation."
 )
 BROWSER_CLICK_DESCRIPTION = (
     "Click a link or button on the page open in your browser tab, by its number from the "
