@@ -41,6 +41,7 @@ APP_NAMES = (
     ("google_gmail_", "Gmail"),
     ("google_calendar_", "Google Calendar"),
     ("google_docs_", "Google Docs"),
+    ("slack_", "Slack"),
     ("calculator_", "Calculator"),
     ("browser_", "Browser"),
     ("web_", "Web search"),

@@ -11,6 +11,7 @@ import './ConnectorsPage.css';
 // A letter tile per app (never another company's logo).
 const TILES: Record<string, { letter: string; colour: string }> = {
   google: { letter: 'G', colour: '#3A6FD8' },
+  slack: { letter: 'S', colour: '#B0346F' },
   calculator: { letter: '=', colour: '#4E5A55' },
   web_search: { letter: 'W', colour: '#14805E' },
   browser: { letter: 'B', colour: '#6A55D8' },

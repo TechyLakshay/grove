@@ -48,6 +48,8 @@ TOOLS = [
     tool("google_calendar_events", "google"),
     tool("google_docs_read", "google"),
     tool("calculator_calculate", "calculator"),
+    tool("slack_read", "slack"),
+    tool("slack_send", "slack"),
     tool("github_list_issues", "github"),
 ]
 
@@ -74,6 +76,7 @@ def test_tools_are_grouped_by_app_and_new_connectors_get_their_own_group(
     assert groups["gmail"] == ["google_gmail_search", "google_gmail_send"]
     assert groups["manage"] == ["cancel_schedule", "move_todo"]
     assert groups["github"] == ["github_list_issues"]
+    assert groups["slack"] == ["slack_read", "slack_send"]
     assert LOAD_TOOLS_NAME not in [name for group in groups.values() for name in group]
 
 
@@ -90,6 +93,9 @@ def test_tools_are_grouped_by_app_and_new_connectors_get_their_own_group(
         ("what is 120*4", ["calculator"]),
         ("cancel the 5 pm reminder", ["calendar", "manage"]),
         ("show my github issues", ["github"]),
+        ("anything new on slack?", ["slack"]),
+        ("reply in the design channel thread", ["gmail", "slack"]),
+        ("DM Rahul that I am late", ["slack"]),
     ],
 )
 def test_groups_are_picked_from_the_words_of_the_message(

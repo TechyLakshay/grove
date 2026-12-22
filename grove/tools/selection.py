@@ -99,6 +99,22 @@ GROUP_RULES = (
         ),
     ),
     GroupRule(
+        name="slack",
+        description="the owner's Slack: channels, DMs, read, search, send, react",
+        prefixes=("slack_",),
+        keywords=words(
+            "slack",
+            r"channels?",
+            r"dms?",
+            r"direct messages?",
+            "thread",
+            r"workspace",
+            r"ping(?:ed)?",
+            r"react(?:ion)?",
+            r"post(?:ed)? (?:in|on|to)",
+        ),
+    ),
+    GroupRule(
         name="calendar",
         description="the owner's Google Calendar: events, free time; add, move, cancel",
         prefixes=("google_calendar_",),
