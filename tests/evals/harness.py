@@ -216,7 +216,13 @@ class EvalGrove:
             ToolCallRecord(tool=action.tool_name, arguments=action.arguments)
             for action in await self._runner.pending_actions(run_id)
         ]
-        return Outcome(reply=reply, ran=await self._calls_that_ran(run_id), waiting=waiting)
+        usage = await self._runner.run_usage(run_id)
+        return Outcome(
+            reply=reply,
+            ran=await self._calls_that_ran(run_id),
+            waiting=waiting,
+            **usage.model_dump(),
+        )
 
     async def _prompt(self, owner_id: int, message: str) -> list[ChatTurn]:
         """The prompt Grove's chat would build: identity, rules, owner, to-dos, the message."""

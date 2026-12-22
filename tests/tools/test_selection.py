@@ -86,6 +86,7 @@ def test_tools_are_grouped_by_app_and_new_connectors_get_their_own_group(
         ("hi", []),
         ("add a to-do: buy milk", []),
         ("any unread mail?", ["gmail"]),
+        ("how much is my power bill?", ["gmail"]),
         ("what's on my calendar tomorrow?", ["calendar"]),
         ("summarise my journal doc", ["docs"]),
         ("open amazon.in and find a kettle", ["browser"]),
@@ -138,9 +139,27 @@ async def test_load_tools_lists_groups_and_says_what_it_loaded(selector: ToolSel
 
 
 def test_grove_own_instructions_never_pick_apps(selector: ToolSelector) -> None:
-    """The system turn mentions every app; only the owner's and Grove's words count."""
+    """The system turn mentions every app; only the owner's words count."""
     instructions = ChatTurn(
         role=MessageRole.SYSTEM, content="You can read email, the calendar, docs and websites."
     )
 
     assert selector.pick([instructions, *said("hi")]) == []
+
+
+def test_grove_own_replies_never_pick_apps(selector: ToolSelector) -> None:
+    """Grove offering "want me to open it?" must not load the browser for the next message."""
+    turns = [
+        *said("what is my latest doc?"),
+        ChatTurn(role=MessageRole.ASSISTANT, content="Your Journal doc. Want me to open it?"),
+        *said("no thanks"),
+    ]
+
+    assert selector.pick(turns) == ["docs"]
+
+
+def test_only_the_last_two_owner_messages_pick_apps(selector: ToolSelector) -> None:
+    """An app from three messages ago is not loaded again (load_tools can still add it)."""
+    turns = said("any unread mail?", "ok", "add a to-do: buy milk")
+
+    assert selector.pick(turns) == []

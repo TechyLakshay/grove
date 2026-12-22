@@ -20,6 +20,11 @@ def chat_model_name() -> str:
     return f"{chat.provider}/{chat.model}"
 
 
+def average(numbers: list[int]) -> int:
+    """The whole-number average, or 0 for an empty list."""
+    return round(sum(numbers) / len(numbers)) if numbers else 0
+
+
 class EvalReport:
     """Collects attempt results during the run and sums them up at the end."""
 
@@ -49,11 +54,22 @@ class EvalReport:
             passed = sum(result.passed for result in results)
             mark = "PASS" if passed == len(results) else "FLAKY" if passed else "FAIL"
             first_problem = next((r.problems[0] for r in results if r.problems), "")
+            tokens = average([r.outcome.input_tokens for r in results if r.outcome])
             lines.append(
-                f"{mark:5}  {task_id:{TASK_COLUMN_WIDTH}} {passed}/{len(results)}  {first_problem}"
+                f"{mark:5}  {task_id:{TASK_COLUMN_WIDTH}} {passed}/{len(results)}  "
+                f"{tokens:>6,} tok  {first_problem}"
             )
         lines.append(f"Overall: {self.overall_rate():.0%} of {len(self.results)} attempts passed")
+        lines.append(self.cost_line())
         return lines
+
+    def cost_line(self) -> str:
+        """Average input tokens, model calls and seconds per attempt."""
+        outcomes = [result.outcome for result in self.results if result.outcome]
+        tokens = average([outcome.input_tokens for outcome in outcomes])
+        calls = sum(outcome.model_calls for outcome in outcomes) / max(len(outcomes), 1)
+        seconds = sum(result.seconds for result in self.results) / len(self.results)
+        return f"Per attempt: {tokens:,} input tokens, {calls:.1f} model calls, {seconds:.1f} s"
 
     def save(self) -> Path:
         """Write every attempt to a JSON file in tests/evals/results/ and return its path."""

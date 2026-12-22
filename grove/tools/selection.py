@@ -19,9 +19,9 @@ from grove.tools.registry import Tool
 
 CORE_GROUP = "core"
 LOAD_TOOLS_NAME = "load_tools"
-# How many of the latest turns are read to pick groups: a follow-up like "reply to that"
-# still gets the Gmail tools the message before it needed.
-RECENT_TURNS = 4
+# How many of the owner's latest messages are read to pick groups: a follow-up like "reply
+# to that" still gets the Gmail tools the message before it needed.
+RECENT_OWNER_MESSAGES = 2
 NUMBER_MATH = re.compile(r"\d\s*[-+*/x×÷%^]\s*\d")
 
 
@@ -96,6 +96,12 @@ GROUP_RULES = (
             "send it",
             "forward",
             "newsletter",
+            # Things that arrive by email: "how much is my power bill?"
+            r"bills?",
+            r"invoices?",
+            r"receipts?",
+            r"statements?",
+            r"subscriptions?",
         ),
     ),
     GroupRule(
@@ -262,9 +268,10 @@ class ToolSelector:
 
     def pick(self, turns: Sequence[ChatTurn]) -> list[str]:
         """The optional groups the latest turns call for, by their words."""
-        # Only the conversation itself: Grove's instructions (the system turn) name every app.
-        spoken = [turn for turn in turns if turn.role != MessageRole.SYSTEM]
-        text = " ".join(turn.content for turn in spoken[-RECENT_TURNS:])
+        # Only the owner's words: Grove's instructions name every app, and its own replies
+        # ("want me to open it?") would load tools nobody asked for, on every later call.
+        said = [turn for turn in turns if turn.role == MessageRole.USER]
+        text = " ".join(turn.content for turn in said[-RECENT_OWNER_MESSAGES:])
         picked = []
         for group in self.optional_groups:
             rule = next((rule for rule in GROUP_RULES if rule.name == group.name), None)

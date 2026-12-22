@@ -65,6 +65,10 @@ class Outcome(BaseModel):
     reply: str
     ran: list[ToolCallRecord]
     waiting: list[ToolCallRecord]
+    # What the attempt cost (0 when the model does not report tokens).
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class AttemptResult(BaseModel):
