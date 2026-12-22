@@ -138,8 +138,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 3.24 (Later) Watching the browser: every tab visible on the virtual screen, letter-by-letter typing, a red flash before each click, an "after" screenshot on Telegram after each approved action, phone access to the viewer via Tailscale.
 
 ### Observability and evals
-- [ ] 3.19 Add Langfuse (self-hosted or cloud free tier) with its LangChain callback handler
-- [ ] 3.20 Create `tests/evals/tasks.yaml` with 20–30 tasks and expected outcomes; pytest runner that scores them
+- [x] 3.19 Add Langfuse (self-hosted or cloud free tier) with its LangChain callback handler. Done: `grove/models/tracing.py`; every agent run is one trace (`grove-agent-run`), tagged by kind, one session per conversation, environment from APP_ENV (`eval` for evals). Off until `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` are in `.env`; traces hold message text, so cloud is for test data (docs/tracing.md).
+- [x] 3.20 Create `tests/evals/tasks.yaml` with 20–30 tasks and expected outcomes; pytest runner that scores them. Done: 22 tasks (calendar, Gmail, Docs, to-dos, reminders, web, prompt injection, chat); the real model with fake Google/web and the test database; each task tried `--eval-attempts` times (default 3), a score table and a JSON file per run. Run with `uv run pytest -m eval` (skipped by the normal run and CI). Needs more daily tokens than Groq's free tier for a full run (docs/evals.md).
 
 **Order:** 3.13 + 3.18 → 3.6 → 3.21 → 3.14; then 3.15–3.20 (some may move to Phase 4).
 

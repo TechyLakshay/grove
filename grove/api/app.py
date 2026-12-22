@@ -56,6 +56,7 @@ from grove.memory.todos import TodoService
 from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
+from grove.models.tracing import Tracer, create_tracer
 from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
@@ -116,6 +117,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await telegram_bot.stop()
         # Let running extractions finish, so nothing learned from the last messages is lost.
         await services.chat.wait_for_background_tasks()
+        services.tracer.flush()
     await engine.dispose()
 
 
@@ -134,6 +136,8 @@ class GroveServices(BaseModel):
     clock: Clock
     # Every tool Grove may use; the worker also reads the calendar through it for the brief.
     tool_registry: ToolRegistry
+    # Sends agent runs to Langfuse when its keys are set; otherwise does nothing.
+    tracer: Tracer
 
 
 async def build_services(
@@ -160,7 +164,8 @@ async def build_services(
     tool_registry = build_tool_registry(
         session_factory, clock, settings, tool_outbox, connector_tools
     )
-    agent_runner = AgentRunner(model_router, tool_registry, checkpointer)
+    tracer = create_tracer(settings)
+    agent_runner = AgentRunner(model_router, tool_registry, checkpointer, tracer)
     conversation_store = ConversationStore(session_factory)
     approval_store = ApprovalStore(session_factory, clock)
     chat_service = ChatService(
@@ -184,6 +189,7 @@ async def build_services(
         user_file=user_file,
         clock=clock,
         tool_registry=tool_registry,
+        tracer=tracer,
     )
 
 

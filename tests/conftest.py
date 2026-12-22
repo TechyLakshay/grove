@@ -20,6 +20,20 @@ ADMIN_DATABASE_NAME = "postgres"
 ALEMBIC_CONFIG_PATH = "alembic.ini"
 
 
+# Evals (tests/evals/) run the real model, so a quick run can use fewer attempts per task.
+DEFAULT_EVAL_ATTEMPTS = 3
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add --eval-attempts for the evals (uv run pytest -m eval --eval-attempts 1)."""
+    parser.addoption(
+        "--eval-attempts",
+        type=int,
+        default=DEFAULT_EVAL_ATTEMPTS,
+        help="How many times each eval task runs (evals only run with -m eval).",
+    )
+
+
 def pytest_asyncio_loop_factories(
     config: pytest.Config, item: pytest.Item
 ) -> Mapping[str, type[asyncio.AbstractEventLoop]]:

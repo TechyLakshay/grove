@@ -1,0 +1,25 @@
+# Grove on NVIDIA's Nemotron (build.nvidia.com): for testing on the laptop, so local runs and
+# evals don't share the live Grove's Groq limits. Use it by putting this in the laptop's .env:
+#   MODELS_CONFIG_PATH=config/models.nvidia.yaml
+#   NVIDIA_API_KEY=nvapi-...
+#
+# Leave out reasoning_effort, timeout_seconds and max_retries for nvidia: its LangChain
+# package does not know them and would send them to the API as unknown request fields.
+
+tasks:
+  chat:
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+
+  planning:
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+
+  extraction:
+    provider: nvidia
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+
+  # Same as config/models.yaml: memories already stored were embedded with this model.
+  embedding:
+    provider: openai
+    model: text-embedding-3-small

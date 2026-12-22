@@ -107,6 +107,13 @@ class Settings(BaseSettings):
     # 127.0.0.1:8000, so without this the same-site check would refuse every change.
     web_allowed_origins: str = ""
 
+    # Langfuse tracing (docs/tracing.md): every agent run as a trace you can open and inspect.
+    # Off unless both keys are set. Traces contain message text and leave this machine.
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    # Langfuse Cloud in the EU; https://us.cloud.langfuse.com for the US, or a self-hosted one.
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+
     @property
     def allowed_web_origins(self) -> set[str]:
         """WEB_ALLOWED_ORIGINS as a set of origins, without trailing slashes."""

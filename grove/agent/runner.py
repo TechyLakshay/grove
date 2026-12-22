@@ -42,6 +42,7 @@ from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
 from grove.models.router import ChatModel, ChatTurn, ModelRouter
+from grove.models.tracing import Tracer
 from grove.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
 from grove.tools.selection import LOAD_TOOLS_NAME, ToolSelector
 
@@ -189,11 +190,16 @@ class AgentRunner:
         model_router: ModelRouter,
         tool_registry: ToolRegistry,
         checkpointer: BaseCheckpointSaver,
+        tracer: Tracer | None = None,
     ) -> None:
-        """Build the graph once, with the chat model able to call every registered tool."""
+        """Build the graph once, with the chat model able to call every registered tool.
+
+        With a `tracer`, every run is also sent to Langfuse (grove/models/tracing.py).
+        """
         self._tool_registry = tool_registry
         self._checkpointer = checkpointer
         self._model_router = model_router
+        self._tracer = tracer or Tracer()
         self._selector = ToolSelector(tool_registry.tools())
         # One model per set of tools, built the first time that set is needed.
         self._models: dict[tuple[str, ...], ChatModel] = {}
@@ -230,7 +236,7 @@ class AgentRunner:
             "messages": [to_langchain_message(turn) for turn in turns],
             "tool_groups": groups,
         }
-        async for text in self._run(run_config(run_id, conversation_key), start_state):
+        async for text in self._run(self._traced_config(run_id, conversation_key), start_state):
             yield text
 
     async def resume_reply(
@@ -239,8 +245,13 @@ class AgentRunner:
         """Continue a paused run with the owner's decision, and yield the rest of the reply."""
         logger.info("agent_run_resumed", run_id=run_id, approved=approved)
         resume = Command(resume={"approved": approved})
-        async for text in self._run(run_config(run_id, conversation_key), resume):
+        async for text in self._run(self._traced_config(run_id, conversation_key), resume):
             yield text
+
+    def _traced_config(self, run_id: str, conversation_key: str | None) -> RunnableConfig:
+        """The run's settings, plus Langfuse's when tracing is on (one session per chat)."""
+        tracing = self._tracer.run_config(run_id, session_id=conversation_key)
+        return {**run_config(run_id, conversation_key), **tracing}
 
     async def pending_actions(self, run_id: str) -> list[PendingAction]:
         """The write actions a paused run is waiting on; empty if the run is not paused."""
