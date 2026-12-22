@@ -1,7 +1,8 @@
-# Grove on NVIDIA's Nemotron (build.nvidia.com): for testing on the laptop, so local runs and
-# evals don't share the live Grove's Groq limits. Use it by putting this in the laptop's .env:
+# Grove on NVIDIA's Nemotron (build.nvidia.com), with Groq as the backup when NVIDIA fails or
+# is rate-limited. Use it by putting this in .env (laptop or server):
 #   MODELS_CONFIG_PATH=config/models.nvidia.yaml
 #   NVIDIA_API_KEY=nvapi-...
+#   GROQ_API_KEY=gsk_...   (for the backup)
 #
 # Leave out reasoning_effort, timeout_seconds and max_retries for nvidia: its LangChain
 # package does not know them and would send them to the API as unknown request fields.
@@ -10,14 +11,32 @@ tasks:
   chat:
     provider: nvidia
     model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    fallbacks:
+      - provider: groq
+        model: openai/gpt-oss-120b
+        reasoning_effort: low
+        timeout_seconds: 60
+        max_retries: 1
 
   planning:
     provider: nvidia
     model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    fallbacks:
+      - provider: groq
+        model: openai/gpt-oss-120b
+        reasoning_effort: medium
+        timeout_seconds: 60
+        max_retries: 1
 
   extraction:
     provider: nvidia
     model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    fallbacks:
+      - provider: groq
+        model: openai/gpt-oss-120b
+        reasoning_effort: low
+        timeout_seconds: 60
+        max_retries: 1
 
   # Same as config/models.yaml: memories already stored were embedded with this model.
   embedding:
