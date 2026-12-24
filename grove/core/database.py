@@ -119,6 +119,8 @@ class Conversation(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     channel: Mapped[Channel] = mapped_column(enum_column(Channel))
+    # The owner's "Auto" switch in the web chat: actions in this chat run without asking.
+    auto_approve: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     created_at: Mapped[CreatedAt]
     updated_at: Mapped[UpdatedAt]
 

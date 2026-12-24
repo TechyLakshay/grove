@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
-from grove.agent.approvals import ApprovalNotPendingError, ApprovalStore
+from grove.agent.approvals import AlwaysAllowedFile, ApprovalNotPendingError, ApprovalStore
 from grove.agent.runner import AgentRunner
 from grove.core.config import Clock
 from grove.core.database import Approval, ApprovalStatus, Channel, Message, MessageRole
@@ -129,6 +129,8 @@ class ChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
     conversation_id: int | None = None
+    # The chat's Ask / Auto switch; left out keeps the chat's current setting.
+    auto_approve: bool | None = None
 
 
 async def load_identity(path: Path) -> str:
@@ -196,6 +198,7 @@ class ChatService:
         memory_extractor: MemoryExtractor,
         identity_path: Path,
         clock: Clock,
+        always_allowed: AlwaysAllowedFile | None = None,
     ) -> None:
         """Use the given store for history, the agent for replies, and services for memory."""
         self._conversation_store = conversation_store
@@ -207,6 +210,7 @@ class ChatService:
         self._memory_extractor = memory_extractor
         self._identity_path = identity_path
         self._clock = clock
+        self._always_allowed = always_allowed
         # Running extractions; kept here so Python does not garbage-collect them mid-run.
         self._background_tasks: set[asyncio.Task[object]] = set()
 
@@ -257,10 +261,17 @@ class ChatService:
         """Return the whole reply at once, for channels that cannot show streaming."""
         return await collect_reply(self.stream_reply(conversation_id, user_message))
 
-    async def decide(self, approval_id: int, approved: bool) -> Approval:
-        """Record the owner's decision; raises ApprovalNotPendingError if it is too late."""
-        approval = await self._approval_store.decide(approval_id, approved)
-        logger.info("approval_decided", approval_id=approval.id, status=approval.status)
+    async def decide(self, approval_id: int, approved: bool, always: bool = False) -> Approval:
+        """Record the owner's decision; raises ApprovalNotPendingError if it is too late.
+
+        With `always`, the action is approved and its tool runs without asking from now on.
+        """
+        approval = await self._approval_store.decide(approval_id, approved or always)
+        if always and self._always_allowed is not None:
+            await self._always_allowed.allow(approval.tool_name)
+        logger.info(
+            "approval_decided", approval_id=approval.id, status=approval.status, always=always
+        )
         return approval
 
     async def continue_after(self, approval: Approval) -> ChatReply:
@@ -271,8 +282,12 @@ class ChatService:
         """Resume the run a decision was for, and yield the rest of the reply."""
         approved = approval.status == ApprovalStatus.APPROVED
         key = conversation_key(approval.conversation_id)
+        conversation = await self._conversation_store.get_conversation(approval.conversation_id)
         reply_parts: list[str] = []
-        async for text in self._agent_runner.resume_reply(approval.run_id, approved, key):
+        resumed = self._agent_runner.resume_reply(
+            approval.run_id, approved, key, conversation.auto_approve
+        )
+        async for text in resumed:
             reply_parts.append(text)
             yield text
         await self._save_reply(approval.conversation_id, "".join(reply_parts))
@@ -283,9 +298,14 @@ class ChatService:
             yield request
 
     async def stream_reply(
-        self, conversation_id: int, user_message: str
+        self, conversation_id: int, user_message: str, auto_approve: bool | None = None
     ) -> AsyncIterator[ReplyPiece]:
-        """Yield the reply piece by piece, then any approval requests, and learn in background."""
+        """Yield the reply piece by piece, then any approval requests, and learn in background.
+
+        `auto_approve` sets the chat's Ask / Auto switch first; None keeps it as it is.
+        """
+        if auto_approve is not None:
+            await self._conversation_store.set_auto_approve(conversation_id, auto_approve)
         conversation = await self._conversation_store.get_conversation(conversation_id)
         saved_message = await self._conversation_store.add_message(
             conversation_id, MessageRole.USER, user_message
@@ -305,7 +325,8 @@ class ChatService:
         # One agent run per message; its ID ties together the run's checkpoints and audit rows.
         run_id = f"{CHAT_RUN_PREFIX}{saved_message.id}"
         key = conversation_key(conversation_id)
-        async for text in self._agent_runner.stream_reply(run_id, turns, key):
+        replied = self._agent_runner.stream_reply(run_id, turns, key, conversation.auto_approve)
+        async for text in replied:
             reply_parts.append(text)
             yield text
         # Only a complete reply is saved; if the stream breaks, the history stays clean.
@@ -435,9 +456,10 @@ def reply_event(piece: ReplyPiece) -> ServerSentEvent:
 
 
 class DecisionRequest(BaseModel):
-    """The owner's answer to an approval request."""
+    """The owner's answer to an approval request; `always` also stops asking for that tool."""
 
     approved: bool
+    always: bool = False
 
 
 async def get_decided_approval(
@@ -445,7 +467,7 @@ async def get_decided_approval(
 ) -> Approval:
     """Record the decision before streaming starts, so a late or repeated one gets a 409."""
     try:
-        return await chat_service.decide(approval_id, decision.approved)
+        return await chat_service.decide(approval_id, decision.approved, decision.always)
     except ApprovalNotPendingError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field
 
-from grove.agent.approvals import ApprovalNotPendingError, ApprovalStore
+from grove.agent.approvals import AlwaysAllowedFile, ApprovalNotPendingError, ApprovalStore
 from grove.api.auth import (
     SESSION_COOKIE,
     TOO_MANY_TRIES,
@@ -26,6 +26,7 @@ from grove.api.auth import (
 from grove.api.chat import ChatRequest, ChatService, DecisionRequest, reply_event
 from grove.api.web_views import (
     ActivityView,
+    AllowedToolView,
     Appearance,
     AppearanceFile,
     ApprovalView,
@@ -42,6 +43,7 @@ from grove.api.web_views import (
     TodoView,
     ToolView,
     activity_view,
+    allowed_tool_view,
     approval_view,
     conversation_view,
     memory_view,
@@ -86,6 +88,7 @@ class WebServices(BaseModel):
     memory: MemoryService
     user_file: UserFile
     appearance: AppearanceFile
+    always_allowed: AlwaysAllowedFile
     tool_registry: ToolRegistry
     connectors_config: ConnectorsConfig
     connector_hub: ConnectorHub
@@ -275,7 +278,10 @@ async def chat(
 ) -> AsyncIterable[ServerSentEvent]:
     """Stream Grove's reply: `conversation`, `token`s, `attachment`s, `approval`s, `done`."""
     yield ServerSentEvent(event="conversation", data={"conversation_id": conversation_id})
-    async for piece in services.chat.stream_reply(conversation_id, chat_request.message):
+    pieces = services.chat.stream_reply(
+        conversation_id, chat_request.message, chat_request.auto_approve
+    )
+    async for piece in pieces:
         yield reply_event(piece)
     yield ServerSentEvent(event="done", data={"conversation_id": conversation_id})
 
@@ -295,7 +301,7 @@ async def decided_approval(
 ) -> Approval:
     """Record the decision before streaming, so a late or repeated one gets a 409."""
     try:
-        return await services.chat.decide(approval_id, decision.approved)
+        return await services.chat.decide(approval_id, decision.approved, decision.always)
     except ApprovalNotPendingError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
@@ -308,6 +314,20 @@ async def decide(
     async for piece in services.chat.stream_after(approval):
         yield reply_event(piece)
     yield ServerSentEvent(event="done", data={"conversation_id": approval.conversation_id})
+
+
+@router.get("/always-allowed")
+async def always_allowed_tools(services: Services) -> list[AllowedToolView]:
+    """The tools that run without asking, because the owner chose "Always allow"."""
+    names = sorted(await services.always_allowed.tool_names())
+    return [allowed_tool_view(name) for name in names]
+
+
+@router.delete("/always-allowed/{tool_name}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_always_allowed(tool_name: str, services: Services) -> None:
+    """Ask for approval again before this tool runs."""
+    await services.always_allowed.revoke(tool_name)
+    logger.info("always_allowed_revoked", tool=tool_name)
 
 
 @router.get("/todos")

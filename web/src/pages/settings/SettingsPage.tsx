@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { errorMessage, getHealth, logout, logoutEverywhere } from '../../api/client';
-import type { Health } from '../../api/types';
+import {
+  errorMessage,
+  getAlwaysAllowed,
+  getHealth,
+  logout,
+  logoutEverywhere,
+  revokeAlwaysAllowed,
+} from '../../api/client';
+import type { AllowedTool, Health } from '../../api/types';
 import { PageFrame } from '../../app/AppShell';
 import { useAppData } from '../../app/appData';
 import { useTheme, type Theme } from '../../app/theme';
@@ -30,6 +37,7 @@ export function SettingsPage() {
         </div>
         <div className="settings-column">
           <SecuritySection />
+          <AlwaysAllowedSection />
           <HealthSection />
         </div>
       </div>
@@ -167,6 +175,78 @@ function SecuritySection() {
         </span>
       </div>
     </section>
+  );
+}
+
+/** The actions set to "Always allow", each with a button to make Grove ask again. */
+function AlwaysAllowedSection() {
+  const allowed = useLoad(getAlwaysAllowed);
+  return (
+    <section className="card settings-card">
+      <h2 className="card-title">Always allowed</h2>
+      <p className="settings-note">
+        These actions run without asking you first. Every one is still written to the activity log.
+      </p>
+      {allowed.status === 'loading' && <Skeleton rows={2} label="Loading allowed actions" />}
+      {allowed.status === 'error' && (
+        <ErrorNote message={allowed.message} onRetry={allowed.reload} />
+      )}
+      {allowed.status === 'ready' && allowed.data.length === 0 && (
+        <p className="settings-row__hint">
+          Nothing yet. Pick “Always allow” on an approval card to add an action here.
+        </p>
+      )}
+      {allowed.status === 'ready' &&
+        allowed.data.map((tool, index) => (
+          <AllowedToolRow
+            key={tool.name}
+            tool={tool}
+            last={index === allowed.data.length - 1}
+            onRevoked={allowed.reload}
+          />
+        ))}
+    </section>
+  );
+}
+
+type AllowedToolRowProps = { tool: AllowedTool; last: boolean; onRevoked: () => void };
+
+function AllowedToolRow({ tool, last, onRevoked }: AllowedToolRowProps) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function revoke() {
+    setBusy(true);
+    setError(null);
+    try {
+      await revokeAlwaysAllowed(tool.name);
+      onRevoked();
+    } catch (caught) {
+      setError(errorMessage(caught));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={last ? 'settings-row settings-row--last' : 'settings-row'}>
+      <span className="settings-row__stack">
+        <span>{capitalize(tool.action)}</span>
+        <span className="settings-row__hint">{tool.app}</span>
+      </span>
+      <button
+        type="button"
+        className="btn-small settings-row__end"
+        disabled={busy}
+        onClick={revoke}
+      >
+        {busy ? 'Removing…' : 'Ask me again'}
+      </button>
+      {error && (
+        <p className="inline-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

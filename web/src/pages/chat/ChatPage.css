@@ -263,7 +263,37 @@
 }
 
 .chat__form {
-  padding-left: 18px;
+  padding-left: 6px;
+}
+
+/* The Ask / Auto switch at the start of the message box. */
+.chat__mode {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 12px var(--font-body);
+  cursor: pointer;
+}
+
+.chat__mode:hover {
+  color: var(--text);
+}
+
+.chat__mode--auto {
+  border-color: transparent;
+  background: var(--strong);
+  color: var(--on-strong);
+}
+
+.chat__mode--auto:hover {
+  color: var(--on-strong);
 }
 
 .chat__form input {

@@ -11,7 +11,7 @@ from argon2 import PasswordHasher
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from grove.agent.approvals import ApprovalStore
+from grove.agent.approvals import AlwaysAllowedFile, ApprovalStore
 from grove.api import app as app_module
 from grove.api.app import create_app
 from grove.api.auth import (
@@ -142,6 +142,7 @@ async def web_client(
         memory=MemoryService(factory, model_router, UserFile(tmp_path), TEST_CLOCK),
         user_file=UserFile(tmp_path),
         appearance=AppearanceFile(tmp_path),
+        always_allowed=AlwaysAllowedFile(tmp_path),
         tool_registry=ToolRegistry(factory),
         connectors_config=CONNECTORS,
         connector_hub=ConnectedCalculatorHub(),
@@ -363,6 +364,26 @@ async def test_todos_can_be_added_listed_and_closed(web_client: httpx.AsyncClien
     assert [item["id"] for item in closed] == [todo["id"]]
 
 
+async def test_always_allowed_tools_are_listed_and_can_be_revoked(
+    web_client: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    """Settings lists the tools that run without asking; removing one makes Grove ask again."""
+    await sign_in(web_client)
+    always_allowed = AlwaysAllowedFile(tmp_path)
+    await always_allowed.allow("google_gmail_send")
+    await always_allowed.allow("add_todo")
+
+    listed = (await web_client.get("/api/always-allowed")).json()
+    revoked = await web_client.delete("/api/always-allowed/google_gmail_send", headers=SAME_SITE)
+
+    assert listed == [
+        {"name": "add_todo", "app": "To-dos", "action": "add todo"},
+        {"name": "google_gmail_send", "app": "Gmail", "action": "send"},
+    ]
+    assert revoked.status_code == 204
+    assert await always_allowed.tool_names() == {"add_todo"}
+
+
 async def test_appearance_and_profile_are_saved(web_client: httpx.AsyncClient) -> None:
     """The look and "About me" are saved; a bad colour is refused."""
     await sign_in(web_client)
@@ -435,7 +456,9 @@ def test_a_scheduled_run_shows_as_a_label_not_as_something_the_owner_typed() -> 
 
     text = f"{SCHEDULED_ACTION_PREFIX}Send the best thought of the day."
     message = Message(id=1, role=MessageRole.USER, content=text, created_at=TEST_CLOCK.now())
-    conversation = Conversation(id=2, channel="web", updated_at=TEST_CLOCK.now())
+    conversation = Conversation(
+        id=2, channel="web", auto_approve=False, updated_at=TEST_CLOCK.now()
+    )
 
     view = message_view(message)
 

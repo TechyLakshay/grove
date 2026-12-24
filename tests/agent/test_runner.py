@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from grove.agent.approvals import AlwaysAllowedFile
 from grove.agent.runner import STEP_LIMIT_REPLY, AgentRunner, open_checkpointer
 from grove.api.app import build_tool_registry
 from grove.core.database import AuditLogEntry, MessageRole, ToolAccess, ToolCallStatus
@@ -269,6 +270,79 @@ async def test_each_write_call_is_approved_separately_and_reads_run_once(
 
     assert setup.sent == ["a@example.com"]
     assert setup.time_reads == 1
+
+
+async def test_always_allowed_write_tool_runs_without_asking(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    database_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    """A tool the owner set to "Always allow" runs at once, and is still audited."""
+    setup = EmailSetup(database_session_factory)
+    always_allowed = AlwaysAllowedFile(tmp_path)
+    await always_allowed.allow("send_email")
+    model = ScriptedChatModel(
+        replies=[tool_call("send_email", {"to": "boss@example.com"}), AIMessage(content="Sent!")]
+    )
+    router = make_router(model, monkeypatch)
+    runner = AgentRunner(router, setup.registry, InMemorySaver(), always_allowed=always_allowed)
+
+    assert await run_agent(runner) == "Sent!"
+
+    assert await runner.pending_actions("test-run") == []
+    assert setup.sent == ["boss@example.com"]
+    [audit_row] = (await database_session.scalars(select(AuditLogEntry))).all()
+    assert (audit_row.tool_name, audit_row.status) == ("send_email", ToolCallStatus.OK)
+
+
+async def test_always_allow_during_a_paused_step_still_asks_for_the_rest(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Allowing a tool mid-step does not move the owner's answers onto other actions.
+
+    Two emails wait in one step. "Always allow" on the first must not approve the second:
+    the second still asks, and rejecting it means it is never sent.
+    """
+    setup = EmailSetup(database_session_factory)
+    always_allowed = AlwaysAllowedFile(tmp_path)
+    two_emails = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "send_email", "args": {"to": "a@example.com"}, "id": "first"},
+            {"name": "send_email", "args": {"to": "b@example.com"}, "id": "second"},
+        ],
+    )
+    model = ScriptedChatModel(replies=[two_emails, AIMessage(content="Done.")])
+    router = make_router(model, monkeypatch)
+    runner = AgentRunner(router, setup.registry, InMemorySaver(), always_allowed=always_allowed)
+    await run_agent(runner)
+
+    await always_allowed.allow("send_email")
+    await collect(runner.resume_reply("test-run", approved=True))
+    [second] = await runner.pending_actions("test-run")
+    await collect(runner.resume_reply("test-run", approved=False))
+
+    assert second.summary == "Email b@example.com"
+    assert setup.sent == ["a@example.com"]
+
+
+async def test_always_allowed_file_adds_removes_and_ignores_a_broken_file(
+    tmp_path: Path,
+) -> None:
+    """Allow and revoke change the saved list; a broken file means nothing is allowed."""
+    always_allowed = AlwaysAllowedFile(tmp_path)
+    assert await always_allowed.tool_names() == set()
+
+    await always_allowed.allow("send_email")
+    await always_allowed.allow("add_todo")
+    await always_allowed.revoke("send_email")
+    assert await always_allowed.tool_names() == {"add_todo"}
+
+    always_allowed.path.write_text("not json", encoding="utf-8")
+    assert await always_allowed.tool_names() == set()
 
 
 async def test_postgres_checkpointer_saves_each_step(

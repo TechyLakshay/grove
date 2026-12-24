@@ -20,7 +20,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from grove.agent.approvals import ApprovalStore
+from grove.agent.approvals import AlwaysAllowedFile, ApprovalStore
 from grove.agent.runner import AgentRunner, Checkpointer, open_checkpointer
 from grove.api.auth import (
     LoginLimiter,
@@ -142,6 +142,8 @@ class GroveServices(BaseModel):
     tool_registry: ToolRegistry
     # Sends agent runs to Langfuse when its keys are set; otherwise does nothing.
     tracer: Tracer
+    # Write tools the owner chose "Always allow" for (grove_data/always_allowed.json).
+    always_allowed: AlwaysAllowedFile
 
 
 async def build_services(
@@ -169,7 +171,9 @@ async def build_services(
         session_factory, clock, settings, tool_outbox, connector_tools
     )
     tracer = create_tracer(settings)
-    agent_runner = AgentRunner(model_router, tool_registry, checkpointer, tracer)
+    # Tools the owner chose "Always allow" for; they run without an approval card.
+    always_allowed = AlwaysAllowedFile(settings.grove_data_path)
+    agent_runner = AgentRunner(model_router, tool_registry, checkpointer, tracer, always_allowed)
     conversation_store = ConversationStore(session_factory)
     approval_store = ApprovalStore(session_factory, clock)
     chat_service = ChatService(
@@ -182,6 +186,7 @@ async def build_services(
         MemoryExtractor(model_router, memory_service),
         settings.identity_path,
         clock,
+        always_allowed,
     )
     return GroveServices(
         chat=chat_service,
@@ -194,6 +199,7 @@ async def build_services(
         clock=clock,
         tool_registry=tool_registry,
         tracer=tracer,
+        always_allowed=always_allowed,
     )
 
 
@@ -282,6 +288,7 @@ def build_web_services(
         memory=services.memory,
         user_file=services.user_file,
         appearance=AppearanceFile(settings.grove_data_path),
+        always_allowed=services.always_allowed,
         tool_registry=services.tool_registry,
         connectors_config=load_connectors_config(settings.connectors_config_path),
         connector_hub=connector_hub,

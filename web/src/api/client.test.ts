@@ -96,7 +96,7 @@ describe('the API client', () => {
     expect(onEvent).toHaveBeenCalledWith({ event: 'token', data: 'Hi' });
     expect(fetchMock.mock.calls[0][0]).toBe('/api/chat');
     expect(fetchMock.mock.calls[0][1]?.body).toBe(
-      JSON.stringify({ message: 'Hello', conversation_id: null }),
+      JSON.stringify({ message: 'Hello', conversation_id: null, auto_approve: false }),
     );
     expect(headersOf(fetchMock)[CSRF_HEADER]).toBe(CSRF_VALUE);
   });

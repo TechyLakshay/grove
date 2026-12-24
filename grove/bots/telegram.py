@@ -100,11 +100,20 @@ SIGN_IN_REPLY = (
 # Button data looks like "approval:12:yes"; Telegram allows at most 64 bytes.
 APPROVAL_BUTTON_PREFIX = "approval"
 APPROVE_ANSWER = "yes"
+ALWAYS_ANSWER = "always"
 REJECT_ANSWER = "no"
-APPROVAL_BUTTON_PATTERN = rf"^{APPROVAL_BUTTON_PREFIX}:\d+:({APPROVE_ANSWER}|{REJECT_ANSWER})$"
+APPROVAL_BUTTON_PATTERN = (
+    rf"^{APPROVAL_BUTTON_PREFIX}:\d+:({APPROVE_ANSWER}|{ALWAYS_ANSWER}|{REJECT_ANSWER})$"
+)
 APPROVAL_PROMPT = "🔐 Grove wants to:\n{summary}\n\nApprove?"
 APPROVED_LABEL = "✅ Approved"
+ALWAYS_LABEL = "✅ Approved, and this kind of action won't ask again (undo in Settings)"
 REJECTED_LABEL = "❌ Rejected"
+DECISION_LABELS = {
+    APPROVE_ANSWER: APPROVED_LABEL,
+    ALWAYS_ANSWER: ALWAYS_LABEL,
+    REJECT_ANSWER: REJECTED_LABEL,
+}
 DECIDED_TEMPLATE = "🔐 {summary}\n\n{outcome}"
 
 
@@ -153,14 +162,19 @@ def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -
 
 
 def approval_buttons(approval_id: int) -> InlineKeyboardMarkup:
-    """The ✅ Approve and ❌ Reject buttons for one approval request."""
+    """The ✅ Approve, ♾️ Always allow and ❌ Reject buttons for one approval request."""
     button_data = f"{APPROVAL_BUTTON_PREFIX}:{approval_id}"
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton("✅ Approve", callback_data=f"{button_data}:{APPROVE_ANSWER}"),
                 InlineKeyboardButton("❌ Reject", callback_data=f"{button_data}:{REJECT_ANSWER}"),
-            ]
+            ],
+            [
+                InlineKeyboardButton(
+                    "♾️ Always allow", callback_data=f"{button_data}:{ALWAYS_ANSWER}"
+                )
+            ],
         ]
     )
 
@@ -443,7 +457,7 @@ class TelegramBot:
         await self._send_reply(update.message, reply)
 
     async def handle_approval_button(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-        """Record the owner's ✅ or ❌ on an action, then continue Grove's reply."""
+        """Record the owner's ✅, ♾️ or ❌ on an action, then continue Grove's reply."""
         query = update.callback_query
         if query.from_user.id != self._owner_id:
             logger.warning("telegram_approval_from_stranger", user_id=query.from_user.id)
@@ -453,12 +467,14 @@ class TelegramBot:
         await query.answer()
         _, approval_id, answer = query.data.split(":")
         try:
-            approval = await self._chat_service.decide(int(approval_id), answer == APPROVE_ANSWER)
+            approval = await self._chat_service.decide(
+                int(approval_id), approved=answer != REJECT_ANSWER, always=answer == ALWAYS_ANSWER
+            )
         except ApprovalNotPendingError as error:
             old_text = query.message.caption if query.message.photo else query.message.text
             await self._replace_prompt(query, f"{old_text}\n\n{error}")
             return
-        outcome = APPROVED_LABEL if answer == APPROVE_ANSWER else REJECTED_LABEL
+        outcome = DECISION_LABELS[answer]
         # The buttons are removed, so the message shows what was decided.
         await self._replace_prompt(
             query, DECIDED_TEMPLATE.format(summary=approval.summary, outcome=outcome)

@@ -1,6 +1,6 @@
 """Saving chat messages and loading the recent history of a conversation."""
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.database import Channel, Conversation, Message, MessageRole, User
@@ -60,6 +60,16 @@ class ConversationStore:
         if conversation is None:
             raise ConversationNotFoundError(f"Conversation {conversation_id} does not exist.")
         return conversation
+
+    async def set_auto_approve(self, conversation_id: int, auto_approve: bool) -> None:
+        """Turn the chat's Auto switch on or off (on: its actions run without asking)."""
+        async with self._session_factory() as session:
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation_id)
+                .values(auto_approve=auto_approve)
+            )
+            await session.commit()
 
     async def add_message(self, conversation_id: int, role: MessageRole, content: str) -> Message:
         """Save one message to a conversation and return it (with its new ID)."""

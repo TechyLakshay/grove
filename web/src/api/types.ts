@@ -30,6 +30,7 @@ export type Conversation = {
   id: number;
   channel: 'telegram' | 'api' | 'web' | string;
   title: string; // first owner message, shortened; "New chat" if empty
+  auto_approve: boolean; // the chat's Ask / Auto switch: true = actions run without asking
   updated_at: string;
 };
 
@@ -50,6 +51,13 @@ export type ApprovalItem = {
   status: 'pending' | 'approved' | 'rejected' | 'expired' | string;
   created_at: string;
   decided_at: string | null;
+};
+
+/** A tool set to "Always allow": it runs without an approval card. */
+export type AllowedTool = {
+  name: string;
+  app: string; // "Gmail", "To-dos", ...
+  action: string; // "send", "add todo", ...
 };
 
 export type Todo = {

@@ -26,6 +26,8 @@ type UseChatOptions = {
   onConversation: (conversationId: number) => void;
   // Called when a reply finishes, so the sidebar and Today panel can refresh.
   onReplyFinished: () => void;
+  // The chat's Ask / Auto switch, sent with every message.
+  autoApprove: boolean;
 };
 
 /** Holds one chat: its messages, the reply being streamed, and sending or stopping. */
@@ -33,6 +35,7 @@ export function useChat({
   initialConversationId,
   onConversation,
   onReplyFinished,
+  autoApprove,
 }: UseChatOptions) {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [history, setHistory] = useState<HistoryState>({
@@ -41,6 +44,11 @@ export function useChat({
   const [streaming, setStreaming] = useState(false);
   const conversationIdRef = useRef(initialConversationId);
   const controllerRef = useRef<AbortController | null>(null);
+  // A ref, so send() always uses the switch's latest position without being rebuilt.
+  const autoApproveRef = useRef(autoApprove);
+  useEffect(() => {
+    autoApproveRef.current = autoApprove;
+  }, [autoApprove]);
 
   useEffect(() => {
     if (initialConversationId === null) return;
@@ -91,6 +99,7 @@ export function useChat({
         conversationIdRef.current,
         handleEvent,
         controller.signal,
+        autoApproveRef.current,
       );
       if (notice !== null) setItems((current) => addItem(current, 'notice', notice));
       controllerRef.current = null;
@@ -123,9 +132,10 @@ async function streamReply(
   conversationId: number | null,
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
+  autoApprove: boolean,
 ): Promise<string | null> {
   try {
-    const completed = await sendChatMessage(message, conversationId, onEvent, signal);
+    const completed = await sendChatMessage(message, conversationId, onEvent, signal, autoApprove);
     return completed ? null : STOPPED_PART_WAY;
   } catch (error) {
     if (isAbortError(error)) return 'Stopped. Grove may have finished some steps already.';

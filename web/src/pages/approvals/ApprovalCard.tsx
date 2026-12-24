@@ -6,11 +6,20 @@ import './ApprovalCard.css';
 
 const ALREADY_DECIDED = 409;
 
+// "always" approves this action and stops asking for this kind of action.
+type Decision = 'approve' | 'always' | 'reject';
+
 type Phase =
   | { name: 'open' }
-  | { name: 'sending'; approved: boolean }
-  | { name: 'decided'; approved: boolean }
+  | { name: 'sending'; decision: Decision }
+  | { name: 'decided'; decision: Decision }
   | { name: 'closed'; message: string };
+
+const DECIDED_TEXT: Record<Decision, string> = {
+  approve: 'Approved',
+  always: "Approved · won't ask again for this (undo in Settings)",
+  reject: 'Rejected · nothing was done',
+};
 
 type ApprovalCardProps = {
   approvalId: number;
@@ -26,18 +35,25 @@ type ApprovalCardProps = {
   onSettled?: (approved: boolean, completed: boolean) => void;
 };
 
-/** One action waiting for the owner, with Approve & … and Reject. */
+/** One action waiting for the owner, with Approve & …, Always allow and Reject. */
 export function ApprovalCard(props: ApprovalCardProps) {
   const { approvalId, summary, heading, meta, verb, onEvent, onSettled } = props;
   const [phase, setPhase] = useState<Phase>({ name: 'open' });
   const [error, setError] = useState<string | null>(null);
 
-  async function decide(approved: boolean) {
-    setPhase({ name: 'sending', approved });
+  async function decide(decision: Decision) {
+    const approved = decision !== 'reject';
+    setPhase({ name: 'sending', decision });
     setError(null);
     try {
-      const completed = await decideApproval(approvalId, approved, (event) => onEvent?.(event));
-      setPhase({ name: 'decided', approved });
+      const completed = await decideApproval(
+        approvalId,
+        approved,
+        (event) => onEvent?.(event),
+        undefined,
+        decision === 'always',
+      );
+      setPhase({ name: 'decided', decision });
       onSettled?.(approved, completed);
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === ALREADY_DECIDED) {
@@ -71,13 +87,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
   );
 }
 
-type ActionsProps = { phase: Phase; verb: string; onDecide: (approved: boolean) => void };
+type ActionsProps = { phase: Phase; verb: string; onDecide: (decision: Decision) => void };
 
 function Actions({ phase, verb, onDecide }: ActionsProps) {
   if (phase.name === 'decided') {
+    const rejected = phase.decision === 'reject';
     return (
-      <p className={phase.approved ? 'inline-ok' : 'approval-card__rejected'} role="status">
-        {phase.approved ? 'Approved' : 'Rejected · nothing was done'}
+      <p className={rejected ? 'approval-card__rejected' : 'inline-ok'} role="status">
+        {DECIDED_TEXT[phase.decision]}
       </p>
     );
   }
@@ -89,23 +106,33 @@ function Actions({ phase, verb, onDecide }: ActionsProps) {
     );
   }
   const sending = phase.name === 'sending';
+  const sendingNow = (decision: Decision) => sending && phase.decision === decision;
   return (
     <>
       <button
         type="button"
         className="btn-primary"
         disabled={sending}
-        onClick={() => onDecide(true)}
+        onClick={() => onDecide('approve')}
       >
-        {sending && phase.approved ? 'Approving…' : `Approve & ${verb}`}
+        {sendingNow('approve') ? 'Approving…' : `Approve & ${verb}`}
       </button>
       <button
         type="button"
         className="btn-secondary"
         disabled={sending}
-        onClick={() => onDecide(false)}
+        title="Approve this, and do this kind of action without asking from now on"
+        onClick={() => onDecide('always')}
       >
-        {sending && !phase.approved ? 'Rejecting…' : 'Reject'}
+        {sendingNow('always') ? 'Approving…' : 'Always allow'}
+      </button>
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={sending}
+        onClick={() => onDecide('reject')}
+      >
+        {sendingNow('reject') ? 'Rejecting…' : 'Reject'}
       </button>
       <span className="approval-card__hint">Nothing happens until you approve.</span>
     </>

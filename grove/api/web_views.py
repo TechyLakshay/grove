@@ -100,6 +100,8 @@ class ConversationView(BaseModel):
     id: int
     channel: str
     title: str
+    # The chat's Ask / Auto switch: true = actions run without asking.
+    auto_approve: bool
     updated_at: datetime
 
 
@@ -201,6 +203,21 @@ class ToolView(BaseModel):
     read_only: bool
 
 
+class AllowedToolView(BaseModel):
+    """A tool the owner set to "Always allow": it runs without an approval card."""
+
+    name: str
+    app: str
+    action: str
+
+
+def allowed_tool_view(tool_name: str) -> AllowedToolView:
+    """Show an always-allowed tool by its app and action, e.g. Gmail · send."""
+    return AllowedToolView(
+        name=tool_name, app=app_for_tool(tool_name), action=readable_action(tool_name)
+    )
+
+
 class ConnectorView(BaseModel):
     """One connector: its status and tools (never its config, command or keys)."""
 
@@ -270,6 +287,7 @@ def conversation_view(conversation: Conversation, first_message: str | None) -> 
         id=conversation.id,
         channel=str(conversation.channel),
         title=title,
+        auto_approve=conversation.auto_approve,
         updated_at=conversation.updated_at,
     )
 

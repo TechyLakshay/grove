@@ -10,11 +10,11 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from grove.agent.approvals import ApprovalNotPendingError, ApprovalStore
+from grove.agent.approvals import AlwaysAllowedFile, ApprovalNotPendingError, ApprovalStore
 from grove.agent.runner import AgentRunner
 from grove.api.app import build_tool_registry, create_app
-from grove.api.chat import ChatService
-from grove.core.database import Channel
+from grove.api.chat import ChatService, collect_reply
+from grove.core.database import ApprovalStatus, Channel
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
@@ -91,9 +91,10 @@ def make_chat_service(
     registry = build_tool_registry(
         database_session_factory, TEST_CLOCK, make_test_settings(tmp_path), outbox
     )
+    always_allowed = AlwaysAllowedFile(tmp_path)
     return ChatService(
         ConversationStore(database_session_factory),
-        AgentRunner(router, registry, InMemorySaver()),
+        AgentRunner(router, registry, InMemorySaver(), always_allowed=always_allowed),
         ApprovalStore(database_session_factory, TEST_CLOCK),
         outbox,
         MemoryService(database_session_factory, router, UserFile(tmp_path), TEST_CLOCK),
@@ -101,6 +102,7 @@ def make_chat_service(
         SilentExtractor(),
         PROJECT_IDENTITY_FILE,
         TEST_CLOCK,
+        always_allowed,
     )
 
 
@@ -160,6 +162,76 @@ async def test_note_is_saved_only_after_approval(chat_service: ChatService, tmp_
     assert rest.text == "Saved it, Sir."
     assert rest.approvals == []
     assert NOTE in notes_text(tmp_path)
+
+
+async def test_always_allow_approves_now_and_stops_asking_next_time(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Always allow saves this note, and the next note is saved without an approval card."""
+    replies = [
+        tool_call("save_note", {"text": NOTE}).model_copy(update={"content": "On it."}),
+        AIMessage(content="Saved it, Sir."),
+        tool_call("save_note", {"text": "call mom"}),
+        AIMessage(content="Saved that too."),
+    ]
+    chat_service = make_chat_service(replies, database_session_factory, tmp_path, monkeypatch)
+    conversation_id = await chat_service.continue_latest_conversation(Channel.TELEGRAM)
+    [request] = (await chat_service.reply(conversation_id, "note: buy milk")).approvals
+
+    approval = await chat_service.decide(request.approval_id, approved=False, always=True)
+    await chat_service.continue_after(approval)
+    second = await chat_service.reply(conversation_id, "note: call mom")
+
+    assert approval.status == ApprovalStatus.APPROVED
+    assert (second.text, second.approvals) == ("Saved that too.", [])
+    assert NOTE in notes_text(tmp_path)
+    assert "call mom" in notes_text(tmp_path)
+
+
+async def test_a_chat_on_auto_runs_actions_without_asking_and_remembers_it(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With Auto on, notes are saved without a card, and the chat stays on Auto."""
+    replies = [
+        tool_call("save_note", {"text": NOTE}),
+        AIMessage(content="Saved it, Sir."),
+        tool_call("save_note", {"text": "call mom"}),
+        AIMessage(content="Saved that too."),
+    ]
+    chat_service = make_chat_service(replies, database_session_factory, tmp_path, monkeypatch)
+    conversation_id = await chat_service.start_new_conversation(Channel.WEB)
+
+    first = await collect_reply(
+        chat_service.stream_reply(conversation_id, "note: buy milk", auto_approve=True)
+    )
+    second = await chat_service.reply(conversation_id, "note: call mom")
+
+    assert (first.text, first.approvals) == ("Saved it, Sir.", [])
+    assert (second.text, second.approvals) == ("Saved that too.", [])
+    assert "call mom" in notes_text(tmp_path)
+
+
+async def test_auto_in_one_chat_does_not_change_another(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auto is per chat: a different chat still asks before saving."""
+    replies = [tool_call("save_note", {"text": NOTE}), AIMessage(content="Saved it, Sir.")]
+    chat_service = make_chat_service(replies, database_session_factory, tmp_path, monkeypatch)
+    auto_chat = await chat_service.start_new_conversation(Channel.WEB)
+    await ConversationStore(database_session_factory).set_auto_approve(auto_chat, True)
+    other_chat = await chat_service.start_new_conversation(Channel.WEB)
+
+    reply = await chat_service.reply(other_chat, "note: buy milk")
+
+    [request] = reply.approvals
+    assert request.summary == f"Save a note: {NOTE}"
+    assert notes_text(tmp_path) == ""
 
 
 async def test_rejected_note_is_not_saved_and_cannot_be_approved_later(
