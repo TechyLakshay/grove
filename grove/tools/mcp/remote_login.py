@@ -17,6 +17,7 @@ import asyncio
 import json
 import sys
 import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -38,6 +39,7 @@ REDIRECT_URI = f"http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}"
 LOGIN_TIMEOUT_SECONDS = 300
 # The MCP transports' own defaults: a server may keep a reply stream open for a while.
 HTTP_TIMEOUT = httpx2.Timeout(30, read=300)
+AUTHORIZATION_HEADER = "Authorization"
 LOGIN_COMMAND = "uv run grove-connect {name}"
 NOT_LOGGED_IN = (
     "the {name} connector needs a sign-in: run `" + LOGIN_COMMAND + "` on a computer with a "
@@ -127,7 +129,11 @@ def client_metadata(scopes: list[str]) -> OAuthClientMetadata:
 
 
 def signed_in_http_client(
-    name: str, url: str, scopes: list[str], storage: EncryptedTokenFile
+    name: str,
+    url: str,
+    scopes: list[str],
+    storage: EncryptedTokenFile,
+    headers: Mapping[str, str] | None = None,
 ) -> httpx2.AsyncClient:
     """An HTTP client that adds the connector's access token and renews it when needed."""
 
@@ -147,7 +153,19 @@ def signed_in_http_client(
         redirect_handler=no_redirect,
         callback_handler=no_callback,
     )
-    return httpx2.AsyncClient(auth=provider, timeout=HTTP_TIMEOUT)
+    return httpx2.AsyncClient(auth=provider, headers=dict(headers or {}), timeout=HTTP_TIMEOUT)
+
+
+def token_http_client(token: str | None, headers: Mapping[str, str]) -> httpx2.AsyncClient:
+    """An HTTP client that sends the connector's API token (if any) and extra headers.
+
+    For servers that take a token instead of a sign-in, e.g. GitHub's personal access token.
+    The token is only put in this header: the model and the logs never see it.
+    """
+    all_headers = dict(headers)
+    if token is not None:
+        all_headers[AUTHORIZATION_HEADER] = f"Bearer {token}"
+    return httpx2.AsyncClient(headers=all_headers, timeout=HTTP_TIMEOUT)
 
 
 def parse_callback(request_line: str) -> AuthorizationCodeResult | str:

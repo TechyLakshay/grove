@@ -121,6 +121,21 @@ GROUP_RULES = (
         ),
     ),
     GroupRule(
+        name="github",
+        description="the owner's GitHub: repos, code, commits, issues, pull requests",
+        prefixes=("github_",),
+        # Not plain "issue" or "branch": everyday words that would load GitHub for nothing.
+        keywords=words(
+            "github",
+            r"repos?",
+            r"repositor(?:y|ies)",
+            r"pull requests?",
+            r"prs?",
+            r"commits?",
+            r"github issues?",
+        ),
+    ),
+    GroupRule(
         name="calendar",
         description="the owner's Google Calendar: events, free time; add, move, cancel",
         prefixes=("google_calendar_",),

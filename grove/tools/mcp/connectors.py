@@ -20,7 +20,13 @@ from mcp import Client, MCPError, StdioServerParameters
 from mcp.client._transport import Transport
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
-from mcp_types import CallToolResult, TextContent
+from mcp_types import (
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    TextContent,
+    TextResourceContents,
+)
 from mcp_types import Tool as MCPTool
 from pydantic import (
     BaseModel,
@@ -34,11 +40,13 @@ from pydantic import (
 from grove.core.database import ToolAccess
 from grove.core.logging import get_logger
 from grove.tools.mcp.remote_login import (
+    AUTHORIZATION_HEADER,
     NOT_LOGGED_IN,
     SECRET_KEY_VARIABLE,
     LoginNeededError,
     signed_in_http_client,
     token_file,
+    token_http_client,
 )
 from grove.tools.registry import Tool, ToolError, ToolFunction
 
@@ -87,9 +95,14 @@ class ConnectorConfig(BaseModel):
     # ...or a remote server (Streamable HTTP). Exactly one of the two.
     url: str | None = None
     # "oauth": the remote server needs the owner to sign in once (uv run grove-connect <name>).
-    auth: Literal["none", "oauth"] = "none"
+    # "token": it takes an API token, read from the .env value named in `token_env_var`.
+    auth: Literal["none", "oauth", "token"] = "none"
     # Permissions to ask for at sign-in; empty = the server's default.
     scopes: list[str] = Field(default_factory=list)
+    token_env_var: str | None = None
+    # Extra HTTP headers for a remote server, e.g. which tool sets to turn on. Never secrets:
+    # this file is committed, so a token goes in .env (`token_env_var`) instead.
+    headers: dict[str, str] = Field(default_factory=dict)
     # Names of .env values this server receives; it never sees Grove's other keys.
     env_vars: list[str] = Field(default_factory=list)
     # Every tool not listed here counts as a write and needs the owner's approval. The
@@ -102,8 +115,14 @@ class ConnectorConfig(BaseModel):
         """Make sure the connector has a command or a URL, not both."""
         if (self.command is None) == (self.url is None):
             raise ValueError("give either `command` (a local server) or `url`, not both")
-        if self.auth == "oauth" and self.url is None:
-            raise ValueError("`auth: oauth` is only for remote servers (with a `url`)")
+        if self.auth != "none" and self.url is None:
+            raise ValueError(f"`auth: {self.auth}` is only for remote servers (with a `url`)")
+        if self.headers and self.url is None:
+            raise ValueError("`headers` are only for remote servers (with a `url`)")
+        if (self.auth == "token") != (self.token_env_var is not None):
+            raise ValueError("`auth: token` needs `token_env_var` (and only it uses one)")
+        if any(name.lower() == AUTHORIZATION_HEADER.lower() for name in self.headers):
+            raise ValueError("put the token in .env and name it in `token_env_var`, not headers")
         return self
 
 
@@ -158,12 +177,22 @@ def grove_tool_name(connector: str, tool: str) -> str:
     return cleaned[:MAX_TOOL_NAME_LENGTH]
 
 
+def block_text(block: ContentBlock) -> str:
+    """One piece of a tool's answer as text; pictures and files are only mentioned.
+
+    Some servers send a file's text as an embedded resource (GitHub does for file contents),
+    so its text is kept too.
+    """
+    if isinstance(block, TextContent):
+        return block.text
+    if isinstance(block, EmbeddedResource) and isinstance(block.resource, TextResourceContents):
+        return block.resource.text
+    return LEFT_OUT_NOTE.format(kind=block.type)
+
+
 def format_result(connector: str, result: CallToolResult) -> str:
     """The tool's answer as text, labelled as outside data and cut to a safe size."""
-    pieces = [
-        block.text if isinstance(block, TextContent) else LEFT_OUT_NOTE.format(kind=block.type)
-        for block in result.content
-    ]
+    pieces = [block_text(block) for block in result.content]
     text = "\n".join(pieces).strip() or EMPTY_RESULT
     if len(text) > MAX_OUTPUT_CHARACTERS:
         text = f"{text[:MAX_OUTPUT_CHARACTERS]}\n{CUT_NOTE}"
@@ -228,8 +257,13 @@ class ConnectorHub:
 
     async def _target(self, name: str, config: ConnectorConfig) -> ServerTarget:
         """What to connect to; a remote server that needs a sign-in gets its signed-in client."""
-        if config.auth != "oauth" or config.url is None:
+        if config.url is None or (config.auth == "none" and not config.headers):
             return server_target(config, self._environment)
+        if config.auth != "oauth":
+            http_client = await self._exit_stack.enter_async_context(
+                token_http_client(self._token(config), config.headers)
+            )
+            return streamable_http_client(config.url, http_client=http_client)
         secret_key = self._environment.get(SECRET_KEY_VARIABLE)
         if not secret_key or self._token_folder is None:
             raise ConnectorsConfigError(f"set {SECRET_KEY_VARIABLE} in .env for this connector")
@@ -237,9 +271,18 @@ class ConnectorHub:
         if not await storage.exists():
             raise LoginNeededError(NOT_LOGGED_IN.format(name=name))
         http_client = await self._exit_stack.enter_async_context(
-            signed_in_http_client(name, config.url, config.scopes, storage)
+            signed_in_http_client(name, config.url, config.scopes, storage, config.headers)
         )
         return streamable_http_client(config.url, http_client=http_client)
+
+    def _token(self, config: ConnectorConfig) -> str | None:
+        """The connector's API token from .env, or None if it takes none."""
+        if config.token_env_var is None:
+            return None
+        token = self._environment.get(config.token_env_var)
+        if not token:
+            raise ConnectorsConfigError(f"set {config.token_env_var} in .env for this connector")
+        return token
 
     async def __aexit__(self, *exception_details: object) -> None:
         """Close every connection (and stop local servers)."""

@@ -1,4 +1,4 @@
-"""Tests for signing in to remote MCP servers (OAuth), with no real server or browser."""
+"""Tests for remote MCP servers (OAuth sign-in, API tokens), with no real server or browser."""
 
 import asyncio
 from pathlib import Path
@@ -25,6 +25,7 @@ from grove.tools.mcp.remote_login import (
     parse_callback,
     signed_in_http_client,
     token_file,
+    token_http_client,
     wait_for_callback,
 )
 
@@ -199,3 +200,62 @@ async def test_forgetting_deletes_the_saved_login(tmp_path: Path, secret_key: st
     await storage.forget()
 
     assert not await storage.exists()
+
+
+def token_connector(url: str = SERVER_URL) -> ConnectorConfig:
+    """A remote connector that takes an API token from .env, like GitHub's."""
+    return ConnectorConfig(
+        url=url,
+        auth="token",
+        token_env_var="GITHUB_TOKEN",
+        headers={"X-MCP-Toolsets": "repos,issues"},
+    )
+
+
+async def test_an_api_token_and_extra_headers_are_sent_with_each_request() -> None:
+    """The token goes in "Authorization: Bearer", next to the connector's own headers."""
+    seen: list[tuple[str | None, str | None]] = []
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        seen.append((request.headers.get("authorization"), request.headers.get("x-mcp-toolsets")))
+        return httpx2.Response(200, json={})
+
+    client = token_http_client("fake-github-token", {"X-MCP-Toolsets": "repos,issues"})
+    client._transport = httpx2.MockTransport(server)  # noqa: SLF001 - no network in tests
+    async with client:
+        await client.post(SERVER_URL, json={})
+
+    assert seen == [("Bearer fake-github-token", "repos,issues")]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"url": SERVER_URL, "auth": "token"},
+        {"url": SERVER_URL, "token_env_var": "GITHUB_TOKEN"},
+        {"command": "python", "auth": "token", "token_env_var": "GITHUB_TOKEN"},
+        {"command": "python", "headers": {"X-MCP-Toolsets": "repos"}},
+        {"url": SERVER_URL, "headers": {"authorization": "Bearer ghp_secret"}},
+    ],
+)
+def test_token_settings_mistakes_are_refused(settings: dict[str, object]) -> None:
+    """A token needs its .env name, is only for URLs, and never goes in the committed headers."""
+    with pytest.raises(ValidationError):
+        ConnectorConfig.model_validate(settings)
+
+
+async def test_a_token_connector_without_its_token_is_skipped(tmp_path: Path) -> None:
+    """No GITHUB_TOKEN in .env: the connector is marked failed and Grove carries on."""
+    config = ConnectorsConfig(connectors={"github": token_connector()})
+
+    async with ConnectorHub(config, {}, tmp_path) as hub:
+        assert hub.states() == {"github": ConnectorState.FAILED}
+        assert hub.tools() == []
+
+
+async def test_a_token_connector_that_cannot_be_reached_is_skipped(tmp_path: Path) -> None:
+    """With a token but no server answering, Grove logs it and carries on."""
+    config = ConnectorsConfig(connectors={"github": token_connector(UNREACHABLE_URL)})
+
+    async with ConnectorHub(config, {"GITHUB_TOKEN": "fake-github-token"}, tmp_path) as hub:
+        assert hub.states() == {"github": ConnectorState.FAILED}

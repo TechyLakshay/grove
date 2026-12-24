@@ -55,7 +55,7 @@ Checkpointer = BaseCheckpointSaver
 CALL_MODEL = "call_model"
 RUN_TOOLS = "run_tools"
 # Each model call and each tool round is one step; this stops a model stuck in a loop.
-MAX_AGENT_STEPS = 12
+MAX_AGENT_STEPS = 50
 STEP_LIMIT_REPLY = "Sorry, that took me too many steps, so I stopped. Could you ask it another way?"
 INVALID_CALL_FEEDBACK = "Error: your call to {name} was not valid JSON ({error}). Try again."
 PARAGRAPH_BREAK = "\n\n"

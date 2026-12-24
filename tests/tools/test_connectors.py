@@ -7,6 +7,13 @@ import pytest
 from mcp import StdioServerParameters
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as ServerToolError
+from mcp_types import (
+    CallToolResult,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+    TextResourceContents,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.runner import tool_schema
@@ -18,6 +25,7 @@ from grove.tools.mcp.connectors import (
     ConnectorsConfig,
     ConnectorsConfigError,
     ConnectorState,
+    format_result,
     grove_tool_name,
     load_connectors_config,
     server_target,
@@ -202,3 +210,21 @@ async def test_the_calculator_runs_as_a_real_local_server() -> None:
         "calculator": ConnectorState.CONNECTED,
         "broken": ConnectorState.FAILED,
     }
+
+
+def test_a_file_sent_as_an_embedded_resource_keeps_its_text() -> None:
+    """GitHub sends file contents as a resource; the text reaches the model, pictures don't."""
+    readme = TextResourceContents(uri="repo://grove/README.md", text="# Grove\nA personal agent.")
+    result = CallToolResult(
+        content=[
+            TextContent(type="text", text="successfully downloaded text file"),
+            EmbeddedResource(type="resource", resource=readme),
+            ImageContent(type="image", data="aGk=", mime_type="image/png"),
+        ]
+    )
+
+    text = format_result("github", result)
+
+    assert "# Grove\nA personal agent." in text
+    assert "[image content left out]" in text
+    assert text.startswith("Result from the github connector")
