@@ -42,9 +42,13 @@ connectors:
     env_vars: [SLACK_USER_TOKEN, TIMEZONE]
     read_only_tools: [channels, read, search]
 
-  # Example of a remote server (not ready yet: needs login support, step 2 of the plan).
-  # github:
-  #   description: Read repositories, issues and pull requests.
-  #   enabled: false
-  #   url: https://api.githubcopilot.com/mcp/
-  #   read_only_tools: [get_file_contents, list_issues, search_repositories]
+  # A remote server with sign-in (OAuth), e.g. Notion's official one. To use it: uncomment,
+  # run `uv run grove-connect notion` once (opens the browser), then set `enabled: true`.
+  # Run Grove once and check the log for the tool names, then list the read-only ones here;
+  # every tool not listed asks for approval. See docs/remote-connectors.md.
+  notion:
+    description: Your Notion pages and databases.
+    enabled: true
+    url: https://mcp.notion.com/mcp
+    auth: oauth
+    read_only_tools: []

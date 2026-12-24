@@ -45,6 +45,8 @@ grove = "grove.api.app:run"
 grove-worker = "grove.workers.worker:run"
 # `uv run grove-google-login` connects Google once (docs/google-setup.md).
 grove-google-login = "grove.tools.mcp.google_server:login"
+# `uv run grove-connect <name>` signs in to a remote MCP connector once (docs/connectors.md).
+grove-connect = "grove.tools.mcp.remote_login:login"
 # `uv run grove-web-password` sets the web app's password (prints the line for .env).
 grove-web-password = "grove.api.auth:make_password_hash"
 
