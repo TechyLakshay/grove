@@ -3,23 +3,81 @@
 When the agent wants to change something (send, save, buy), its run pauses and a row is saved
 here. The owner approves or rejects it (e.g. with Telegram buttons), and the run resumes. A
 request can be decided only once, so a double tap or a retry can never run an action twice.
+
+The owner can also pick "Always allow" for a tool; AlwaysAllowedFile remembers those tools, and
+the agent then runs them without asking (they are still written to the audit log).
 """
 
+import asyncio
 from datetime import timedelta
+from pathlib import Path
 
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.config import Clock
 from grove.core.database import Approval, ApprovalStatus
+from grove.memory.preferences import write_atomically
 
 # An old request may no longer make sense ("book the 5 pm slot" two days later).
 APPROVAL_LIFETIME = timedelta(hours=24)
 APPROVAL_LIST_LIMIT = 50
+ALWAYS_ALLOWED_FILE_NAME = "always_allowed.json"
 
 
 class ApprovalNotPendingError(Exception):
     """The request was already decided, has expired, or does not exist."""
+
+
+class AlwaysAllowedTools(BaseModel):
+    """The tools the owner chose "Always allow" for, kept in grove_data/always_allowed.json."""
+
+    tools: list[str] = []
+
+
+class AlwaysAllowedFile:
+    """Reads and changes the owner's list of tools that run without asking.
+
+    The owner can read or edit the file by hand; a broken file counts as an empty list, so a
+    mistake in it makes Grove ask more, never less.
+    """
+
+    def __init__(self, data_folder: Path) -> None:
+        """Use always_allowed.json in the owner's data folder."""
+        self.path = data_folder / ALWAYS_ALLOWED_FILE_NAME
+        self._write_lock = asyncio.Lock()
+
+    async def tool_names(self) -> set[str]:
+        """The names of the tools that run without asking."""
+        return set((await self._load()).tools)
+
+    async def allow(self, tool_name: str) -> None:
+        """Let this tool run without asking from now on."""
+        async with self._write_lock:
+            names = await self.tool_names()
+            await self._save(names | {tool_name})
+
+    async def revoke(self, tool_name: str) -> None:
+        """Ask for this tool again before it runs."""
+        async with self._write_lock:
+            names = await self.tool_names()
+            await self._save(names - {tool_name})
+
+    async def _load(self) -> AlwaysAllowedTools:
+        """The saved list, or an empty one if there is no file or it is broken."""
+        if not self.path.exists():
+            return AlwaysAllowedTools()
+        text = await asyncio.to_thread(self.path.read_text, encoding="utf-8")
+        try:
+            return AlwaysAllowedTools.model_validate_json(text)
+        except ValidationError:
+            return AlwaysAllowedTools()
+
+    async def _save(self, names: set[str]) -> None:
+        """Write the list sorted, so the file is easy to read (temporary file, then swap)."""
+        text = AlwaysAllowedTools(tools=sorted(names)).model_dump_json(indent=2)
+        await asyncio.to_thread(write_atomically, self.path, text)
 
 
 class ApprovalStore:

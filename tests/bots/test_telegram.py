@@ -40,7 +40,7 @@ class FakeChatService:
         """Answer every message with the given reply."""
         self.reply_text = reply
         self.approvals: list[ApprovalRequest] = []
-        self.decisions: list[tuple[int, bool]] = []
+        self.decisions: list[tuple[int, ...]] = []
         self.decide_error: Exception | None = None
         self.received_messages: list[str] = []
         self.new_conversation_channels: list[Channel] = []
@@ -63,11 +63,14 @@ class FakeChatService:
         """Pretend the owner is user 1."""
         return 1
 
-    async def decide(self, approval_id: int, approved: bool) -> SimpleNamespace:
+    async def decide(
+        self, approval_id: int, approved: bool, always: bool = False
+    ) -> SimpleNamespace:
         """Record the decision, or fail like an already-decided request."""
         if self.decide_error is not None:
             raise self.decide_error
-        self.decisions.append((approval_id, approved))
+        decision = (approval_id, approved, always) if always else (approval_id, approved)
+        self.decisions.append(decision)
         return SimpleNamespace(summary="Save a note: buy milk", approved=approved)
 
     async def continue_after(self, approval: SimpleNamespace) -> ChatReply:
@@ -531,8 +534,9 @@ async def test_actions_to_approve_come_with_buttons() -> None:
     first_call, prompt_call = update.message.reply_text.call_args_list
     assert "On it." in first_call.args[0]
     assert prompt_call.args[0] == "🔐 Grove wants to:\nSave a note: buy milk\n\nApprove?"
-    [[approve, reject]] = prompt_call.kwargs["reply_markup"].inline_keyboard
+    [[approve, reject], [always]] = prompt_call.kwargs["reply_markup"].inline_keyboard
     assert (approve.callback_data, reject.callback_data) == ("approval:5:yes", "approval:5:no")
+    assert always.callback_data == "approval:5:always"
 
 
 async def test_owner_tap_records_the_decision_and_continues() -> None:
@@ -547,6 +551,18 @@ async def test_owner_tap_records_the_decision_and_continues() -> None:
         "🔐 Save a note: buy milk\n\n✅ Approved"
     )
     assert "Saved it." in tap.callback_query.message.reply_text.call_args.args[0]
+
+
+async def test_always_allow_tap_approves_and_says_it_will_not_ask_again() -> None:
+    """Always allow approves this action and remembers the choice, and the prompt says so."""
+    chat_service = FakeChatService()
+    tap = make_button_tap(OWNER_ID, "approval:5:always")
+
+    await make_bot(chat_service).handle_approval_button(tap, None)
+
+    assert chat_service.decisions == [(5, True, True)]
+    edited_text = tap.callback_query.edit_message_text.call_args.args[0]
+    assert "won't ask again" in edited_text
 
 
 async def test_strangers_cannot_approve() -> None:

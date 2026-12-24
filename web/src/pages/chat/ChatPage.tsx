@@ -67,13 +67,22 @@ function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: 
     },
     [navigate, viewKey],
   );
-  const chat = useChat({ initialConversationId, onConversation, onReplyFinished: refresh });
+  const conversation =
+    conversations.status === 'ready'
+      ? conversations.data.find((item) => item.id === conversationId)
+      : undefined;
+  // The switch starts where this chat left it (Ask for a new chat) until the owner flips it.
+  const [autoChoice, setAutoChoice] = useState<boolean | null>(null);
+  const autoApprove = autoChoice ?? conversation?.auto_approve ?? false;
+  const chat = useChat({
+    initialConversationId,
+    onConversation,
+    onReplyFinished: refresh,
+    autoApprove,
+  });
   useSendDraft(draft, viewKey, chat.send);
 
-  const title =
-    conversations.status === 'ready'
-      ? conversations.data.find((conversation) => conversation.id === conversationId)?.title
-      : undefined;
+  const title = conversation?.title;
   const waiting = chat.items.some((item) => item.kind === 'approval' && !item.decided);
   let status = 'Here with you';
   if (waiting) status = 'Waiting for your OK…';
@@ -134,6 +143,8 @@ function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: 
       <ChatComposer
         name={appearance.name}
         streaming={chat.streaming}
+        autoApprove={autoApprove}
+        onAutoApproveChange={setAutoChoice}
         onSend={chat.send}
         onStop={chat.stop}
       />

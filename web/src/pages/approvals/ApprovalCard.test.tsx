@@ -43,7 +43,7 @@ describe('ApprovalCard', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/approvals/5');
     expect(init?.method).toBe('POST');
-    expect(init?.body).toBe(JSON.stringify({ approved: true }));
+    expect(init?.body).toBe(JSON.stringify({ approved: true, always: false }));
     expect((init?.headers as Record<string, string>)[CSRF_HEADER]).toBe(CSRF_VALUE);
     expect(onEvent).toHaveBeenCalledWith({ event: 'token', data: 'Sent.' });
     expect(onSettled).toHaveBeenCalledWith(true, true);
@@ -59,8 +59,24 @@ describe('ApprovalCard', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Reject' }));
 
-    expect(fetchMock.mock.calls[0][1]?.body).toBe(JSON.stringify({ approved: false }));
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ approved: false, always: false }),
+    );
     expect(await screen.findByText('Rejected · nothing was done')).toBeInTheDocument();
+  });
+
+  it('approves and stops asking when Always allow is clicked', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(sseResponse(['event: done\ndata: {"conversation_id": 2}\n\n']));
+    vi.stubGlobal('fetch', fetchMock);
+    const { onSettled } = renderCard();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Always allow' }));
+
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(JSON.stringify({ approved: true, always: true }));
+    expect(onSettled).toHaveBeenCalledWith(true, true);
+    expect(await screen.findByText(/won't ask again/)).toBeInTheDocument();
   });
 
   it('shows the server detail when the action was already decided', async () => {

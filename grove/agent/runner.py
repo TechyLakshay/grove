@@ -38,6 +38,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel
 
+from grove.agent.approvals import AlwaysAllowedFile
 from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
@@ -86,6 +87,10 @@ class AgentState(TypedDict, total=False):
     # The optional tool groups the model gets (besides core); load_tools adds to them.
     # Missing (a run saved before groups existed) means every tool, as before.
     tool_groups: Annotated[list[str] | None, add_groups]
+    # Write calls of the latest model step that the owner set to "Always allow". Decided in the
+    # model step, which never re-runs on resume, so the list stays the same while the tool step
+    # pauses and resumes; otherwise a resumed decision could land on the wrong action.
+    auto_approved: list[str]
 
 
 class RunUsage(BaseModel):
@@ -211,10 +216,19 @@ def wants_tools(state: AgentState) -> str:
     return END
 
 
-def run_config(run_id: str, conversation_key: str | None = None) -> RunnableConfig:
-    """LangGraph settings for one run: thread ID (for checkpoints), step limit, conversation."""
+def run_config(
+    run_id: str, conversation_key: str | None = None, auto_approve: bool = False
+) -> RunnableConfig:
+    """LangGraph settings for one run: thread ID (for checkpoints), step limit, conversation.
+
+    With `auto_approve` (the chat's Auto switch), write tools run without asking the owner.
+    """
     return {
-        "configurable": {"thread_id": run_id, "conversation_key": conversation_key},
+        "configurable": {
+            "thread_id": run_id,
+            "conversation_key": conversation_key,
+            "auto_approve": auto_approve,
+        },
         "recursion_limit": MAX_AGENT_STEPS,
     }
 
@@ -228,12 +242,15 @@ class AgentRunner:
         tool_registry: ToolRegistry,
         checkpointer: BaseCheckpointSaver,
         tracer: Tracer | None = None,
+        always_allowed: AlwaysAllowedFile | None = None,
     ) -> None:
         """Build the graph once, with the chat model able to call every registered tool.
 
-        With a `tracer`, every run is also sent to Langfuse (grove/models/tracing.py).
+        With a `tracer`, every run is also sent to Langfuse (grove/models/tracing.py). Write
+        tools listed in `always_allowed` run without asking the owner.
         """
         self._tool_registry = tool_registry
+        self._always_allowed = always_allowed
         self._checkpointer = checkpointer
         self._model_router = model_router
         self._tracer = tracer or Tracer()
@@ -258,11 +275,16 @@ class AgentRunner:
         return graph.compile(checkpointer=checkpointer)
 
     async def stream_reply(
-        self, run_id: str, turns: Sequence[ChatTurn], conversation_key: str | None = None
+        self,
+        run_id: str,
+        turns: Sequence[ChatTurn],
+        conversation_key: str | None = None,
+        auto_approve: bool = False,
     ) -> AsyncIterator[str]:
         """Run the agent on a conversation and yield the reply text piece by piece.
 
-        `conversation_key` lets tools keep state (e.g. a browser tab) across its messages.
+        `conversation_key` lets tools keep state (e.g. a browser tab) across its messages;
+        `auto_approve` runs write tools without asking.
         """
         # Sizes and counts only: message text is the owner's personal data, so it is not logged.
         groups = self._selector.pick(turns)
@@ -273,22 +295,30 @@ class AgentRunner:
             "messages": [to_langchain_message(turn) for turn in turns],
             "tool_groups": groups,
         }
-        async for text in self._run(self._traced_config(run_id, conversation_key), start_state):
+        config = self._traced_config(run_id, conversation_key, auto_approve)
+        async for text in self._run(config, start_state):
             yield text
 
     async def resume_reply(
-        self, run_id: str, approved: bool, conversation_key: str | None = None
+        self,
+        run_id: str,
+        approved: bool,
+        conversation_key: str | None = None,
+        auto_approve: bool = False,
     ) -> AsyncIterator[str]:
         """Continue a paused run with the owner's decision, and yield the rest of the reply."""
         logger.info("agent_run_resumed", run_id=run_id, approved=approved)
         resume = Command(resume={"approved": approved})
-        async for text in self._run(self._traced_config(run_id, conversation_key), resume):
+        config = self._traced_config(run_id, conversation_key, auto_approve)
+        async for text in self._run(config, resume):
             yield text
 
-    def _traced_config(self, run_id: str, conversation_key: str | None) -> RunnableConfig:
+    def _traced_config(
+        self, run_id: str, conversation_key: str | None, auto_approve: bool
+    ) -> RunnableConfig:
         """The run's settings, plus Langfuse's when tracing is on (one session per chat)."""
         tracing = self._tracer.run_config(run_id, session_id=conversation_key)
-        return {**run_config(run_id, conversation_key), **tracing}
+        return {**run_config(run_id, conversation_key, auto_approve), **tracing}
 
     async def pending_actions(self, run_id: str) -> list[PendingAction]:
         """The write actions a paused run is waiting on; empty if the run is not paused."""
@@ -381,9 +411,7 @@ class AgentRunner:
             duration_ms=elapsed_ms(started),
         )
 
-    async def _call_model(
-        self, state: AgentState, config: RunnableConfig
-    ) -> dict[str, list[AnyMessage]]:
+    async def _call_model(self, state: AgentState, config: RunnableConfig) -> AgentState:
         """Ask the model for its next move: an answer, or tools to call."""
         started = time.perf_counter()
         tools = self._selector.tools_for(state.get("tool_groups"))
@@ -402,7 +430,21 @@ class AgentRunner:
             invalid_tool_calls=len(reply.invalid_tool_calls),
             duration_ms=elapsed_ms(started),
         )
-        return {"messages": [reply]}
+        auto_approve = config["configurable"].get("auto_approve", False)
+        auto_approved = await self._auto_approved(reply.tool_calls, auto_approve)
+        return {"messages": [reply], "auto_approved": auto_approved}
+
+    async def _auto_approved(self, tool_calls: Sequence[ToolCall], auto_approve: bool) -> list[str]:
+        """The IDs of the calls that run without asking the owner.
+
+        All of them when the chat is on Auto; otherwise those of "Always allow" tools.
+        """
+        if auto_approve:
+            return [call["id"] for call in tool_calls]
+        if self._always_allowed is None or not tool_calls:
+            return []
+        allowed_names = await self._always_allowed.tool_names()
+        return [call["id"] for call in tool_calls if call["name"] in allowed_names]
 
     def _model_with(self, tools: Sequence[Tool]) -> ChatModel:
         """The chat model with exactly these tools, reused for the same set."""
@@ -419,7 +461,7 @@ class AgentRunner:
         conversation_key = config["configurable"].get("conversation_key")
         # On resume LangGraph runs this node again from the top, so all approvals are asked
         # for before any tool runs; otherwise a tool could run twice.
-        decisions = self._ask_owner(last_message.tool_calls)
+        decisions = self._ask_owner(last_message.tool_calls, state.get("auto_approved", []))
         results: list[AnyMessage] = [
             ToolMessage(
                 content=INVALID_CALL_FEEDBACK.format(name=call["name"], error=call["error"]),
@@ -448,12 +490,20 @@ class AgentRunner:
         ]
         return self._selector.known(asked)
 
-    def _ask_owner(self, tool_calls: Sequence[ToolCall]) -> dict[str, bool]:
-        """Pause for each write call in turn; return {tool call ID: approved?}."""
+    def _ask_owner(
+        self, tool_calls: Sequence[ToolCall], auto_approved: Sequence[str]
+    ) -> dict[str, bool]:
+        """Pause for each write call in turn; return {tool call ID: approved?}.
+
+        Calls in `auto_approved` are not asked about; they run as if approved.
+        """
         decisions: dict[str, bool] = {}
         for call in tool_calls:
             tool = self._tool_registry.find(call["name"])
             if tool is None or tool.access != ToolAccess.WRITE:
+                continue
+            if call["id"] in auto_approved:
+                logger.info("approval_skipped", tool=call["name"])
                 continue
             # The first time, interrupt() pauses the run here. When resumed, it returns the
             # owner's decision, and the next write call (if any) pauses in turn.

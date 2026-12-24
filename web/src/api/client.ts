@@ -6,6 +6,7 @@ import {
   CSRF_VALUE,
   type ActivityItem,
   type Appearance,
+  type AllowedTool,
   type ApprovalItem,
   type ChatMessage,
   type Connector,
@@ -154,26 +155,47 @@ export const deleteAllConversations = () =>
 export const getMessages = (conversationId: number, signal?: AbortSignal) =>
   getJson<ChatMessage[]>(`/api/conversations/${conversationId}/messages`, signal);
 
-/** Sends a chat message and streams Grove's reply into onEvent. */
+/**
+ * Sends a chat message and streams Grove's reply into onEvent.
+ * autoApprove sets the chat's Ask / Auto switch (true: actions run without asking).
+ */
 export const sendChatMessage = (
   message: string,
   conversationId: number | null,
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal,
-) => stream('/api/chat', { message, conversation_id: conversationId }, onEvent, signal);
+  autoApprove = false,
+) =>
+  stream(
+    '/api/chat',
+    { message, conversation_id: conversationId, auto_approve: autoApprove },
+    onEvent,
+    signal,
+  );
 
 // ---------- Approvals ----------
 
 export const getApprovals = (status: 'pending' | 'decided', signal?: AbortSignal) =>
   getJson<ApprovalItem[]>(`/api/approvals?status=${status}`, signal);
 
-/** Approves or rejects an action and streams the rest of Grove's reply. 409 = already decided. */
+/**
+ * Approves or rejects an action and streams the rest of Grove's reply. 409 = already decided.
+ * With always, the action is approved and that kind of action stops asking.
+ */
 export const decideApproval = (
   approvalId: number,
   approved: boolean,
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal,
-) => stream(`/api/approvals/${approvalId}`, { approved }, onEvent, signal);
+  always = false,
+) => stream(`/api/approvals/${approvalId}`, { approved, always }, onEvent, signal);
+
+export const getAlwaysAllowed = (signal?: AbortSignal) =>
+  getJson<AllowedTool[]>('/api/always-allowed', signal);
+
+/** Makes Grove ask again before using this tool. */
+export const revokeAlwaysAllowed = (toolName: string) =>
+  sendEmpty('DELETE', `/api/always-allowed/${encodeURIComponent(toolName)}`);
 
 // ---------- To-dos ----------
 
