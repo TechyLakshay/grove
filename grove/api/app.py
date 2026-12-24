@@ -62,7 +62,11 @@ from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
-from grove.tools.mcp.connectors import ConnectorHub, load_connectors_config
+from grove.tools.mcp.connectors import (
+    CONNECTOR_FOLDER_NAME,
+    ConnectorHub,
+    load_connectors_config,
+)
 from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
 from grove.tools.selection import ToolSelector, build_load_tools_tool
 
@@ -228,7 +232,11 @@ def build_tool_registry(
 
 def create_connector_hub(settings: Settings) -> ConnectorHub:
     """Grove's MCP client for the connectors in config/connectors.yaml (plan/connectors.md)."""
-    return ConnectorHub(load_connectors_config(settings.connectors_config_path), load_environment())
+    return ConnectorHub(
+        load_connectors_config(settings.connectors_config_path),
+        load_environment(),
+        settings.grove_data_path / CONNECTOR_FOLDER_NAME,
+    )
 
 
 def start_health_checks(

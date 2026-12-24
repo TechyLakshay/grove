@@ -315,6 +315,84 @@ it again later; Grove starts by itself. The public IP changes, but Tailscale doe
 | "Google login has expired" | Log in again on the laptop, copy `grove_data/connectors/google_token.enc` to the server |
 | Can't reach the server at all | EC2 console → instance → **Connect → EC2 serial console** or re-add the SSH rule for My IP |
 
+## 13. Automatic deploys (CD)
+
+After this one-time setup, every push to `main` that passes CI updates the server by itself:
+
+```
+push to main → CI (lint + tests) passes → GitHub joins your Tailscale network
+            → SSH to the server with a deploy-only key → deploy/update.sh
+            → backup, git pull, rebuild, wait for /health → green tick (or a failure email)
+```
+
+No port opens on AWS: GitHub reaches the server through Tailscale. The deploy key can only run
+`update.sh`; even if it leaked, nobody could get a shell with it.
+
+**1. Make a deploy key** (laptop, PowerShell, in a folder outside the repo):
+
+```powershell
+ssh-keygen -t ed25519 -f grove-deploy -N '""' -C grove-github-deploy
+```
+
+This makes `grove-deploy` (private, goes to GitHub) and `grove-deploy.pub` (public, goes to the
+server).
+
+**2. Let the key run only the update** (server): open `~/.ssh/authorized_keys` with
+`nano ~/.ssh/authorized_keys` and add **one** line at the end, with the whole text of
+`grove-deploy.pub` after the options:
+
+```
+restrict,command="cd ~/grove && bash deploy/update.sh" ssh-ed25519 AAAA...your key... grove-github-deploy
+```
+
+`restrict` turns off everything else (terminal, port forwarding); `command=` runs the update
+whatever GitHub asks for.
+
+**3. Save the server's identity** (laptop, with Tailscale on):
+
+```powershell
+ssh-keyscan grove-aws
+```
+
+Copy the output lines; GitHub uses them to be sure it talks to your real server.
+
+**4. Let GitHub join your Tailscale network** (Tailscale admin console):
+- **Access controls**: add `"tagOwners": {"tag:ci": ["autogroup:admin"]},` inside the policy and
+  save. (With the default "allow all" policy nothing else is needed; if you restricted access,
+  also allow `tag:ci` to reach the server on port 22.)
+- **Settings → OAuth clients → Generate**: scope **Auth Keys: write**, tag **tag:ci**. Copy the
+  client ID and secret (the secret is shown once).
+
+GitHub's runners appear as short-lived `tag:ci` machines and remove themselves after each run.
+
+**5. Add the secrets to GitHub** (repo → Settings → Secrets and variables → Actions):
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `TS_OAUTH_CLIENT_ID` | from step 4 |
+| Secret | `TS_OAUTH_SECRET` | from step 4 |
+| Secret | `DEPLOY_SSH_KEY` | the whole `grove-deploy` file (private key) |
+| Secret | `DEPLOY_KNOWN_HOSTS` | the lines from step 3 |
+| Variable | `DEPLOY_HOST` | `grove-aws` (the server's Tailscale name) |
+| Variable | `DEPLOY_USER` | `ec2-user` |
+
+Then delete `grove-deploy` from the laptop: GitHub has it, and the server only trusts it for
+updates.
+
+**6. Try it**: repo → **Actions → Deploy → Run workflow**. Open the run to watch `update.sh`'s
+output. From now on, merging to `main` deploys by itself.
+
+**If a deploy fails:** the job turns red and GitHub emails you; the server keeps running what
+it had if the build failed, and `update.sh` made a backup first. Read the step's output, or on
+the server `docker compose logs --tail=100 grove worker`.
+
+| Problem | Fix |
+|---|---|
+| `ping` step times out | Server off, or its Tailscale name isn't `grove-aws` (check `tailscale status`) |
+| `Host key verification failed` | Redo step 3 and update `DEPLOY_KNOWN_HOSTS` |
+| `Permission denied (publickey)` | The line in `authorized_keys` doesn't match `grove-deploy.pub`; or Tailscale SSH is on for the server (`tailscale set --ssh=false` there) |
+| `git pull` fails | Files were edited on the server; undo with `git -C ~/grove status` / `git checkout -- <file>` |
+
 ## Interview cheat sheet
 
 - **Why one VM + Docker Compose?** One user, one machine: simple, cheap, easy to reason about.

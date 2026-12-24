@@ -139,6 +139,14 @@ connectors:
 and sent as a header. First real use: GitHub, read-only token (task 3.17b).
 
 ### Step 3: one-click login (OAuth), the Connect button
+
+**Built (sign-in from the terminal):** `auth: oauth` in `connectors.yaml` plus
+`uv run grove-connect <name>` (grove/tools/mcp/remote_login.py, docs/remote-connectors.md).
+Tokens are stored per connector as an encrypted file in `grove_data/connectors/` (like the
+Google token) instead of a table: one small file per app, owner-readable location, and the
+same copy-to-the-server flow. Still to do: the web Connect button below (step 6).
+
+The original design:
 - A `connections` table: connector name, status (connected / expired / error), granted scopes,
   and the tokens, **encrypted** with a key from `.env` (`CONNECTOR_SECRET_KEY`).
 - The MCP SDK's OAuth client (`mcp.client.auth`) does the standard MCP login: it finds the

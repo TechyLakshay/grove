@@ -12,11 +12,13 @@ from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anyio
 import yaml
 from mcp import Client, MCPError, StdioServerParameters
+from mcp.client._transport import Transport
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, TextContent
 from mcp_types import Tool as MCPTool
@@ -31,6 +33,13 @@ from pydantic import (
 
 from grove.core.database import ToolAccess
 from grove.core.logging import get_logger
+from grove.tools.mcp.remote_login import (
+    NOT_LOGGED_IN,
+    SECRET_KEY_VARIABLE,
+    LoginNeededError,
+    signed_in_http_client,
+    token_file,
+)
 from grove.tools.registry import Tool, ToolError, ToolFunction
 
 logger = get_logger(__name__)
@@ -38,6 +47,8 @@ logger = get_logger(__name__)
 CONNECTOR_NAME_PATTERN = r"^[a-z][a-z0-9_]{0,30}$"
 # In the config, `command: python` means the Python Grove itself runs on (its own packages).
 PYTHON_COMMAND = "python"
+# Where connectors' sign-in tokens live, inside the owner's data folder.
+CONNECTOR_FOLDER_NAME = "connectors"
 DEFAULT_TIMEOUT_SECONDS = 30
 # Model-facing tool names may be at most 64 characters (see TOOL_NAME_PATTERN).
 MAX_TOOL_NAME_LENGTH = 64
@@ -75,6 +86,10 @@ class ConnectorConfig(BaseModel):
     args: list[str] = Field(default_factory=list)
     # ...or a remote server (Streamable HTTP). Exactly one of the two.
     url: str | None = None
+    # "oauth": the remote server needs the owner to sign in once (uv run grove-connect <name>).
+    auth: Literal["none", "oauth"] = "none"
+    # Permissions to ask for at sign-in; empty = the server's default.
+    scopes: list[str] = Field(default_factory=list)
     # Names of .env values this server receives; it never sees Grove's other keys.
     env_vars: list[str] = Field(default_factory=list)
     # Every tool not listed here counts as a write and needs the owner's approval. The
@@ -87,6 +102,8 @@ class ConnectorConfig(BaseModel):
         """Make sure the connector has a command or a URL, not both."""
         if (self.command is None) == (self.url is None):
             raise ValueError("give either `command` (a local server) or `url`, not both")
+        if self.auth == "oauth" and self.url is None:
+            raise ValueError("`auth: oauth` is only for remote servers (with a `url`)")
         return self
 
 
@@ -166,8 +183,9 @@ class ConnectorState(StrEnum):
     FAILED = "failed"
 
 
-# What a connector connects to: a URL, a command to start, or (in tests) a server object.
-ServerTarget = StdioServerParameters | str | MCPServer
+# What a connector connects to: a URL, a command to start, a signed-in remote connection,
+# or (in tests) a server object.
+ServerTarget = StdioServerParameters | str | Transport | MCPServer
 
 
 class ConnectorHub:
@@ -178,10 +196,19 @@ class ConnectorHub:
     logged and skipped, so one broken app never stops Grove.
     """
 
-    def __init__(self, config: ConnectorsConfig, environment: Mapping[str, str]) -> None:
-        """Use the connectors in the config; .env values are given only to those that list them."""
+    def __init__(
+        self,
+        config: ConnectorsConfig,
+        environment: Mapping[str, str],
+        token_folder: Path | None = None,
+    ) -> None:
+        """Use the connectors in the config; .env values are given only to those that list them.
+
+        `token_folder` holds remote connectors' sign-in tokens (grove_data/connectors).
+        """
         self._config = config
         self._environment = environment
+        self._token_folder = token_folder
         self._exit_stack = AsyncExitStack()
         self._clients: dict[str, Client] = {}
         self._configs: dict[str, ConnectorConfig] = {}
@@ -192,12 +219,27 @@ class ConnectorHub:
         """Connect every enabled connector."""
         for name, connector_config in self._config.enabled().items():
             try:
-                target = server_target(connector_config, self._environment)
-            except ConnectorsConfigError as error:
+                target = await self._target(name, connector_config)
+            except (ConnectorsConfigError, LoginNeededError) as error:
                 self._mark_failed(name, error)
                 continue
             await self.add(name, connector_config, target)
         return self
+
+    async def _target(self, name: str, config: ConnectorConfig) -> ServerTarget:
+        """What to connect to; a remote server that needs a sign-in gets its signed-in client."""
+        if config.auth != "oauth" or config.url is None:
+            return server_target(config, self._environment)
+        secret_key = self._environment.get(SECRET_KEY_VARIABLE)
+        if not secret_key or self._token_folder is None:
+            raise ConnectorsConfigError(f"set {SECRET_KEY_VARIABLE} in .env for this connector")
+        storage = token_file(self._token_folder, name, secret_key)
+        if not await storage.exists():
+            raise LoginNeededError(NOT_LOGGED_IN.format(name=name))
+        http_client = await self._exit_stack.enter_async_context(
+            signed_in_http_client(name, config.url, config.scopes, storage)
+        )
+        return streamable_http_client(config.url, http_client=http_client)
 
     async def __aexit__(self, *exception_details: object) -> None:
         """Close every connection (and stop local servers)."""
@@ -211,7 +253,7 @@ class ConnectorHub:
             )
             mcp_tools = await list_all_tools(client)
         # The SDK reports a server that exits or a URL that refuses as an ExceptionGroup.
-        except (MCPError, OSError, ExceptionGroup) as error:
+        except (MCPError, OSError, ExceptionGroup, LoginNeededError) as error:
             self._mark_failed(name, error)
             return False
         self._clients[name] = client
@@ -237,7 +279,13 @@ class ConnectorHub:
         timeout = self._configs[connector].timeout_seconds
         try:
             result = await client.call_tool(mcp_tool_name, arguments, read_timeout_seconds=timeout)
-        except (MCPError, anyio.ClosedResourceError, anyio.BrokenResourceError, OSError) as error:
+        except (
+            MCPError,
+            anyio.ClosedResourceError,
+            anyio.BrokenResourceError,
+            OSError,
+            LoginNeededError,
+        ) as error:
             raise ToolError(CALL_FAILED.format(connector=connector, error=error)) from error
         if result.is_error:
             raise ToolError(format_result(connector, result))

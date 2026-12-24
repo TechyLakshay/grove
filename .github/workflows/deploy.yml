@@ -1,0 +1,61 @@
+# Deploys Grove to the AWS server after every push to main that passes CI (docs/deploy.md, 13).
+#
+# The runner joins the owner's Tailscale network for a few minutes (no port is open on the
+# server), then SSHes in with a deploy-only key. On the server that key is tied to one
+# command, deploy/update.sh (back up, pull, rebuild, wait for /health), so even a leaked
+# key can't open a shell there.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # A "Run workflow" button in the Actions tab, to deploy again by hand.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits for the running one instead of cutting it off.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Only when CI passed for a push to main (not for a pull request), or when started by hand.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Rebuilding on a small server takes a few minutes; update.sh waits up to 3 more for health.
+    timeout-minutes: 30
+    steps:
+      - name: Join the Tailscale network
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          # Wait until the server answers on the Tailscale network before going on.
+          ping: ${{ vars.DEPLOY_HOST }}
+
+      - name: Set up the deploy key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # The server's own key, saved once from the laptop: stops a fake server answering.
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Update Grove on the server
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        # The server runs deploy/update.sh for this key whatever command is sent.
+        run: ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$DEPLOY_USER@$DEPLOY_HOST"
