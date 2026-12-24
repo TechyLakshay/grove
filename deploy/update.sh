@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Updates Grove on the server: back up, get the new code, rebuild, restart, check health.
 # Usage, on the server, from the grove folder:  bash deploy/update.sh
+# GitHub also runs it after each push to main (.github/workflows/deploy.yml).
 set -euo pipefail
 
 HEALTH_URL="http://127.0.0.1:8000/health"
@@ -11,7 +12,8 @@ HEALTH_WAIT_SECONDS=5
 cd "$(dirname "$0")/.."
 
 echo "==> Backing up first, so a bad update can be undone"
-docker compose run --rm backup
+# -T: no terminal needed, so this also works when GitHub runs it (automatic deploys).
+docker compose run --rm -T backup
 
 echo "==> Getting the new code"
 git pull --ff-only
