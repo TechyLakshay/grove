@@ -24,6 +24,8 @@ const DECIDED_TEXT: Record<Decision, string> = {
 type ApprovalCardProps = {
   approvalId: number;
   summary: string;
+  // False when "Always allow" would change nothing, so the button is hidden.
+  canAlwaysAllow: boolean;
   // The top line: what kind of action this is.
   heading: ReactNode;
   // Extra details on the right of the top line, e.g. "2 min ago".
@@ -37,7 +39,7 @@ type ApprovalCardProps = {
 
 /** One action waiting for the owner, with Approve & …, Always allow and Reject. */
 export function ApprovalCard(props: ApprovalCardProps) {
-  const { approvalId, summary, heading, meta, verb, onEvent, onSettled } = props;
+  const { approvalId, summary, canAlwaysAllow, heading, meta, verb, onEvent, onSettled } = props;
   const [phase, setPhase] = useState<Phase>({ name: 'open' });
   const [error, setError] = useState<string | null>(null);
 
@@ -76,7 +78,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <div className="approval-card__summary">{summary}</div>
       </div>
       <div className="approval-card__actions">
-        <Actions phase={phase} verb={verb} onDecide={decide} />
+        <Actions phase={phase} verb={verb} canAlwaysAllow={canAlwaysAllow} onDecide={decide} />
         {error && (
           <p className="inline-error" role="alert">
             {error}
@@ -87,9 +89,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
   );
 }
 
-type ActionsProps = { phase: Phase; verb: string; onDecide: (decision: Decision) => void };
+type ActionsProps = {
+  phase: Phase;
+  verb: string;
+  canAlwaysAllow: boolean;
+  onDecide: (decision: Decision) => void;
+};
 
-function Actions({ phase, verb, onDecide }: ActionsProps) {
+function Actions({ phase, verb, canAlwaysAllow, onDecide }: ActionsProps) {
   if (phase.name === 'decided') {
     const rejected = phase.decision === 'reject';
     return (
@@ -117,15 +124,17 @@ function Actions({ phase, verb, onDecide }: ActionsProps) {
       >
         {sendingNow('approve') ? 'Approving…' : `Approve & ${verb}`}
       </button>
-      <button
-        type="button"
-        className="btn-secondary"
-        disabled={sending}
-        title="Approve this, and do this kind of action without asking from now on"
-        onClick={() => onDecide('always')}
-      >
-        {sendingNow('always') ? 'Approving…' : 'Always allow'}
-      </button>
+      {canAlwaysAllow && (
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={sending}
+          title="Approve this, and do this kind of action without asking from now on"
+          onClick={() => onDecide('always')}
+        >
+          {sendingNow('always') ? 'Approving…' : 'Always allow'}
+        </button>
+      )}
       <button
         type="button"
         className="btn-secondary"

@@ -31,6 +31,7 @@ from grove.core.database import (
 from grove.memory.dates import format_spoken_day, format_spoken_time
 from grove.memory.preferences import write_atomically
 from grove.memory.schedules import SCHEDULED_ACTION_PREFIX
+from grove.tools.registry import always_asks
 
 APPEARANCE_FILE_NAME = "appearance.json"
 MAX_TITLE_LENGTH = 60
@@ -134,6 +135,8 @@ class ApprovalView(BaseModel):
     status: str
     created_at: datetime
     decided_at: datetime | None
+    # False when "Always allow" would change nothing, so it is not offered.
+    can_always_allow: bool
 
 
 class TodoView(BaseModel):
@@ -359,6 +362,7 @@ def approval_view(approval: Approval) -> ApprovalView:
         status=str(approval.status),
         created_at=approval.created_at,
         decided_at=approval.decided_at,
+        can_always_allow=not always_asks(approval.run_id, approval.tool_name),
     )
 
 

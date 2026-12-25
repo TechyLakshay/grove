@@ -87,6 +87,7 @@ function PendingApproval({
       <ApprovalCard
         approvalId={approval.id}
         summary={approval.summary}
+        canAlwaysAllow={approval.can_always_allow}
         heading={
           <>
             <Chip tone="warn">{approval.app}</Chip>

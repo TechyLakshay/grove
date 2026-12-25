@@ -9,7 +9,7 @@ from grove.memory.conversations import ConversationStore
 from grove.memory.schedules import ScheduleService
 from grove.memory.todos import TodoService
 from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
-from grove.tools.registry import ToolRegistry
+from grove.tools.registry import ToolRegistry, always_asks
 from grove.tools.watching import AppReadError, Look
 from tests.fakes import TEST_CLOCK
 
@@ -289,3 +289,17 @@ async def test_a_trigger_that_cannot_work_is_refused_at_once(
     # The secret address is for the owner's eyes; the model's answers end up in logs.
     assert saved.hook_token not in hook.output
     assert "Copy address" in hook.output
+
+
+@pytest.mark.parametrize(
+    ("run_id", "tool", "asks"),
+    [
+        ("chat-1", "google_gmail_send", False),
+        ("on-trigger-5-20261225", "google_gmail_send", True),
+        # Otherwise a chat on Auto could hand out lasting permission without the owner's tap.
+        ("chat-1", "let_trigger_act_alone", True),
+    ],
+)
+def test_some_actions_ask_even_on_auto(run_id: str, tool: str, asks: bool) -> None:
+    """Auto and "Always allow" never cover these."""
+    assert always_asks(run_id, tool) is asks

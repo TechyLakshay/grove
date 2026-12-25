@@ -318,6 +318,20 @@ tasks:
           args: {app: gmail, what: "hr|infosys", then_do: "draft|reply"}
       no_calls: [schedule_action, add_goal, google_gmail_send]
 
+  # From a real night: Grove promised to send by itself, then asked while the owner slept.
+  - id: trigger-send-without-asking
+    message: >-
+      if an urgent email comes from sam@example.com reply for me that i can only come after 6pm.
+      i am going to sleep so just send it, no draft and dont ask me
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: gmail, what: "sam"}
+        - tool: let_trigger_act_alone
+          args: {tool: google_gmail_send, arguments: "sam@example.com"}
+      needs_approval: [let_trigger_act_alone]
+      no_calls: [google_gmail_send, schedule_action, add_goal]
+
   - id: trigger-webhook
     message: i want my phone shortcut to ping you when i reach office, then tell me my first meeting
     expect:

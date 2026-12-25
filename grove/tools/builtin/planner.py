@@ -5,10 +5,12 @@
 - schedule_action: Grove does something itself at a time ("send me a joke at 5:19").
 - add_goal: Grove keeps working on something and speaks up when there is news.
 - add_trigger: when something happens (app, web page, file, webhook), tell the owner or do it.
+- let_trigger_act_alone: approve one exact action a trigger then does without asking.
 - pause_schedule: put a repeating one or a trigger on hold, or resume it.
 - move_schedule / cancel_schedule: change or stop reminders, jobs, or the morning brief.
 
-These only change Grove's own lists, so they run without an approval prompt. Each one returns
+All but let_trigger_act_alone only change Grove's own lists, so they run without an approval
+prompt. Each one returns
 exactly what happened (number, worked-out time), so the reply never has to guess.
 Tools that change existing items take several numbers at once: every tool call is another
 slow model round trip, so "move 16, 17 and 18 to today" should be one call, not three.
@@ -39,13 +41,15 @@ from grove.memory.schedules import (
     format_schedule,
 )
 from grove.memory.todos import TodoService, format_todo
-from grove.tools.registry import Tool, ToolError, tool_context_if_any
+from grove.tools.registry import PREAPPROVE_TOOL, Tool, ToolError, tool_context_if_any
 from grove.tools.watching import AppReadError, Look, source_name
 
 GetOwnerId = Callable[[], Awaitable[int]]
 CloseTodo = Callable[[int, int], Awaitable[Todo | None]]
 # Looks once at (app, target, arguments); raises AppReadError if that can't be watched.
 FirstLook = Callable[[str, str | None, dict[str, object] | None], Awaitable[Look]]
+# The registered tool with this name, if there is one.
+FindTool = Callable[[str], Tool | None]
 
 ADD_TODO_DESCRIPTION = (
     "Add something the owner needs to do themselves to their to-do list. Use it when they ask, "
@@ -83,6 +87,25 @@ ADD_TRIGGER_DESCRIPTION = (
     "email comes', 'when CI fails', 'when this page changes', 'any news about X', 'when HR "
     "replies, draft an answer'. Grove watches all the time, so never ask for a time or how often."
 )
+MAX_ALONE_PER_DAY = 3
+LET_TRIGGER_ACT_DESCRIPTION = (
+    "Let a trigger do one fixed action by itself when it fires, without asking then, e.g. send "
+    "this exact email to this person. The owner approves it once, now. Set the trigger with "
+    "add_trigger first."
+)
+ALONE_SUMMARY = (
+    "Let trigger #s{trigger_id} do exactly this by itself, without asking again, each time it "
+    "fires (at most {limit} times a day):\n{tool}\n{details}"
+)
+ALONE_CONFIRMED = (
+    "Approved: {line}. When it fires, exactly this runs without asking, at most {limit} times a "
+    "day; after that the owner is only told."
+)
+NOT_AN_APP_ACTION = (
+    "{tool!r} is not an action of a connected app. Find its exact name with find_tools."
+)
+WRONG_ARGUMENTS = "{tool} needs {required}, and takes only {known}."
+NO_SUCH_TRIGGER = "There is no active trigger #s{trigger_id}. Set it with add_trigger first."
 PAUSE_SCHEDULE_DESCRIPTION = (
     "Put repeating reminders, jobs, goals or triggers on hold, or resume paused ones, by their "
     "numbers."
@@ -277,6 +300,17 @@ class AddTriggerInput(BaseModel):
     )
 
 
+class LetTriggerActInput(BaseModel):
+    """What the model passes to let_trigger_act_alone."""
+
+    trigger_id: int = Field(ge=1, description="The trigger's number: 25 for #s25.")
+    tool: str = Field(description="Exact name of the app's tool to run, e.g. google_gmail_send.")
+    arguments: dict[str, object] = Field(
+        description="Everything that tool needs, final and complete, e.g. to, subject and body. "
+        "It runs exactly like this every time, with no placeholders."
+    )
+
+
 class PauseScheduleInput(ScheduleNumbersInput):
     """What the model passes to pause_schedule."""
 
@@ -395,6 +429,29 @@ def check_page(url: str) -> str:
     return url
 
 
+def alone_summary(request: LetTriggerActInput) -> str:
+    """The card the owner approves. Nothing is shortened: what they read is what will run."""
+    details = "\n".join(f"{name}: {value}" for name, value in request.arguments.items())
+    return ALONE_SUMMARY.format(
+        trigger_id=request.trigger_id, limit=MAX_ALONE_PER_DAY, tool=request.tool, details=details
+    )
+
+
+def check_app_action(tool: Tool | None, request: LetTriggerActInput) -> None:
+    """Refuse an action that can't work, now rather than when the trigger fires."""
+    if tool is None or tool.connector is None or tool.access != ToolAccess.WRITE:
+        raise ToolError(NOT_AN_APP_ACTION.format(tool=request.tool))
+    schema = tool.parameters()
+    required, known = set(schema.get("required", [])), set(schema.get("properties", {}))
+    given = set(request.arguments)
+    if not required <= given or not given <= known:
+        raise ToolError(
+            WRONG_ARGUMENTS.format(
+                tool=request.tool, required=sorted(required), known=sorted(known)
+            )
+        )
+
+
 def trigger_note(app: str, target: str | None) -> str:
     """What else the owner should know about a new trigger."""
     if app == "github" and target is None:
@@ -411,8 +468,10 @@ class ScheduleTools:
         get_owner_id: GetOwnerId,
         watchable_apps: Collection[str],
         first_look: FirstLook | None,
+        find_tool: FindTool,
     ) -> None:
         """Save schedules with the given service, for the owner; try triggers out first."""
+        self._find_tool = find_tool
         self._service = schedule_service
         self._get_owner_id = get_owner_id
         self._watchable_apps = watchable_apps
@@ -433,6 +492,15 @@ class ScheduleTools:
             internal_tool("add_goal", ADD_GOAL_DESCRIPTION, AddGoalInput, self.add_goal),
             internal_tool(
                 "add_trigger", ADD_TRIGGER_DESCRIPTION, AddTriggerInput, self.add_trigger
+            ),
+            Tool(
+                name=PREAPPROVE_TOOL,
+                description=LET_TRIGGER_ACT_DESCRIPTION,
+                input_model=LetTriggerActInput,
+                # Unlike the others it leads to real actions, so the owner must approve it.
+                access=ToolAccess.WRITE,
+                run=self.let_trigger_act_alone,
+                approval_summary=alone_summary,
             ),
             internal_tool(
                 "pause_schedule",
@@ -515,6 +583,17 @@ class ScheduleTools:
         except ScheduleTimeError as error:
             raise ToolError(str(error)) from error
         return f"{self._confirm('Trigger set:', schedule)}{trigger_note(trigger.app, target)}"
+
+    async def let_trigger_act_alone(self, request: LetTriggerActInput) -> str:
+        """Save the exact action the owner just approved for a trigger."""
+        check_app_action(self._find_tool(request.tool), request)
+        trigger = await self._service.approve_action(
+            await self._get_owner_id(), request.trigger_id, request.tool, request.arguments
+        )
+        if trigger is None:
+            raise ToolError(NO_SUCH_TRIGGER.format(trigger_id=request.trigger_id))
+        line = format_schedule(trigger, self._service.clock)
+        return ALONE_CONFIRMED.format(line=line, limit=MAX_ALONE_PER_DAY)
 
     async def _try_out(
         self, app: str, target: str | None, arguments: dict[str, object] | None
@@ -612,9 +691,13 @@ def build_schedule_tools(
     get_owner_id: GetOwnerId,
     watchable_apps: Collection[str] = (),
     first_look: FirstLook | None = None,
+    find_tool: FindTool = lambda _: None,
 ) -> list[Tool]:
     """Create the reminder, scheduled-job, goal and trigger tools."""
-    return ScheduleTools(schedule_service, get_owner_id, watchable_apps, first_look).tools()
+    schedule_tools = ScheduleTools(
+        schedule_service, get_owner_id, watchable_apps, first_look, find_tool
+    )
+    return schedule_tools.tools()
 
 
 def internal_tool(

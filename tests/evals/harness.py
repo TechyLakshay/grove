@@ -419,7 +419,10 @@ def build_eval_tools(
         *build_basic_tools(EVAL_CLOCK),
         *build_todo_tools(TodoService(session_factory, EVAL_CLOCK), owner_id),
         *build_schedule_tools(
-            ScheduleService(session_factory, EVAL_CLOCK), owner_id, WATCHABLE_APPS
+            ScheduleService(session_factory, EVAL_CLOCK),
+            owner_id,
+            WATCHABLE_APPS,
+            find_tool=registry.find,
         ),
         *fake_web_tools(),
         *build_notes_tools(NotesFile(notes_folder, EVAL_CLOCK)),

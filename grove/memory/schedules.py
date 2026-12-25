@@ -179,7 +179,8 @@ def format_trigger(trigger: Schedule) -> str:
     """Write one trigger as "#s5 🔔 gmail, until Fri 01 Jan: an urgent email arrives"."""
     when = "⏸ paused" if trigger.status == ScheduleStatus.PAUSED else f"🔔 {trigger.when_text}"
     then_do = f" → {trigger.then_do}" if trigger.then_do else ""
-    return f"#s{trigger.id} {when}: {trigger.instruction}{then_do}"
+    alone = " (approved, runs without asking)" if trigger.approved_action else ""
+    return f"#s{trigger.id} {when}: {trigger.instruction}{then_do}{alone}"
 
 
 def format_schedule(schedule: Schedule, clock: Clock) -> str:
@@ -330,6 +331,27 @@ class ScheduleService:
                 ends_at=ends_at,
             )
             session.add(trigger)
+            await session.commit()
+            return trigger
+
+    async def approve_action(
+        self, user_id: int, trigger_id: int, tool: str, arguments: dict[str, object]
+    ) -> Schedule | None:
+        """Let a trigger do one exact action by itself; None if there is no such trigger."""
+        async with self._session_factory() as session:
+            trigger = await session.scalar(
+                select(Schedule).where(
+                    Schedule.id == trigger_id,
+                    Schedule.user_id == user_id,
+                    Schedule.kind == ScheduleKind.TRIGGER,
+                    Schedule.status.in_([ScheduleStatus.ACTIVE, ScheduleStatus.PAUSED]),
+                )
+            )
+            if trigger is None:
+                return None
+            trigger.approved_action = {"tool": tool, "arguments": arguments}
+            # A trigger that only told the owner now also acts.
+            trigger.then_do = trigger.then_do or tool.replace("_", " ")
             await session.commit()
             return trigger
 

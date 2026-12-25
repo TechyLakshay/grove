@@ -440,3 +440,22 @@ async def test_a_slow_trigger_is_not_checked_twice_at_once(
     await asyncio.gather(*(setup.watcher.run(setup.tell, setup.act) for _ in range(3)))
 
     assert (setup.looks, setup.sent) == (1, [f"🔔 {TOLD}"])
+
+
+async def test_an_approved_action_has_a_lower_daily_limit(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two auto-replies answering each other must not go on all night."""
+    monkeypatch.setattr(triggers_module, "MAX_ALONE_PER_DAY", 0)
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, [verdict(n1=TOLD)])
+    trigger_id = await setup.add_trigger(then_do="reply")
+    owner = await ConversationStore(database_session_factory).get_or_create_owner()
+    await setup.schedules.approve_action(owner.id, trigger_id, "google_gmail_send", {})
+    setup.inbox = CONTRACT
+
+    await setup.check_at(FRIDAY_3PM)
+
+    assert "only telling you" in setup.sent[0]
+    assert setup.done == []
