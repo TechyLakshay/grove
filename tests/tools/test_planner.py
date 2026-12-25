@@ -19,6 +19,8 @@ PLANNER_TOOLS = [
     "drop_todo",
     "set_reminder",
     "schedule_action",
+    "add_goal",
+    "pause_schedule",
     "move_schedule",
     "cancel_schedule",
 ]
@@ -144,3 +146,39 @@ async def test_a_schedule_remembers_the_chat_it_was_set_up_in(
     async with database_session_factory() as session:
         saved = (await session.scalars(select(Schedule))).one()
     assert saved.conversation_id == chat.id
+
+
+async def test_a_goal_can_be_set_paused_and_resumed(registry: ToolRegistry) -> None:
+    """The model is told the worked-out time, and pausing twice says there is nothing to do."""
+    goal = {"goal": "Tell me when the phone is under 60k", "title": "Phone price"}
+
+    added = await registry.call("chat-1", "add_goal", {**goal, "when": "every day at 9am"})
+    paused = await registry.call("chat-1", "pause_schedule", {"schedule_ids": [1]})
+    again = await registry.call("chat-1", "pause_schedule", {"schedule_ids": [1]})
+    resume = {"schedule_ids": [1], "paused": False}
+    resumed = await registry.call("chat-1", "pause_schedule", resume)
+
+    assert added.output.startswith("Goal set: #s1 Fri 13 Nov, 09:00 AM 🔁 every day: Tell me when")
+    assert paused.output.startswith("Paused: #s1 ⏸ paused")
+    assert again.status == ToolCallStatus.ERROR
+    assert resumed.output.startswith("Resumed: #s1 Fri 13 Nov, 09:00 AM")
+
+
+@pytest.mark.parametrize(
+    ("when", "until", "problem"),
+    [
+        ("tomorrow 9am", None, "needs a repeat"),
+        ("every 15 minutes", None, "at most once an hour"),
+        ("every monday at 9am", "tomorrow", "end date is before the first run"),
+    ],
+)
+async def test_goals_that_make_no_sense_are_refused(
+    registry: ToolRegistry, when: str, until: str | None, problem: str
+) -> None:
+    """A goal needs a sensible repeat, and an end after its first run."""
+    arguments = {"goal": "Watch it", "title": "Watch", "when": when, "until": until}
+
+    result = await registry.call("chat-1", "add_goal", arguments)
+
+    assert result.status == ToolCallStatus.ERROR
+    assert problem in result.output

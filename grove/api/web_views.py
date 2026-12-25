@@ -48,7 +48,14 @@ APP_NAMES = (
     ("browse_", "Web search"),
 )
 TODO_TOOLS = {"add_todo", "complete_todo", "drop_todo", "move_todo"}
-SCHEDULE_TOOLS = {"set_reminder", "schedule_action", "move_schedule", "cancel_schedule"}
+SCHEDULE_TOOLS = {
+    "set_reminder",
+    "schedule_action",
+    "add_goal",
+    "pause_schedule",
+    "move_schedule",
+    "cancel_schedule",
+}
 MascotKind = Literal[
     "sprout", "acorn", "mushroom", "firefly", "cactus", "pebble", "fox", "owl", "frog", "bunny"
 ]

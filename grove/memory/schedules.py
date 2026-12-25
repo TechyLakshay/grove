@@ -3,6 +3,7 @@
 - reminder: the owner gets "⏰ Reminder: ..." (optionally about a to-do).
 - action: Grove carries out an instruction and sends the result ("send me a joke at 5:19").
 - brief: the morning brief.
+- goal: something Grove keeps working on, with notes between runs (grove/workers/goals.py).
 
 The worker calls claim_due() every minute. Each firing gets a row in schedule_runs, unique per
 (schedule, due time), so the database itself makes sure nothing fires twice.
@@ -51,7 +52,12 @@ KIND_LABELS = {
     ScheduleKind.REMINDER: "reminder",
     ScheduleKind.ACTION: "you do",
     ScheduleKind.BRIEF: "morning brief",
+    ScheduleKind.GOAL: "goal you work on",
 }
+# Goals use the model and tools on every run, so they repeat less often than reminders may.
+MIN_GOAL_INTERVAL = timedelta(hours=1)
+MAX_NOTES_IN_PROMPT = 500
+LISTED_STATUSES = (ScheduleStatus.ACTIVE, ScheduleStatus.PAUSED)
 
 
 class ScheduleTimeError(ValueError):
@@ -98,18 +104,22 @@ def format_schedule(schedule: Schedule, clock: Clock) -> str:
     when = format_spoken_time(clock.local(schedule.next_run_at))
     if schedule.repeat:
         when = f"{when} 🔁 {describe_repeat(schedule.repeat)}"
+    if schedule.status == ScheduleStatus.PAUSED:
+        when = "⏸ paused"
     what = schedule.instruction or schedule.title
     return f"#s{schedule.id} {when}: {what}"
 
 
 def format_schedules_section(schedules: list[Schedule], clock: Clock) -> str | None:
-    """The active schedules as a prompt section, or None if there are none."""
+    """The active and paused schedules as a prompt section, or None if there are none."""
     if not schedules:
         return None
     lines = [SCHEDULES_INTRO, "", "Scheduled:"]
     for schedule in schedules:
         label = KIND_LABELS[schedule.kind]
         lines.append(f"- {format_schedule(schedule, clock)} [{label}]")
+        if schedule.notes:
+            lines.append(f"  Found so far (data): {schedule.notes[:MAX_NOTES_IN_PROMPT]}")
     return "\n".join(lines)
 
 
@@ -131,6 +141,7 @@ class ScheduleService:
         instruction: str | None = None,
         todo_id: int | None = None,
         conversation_id: int | None = None,
+        ends_at: datetime | None = None,
     ) -> Schedule:
         """Save a new schedule; raises ScheduleTimeError if the time is unclear or past.
 
@@ -148,16 +159,93 @@ class ScheduleService:
                 when_text=when_text,
                 repeat=rule,
                 next_run_at=next_run_at,
+                ends_at=ends_at,
             )
             session.add(schedule)
             await session.commit()
             return schedule
 
-    async def active(self, user_id: int, limit: int = ACTIVE_SCHEDULE_LIMIT) -> list[Schedule]:
-        """The schedules that will still fire, soonest first."""
+    async def add_goal(
+        self,
+        user_id: int,
+        title: str,
+        instruction: str,
+        when_text: str,
+        repeat: str | None = None,
+        until: str | None = None,
+        conversation_id: int | None = None,
+    ) -> Schedule:
+        """Save a goal: like a repeating action, with an optional last day."""
+        now = self.clock.now()
+        next_run_at, rule = first_run(when_text, repeat, now)
+        if rule is None:
+            raise ScheduleTimeError("a goal needs a repeat, like 'every day at 9am'.")
+        interval = repeat_interval(rule)
+        if interval is not None and interval < MIN_GOAL_INTERVAL:
+            raise ScheduleTimeError("a goal can be worked on at most once an hour.")
+        ends_at = None
+        if until:
+            last_day = resolve_due(until, now)
+            if last_day is None:
+                raise ScheduleTimeError(f"could not work out an end date from {until!r}.")
+            # "until Friday" includes Friday.
+            ends_at = datetime.combine(last_day.date(), time.max, tzinfo=now.tzinfo)
+            if next_run_at > ends_at:
+                raise ScheduleTimeError("the end date is before the first run.")
+        return await self.add(
+            user_id,
+            ScheduleKind.GOAL,
+            title,
+            when_text,
+            repeat,
+            instruction,
+            conversation_id=conversation_id,
+            ends_at=ends_at,
+        )
+
+    async def save_progress(self, schedule_id: int, notes: str, reached: bool) -> None:
+        """Keep what a goal run found; a goal that was reached stops."""
+        values: dict[str, object] = {"notes": notes}
+        if reached:
+            values["status"] = ScheduleStatus.FINISHED
+        statement = (
+            update(Schedule)
+            # A goal the owner cancelled during the run stays cancelled.
+            .where(Schedule.id == schedule_id, Schedule.status != ScheduleStatus.CANCELLED)
+            .values(**values)
+        )
+        async with self._session_factory() as session:
+            await session.execute(statement)
+            await session.commit()
+
+    async def set_paused(self, user_id: int, schedule_id: int, paused: bool) -> Schedule | None:
+        """Pause or resume a repeating schedule; None if there is nothing to change."""
+        expected = ScheduleStatus.ACTIVE if paused else ScheduleStatus.PAUSED
+        async with self._session_factory() as session:
+            schedule = await session.get(Schedule, schedule_id)
+            if (
+                schedule is None
+                or schedule.user_id != user_id
+                or schedule.repeat is None
+                or schedule.status != expected
+            ):
+                return None
+            schedule.status = ScheduleStatus.PAUSED if paused else ScheduleStatus.ACTIVE
+            now = self.clock.now()
+            # Runs missed while paused are not made up for.
+            if not paused and schedule.next_run_at <= now:
+                self._move_to_next_time(schedule, now)
+            await session.commit()
+            return schedule
+
+    async def active(
+        self, user_id: int, limit: int = ACTIVE_SCHEDULE_LIMIT, include_paused: bool = False
+    ) -> list[Schedule]:
+        """The schedules that will still fire, soonest first (and the paused ones, if asked)."""
+        statuses = LISTED_STATUSES if include_paused else (ScheduleStatus.ACTIVE,)
         statement = (
             select(Schedule)
-            .where(Schedule.user_id == user_id, Schedule.status == ScheduleStatus.ACTIVE)
+            .where(Schedule.user_id == user_id, Schedule.status.in_(statuses))
             .order_by(Schedule.next_run_at, Schedule.id)
             .limit(limit)
         )
@@ -185,7 +273,7 @@ class ScheduleService:
             .where(
                 Schedule.id == schedule_id,
                 Schedule.user_id == user_id,
-                Schedule.status == ScheduleStatus.ACTIVE,
+                Schedule.status.in_(LISTED_STATUSES),
             )
             .values(status=ScheduleStatus.CANCELLED)
             .returning(Schedule)
@@ -275,12 +363,14 @@ class ScheduleService:
         return run_id
 
     def _move_to_next_time(self, schedule: Schedule, now: datetime) -> None:
-        """A repeating schedule gets its next time; a one-time schedule is finished."""
+        """A repeating schedule gets its next time; a one-time or ended one is finished."""
         if schedule.repeat is None:
             schedule.status = ScheduleStatus.FINISHED
             return
         last = self.clock.local(schedule.next_run_at)
         schedule.next_run_at = next_occurrence(schedule.repeat, last, now)
+        if schedule.ends_at is not None and schedule.next_run_at > schedule.ends_at:
+            schedule.status = ScheduleStatus.FINISHED
 
     async def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         """Record how a run ended."""

@@ -366,9 +366,9 @@ async def close_todo(todo_id: int, action: Literal["done", "drop"], services: Se
 
 @router.get("/schedules")
 async def schedules(services: Services) -> list[ScheduleView]:
-    """The schedules that will still fire, soonest first, with their last run."""
+    """The active and paused schedules, soonest first, with their last run."""
     owner_id = await services.chat.get_owner_id()
-    active = await services.schedules.active(owner_id)
+    active = await services.schedules.active(owner_id, include_paused=True)
     last_runs = await services.schedules.last_runs([schedule.id for schedule in active])
     return [schedule_view(schedule, last_runs.get(schedule.id)) for schedule in active]
 

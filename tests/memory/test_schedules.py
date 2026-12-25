@@ -168,3 +168,50 @@ async def test_morning_brief_is_created_once_and_never_revived(
     await schedules.ensure_brief(owner_id, hour=8)
 
     assert await schedules.active(owner_id) == []
+
+
+async def test_a_paused_schedule_does_not_fire_and_skips_what_it_missed(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    schedules: ScheduleService,
+    owner_id: int,
+) -> None:
+    """Paused for two days: nothing fires, and resuming continues with the next time."""
+    goal = await schedules.add_goal(owner_id, "Price", "Check it", "every day at 9am")
+    await schedules.set_paused(owner_id, goal.id, paused=True)
+    sunday = service_at(database_session_factory, local_time(15, 10))
+
+    assert await sunday.claim_due() == []
+    assert await sunday.active(owner_id) == []
+    assert len(await sunday.active(owner_id, include_paused=True)) == 1
+    resumed = await sunday.set_paused(owner_id, goal.id, paused=False)
+
+    assert resumed is not None
+    assert sunday.clock.local(resumed.next_run_at) == local_time(16, 9)
+
+
+async def test_a_paused_goal_can_be_cancelled(schedules: ScheduleService, owner_id: int) -> None:
+    """Cancelling works on a paused goal too, and a late run can't bring it back."""
+    goal = await schedules.add_goal(owner_id, "Price", "Check it", "every day at 9am")
+    await schedules.set_paused(owner_id, goal.id, paused=True)
+
+    cancelled = await schedules.cancel(owner_id, goal.id)
+    await schedules.save_progress(goal.id, "found it", reached=True)
+
+    assert cancelled is not None
+    assert await schedules.active(owner_id, include_paused=True) == []
+
+
+async def test_a_goal_stops_after_its_last_day(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    schedules: ScheduleService,
+    owner_id: int,
+) -> None:
+    """A goal until Saturday includes Saturday's run, and there is none on Sunday."""
+    await schedules.add_goal(owner_id, "Price", "Check it", "every day at 9am", until="saturday")
+
+    statuses = []
+    for day in (13, 14, 15):
+        claimed = await service_at(database_session_factory, local_time(day, 9)).claim_due()
+        statuses.append([run.schedule.status for run in claimed])
+
+    assert statuses == [[ScheduleStatus.ACTIVE], [ScheduleStatus.FINISHED], []]

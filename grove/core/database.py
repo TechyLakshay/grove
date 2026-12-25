@@ -224,13 +224,17 @@ class ScheduleKind(StrEnum):
     ACTION = "action"
     # The morning brief: what is due today.
     BRIEF = "brief"
+    # A standing goal Grove works on again and again; it speaks up only when there is news.
+    GOAL = "goal"
 
 
 class ScheduleStatus(StrEnum):
     """Whether a schedule will still fire."""
 
     ACTIVE = "active"
-    # A one-time schedule that has fired.
+    # On hold until the owner resumes it.
+    PAUSED = "paused"
+    # A one-time schedule that has fired, or a goal that was reached or has ended.
     FINISHED = "finished"
     CANCELLED = "cancelled"
 
@@ -259,6 +263,10 @@ class Schedule(Base):
     when_text: Mapped[str] = mapped_column(String(MAX_DUE_LENGTH))
     # None = once; otherwise a rule worked out in code, e.g. "daily" or "weekly:mon,thu".
     repeat: Mapped[str | None] = mapped_column(String(MAX_REPEAT_LENGTH))
+    # For goals: what Grove found so far, so the next run can tell what is new.
+    notes: Mapped[str | None] = mapped_column(Text)
+    # For goals: no runs after this moment (None: until reached or cancelled).
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The only thing the worker looks at; None once a one-time schedule has fired.
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[ScheduleStatus] = mapped_column(
@@ -273,6 +281,8 @@ class RunStatus(StrEnum):
 
     RUNNING = "running"
     SENT = "sent"
+    # A goal was worked on, but there was no news, so nothing was sent.
+    QUIET = "quiet"
     FAILED = "failed"
     # Too late to be useful (e.g. the worker was off), so nothing was sent.
     SKIPPED = "skipped"

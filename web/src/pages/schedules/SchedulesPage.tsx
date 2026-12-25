@@ -13,10 +13,12 @@ const KIND_CHIPS: Record<ScheduleItem['kind'], { tone: ChipTone; label: string }
   brief: { tone: 'violet', label: 'Grove job' },
   reminder: { tone: 'plain', label: 'Reminder' },
   action: { tone: 'warn', label: 'Action' },
+  goal: { tone: 'ok', label: 'Goal' },
 };
 
 const STATUS_CHIPS: Record<ScheduleItem['status'], { tone: ChipTone; label: string }> = {
   active: { tone: 'ok', label: 'Active' },
+  paused: { tone: 'warn', label: 'Paused' },
   finished: { tone: 'plain', label: 'Finished' },
   cancelled: { tone: 'plain', label: 'Cancelled' },
 };
@@ -85,7 +87,7 @@ function ScheduleStats({ schedules }: { schedules: ScheduleItem[] }) {
         <span className="schedule-stat__label">Active</span>
         <span className="schedule-stat__value">{plural(active.length, 'schedule')}</span>
         <span className="schedule-stat__note">
-          {ended > 0 ? `${ended} finished or cancelled` : 'All running'}
+          {ended > 0 ? `${ended} not running` : 'All running'}
         </span>
       </div>
     </div>
@@ -161,7 +163,11 @@ function ScheduleRow({
         <Chip tone={kind.tone}>{kind.label}</Chip>
       </td>
       <td className="schedule-when">{capitalize(schedule.when_text)}</td>
-      <td>{schedule.next_run_at ? formatWhen(schedule.next_run_at) : '—'}</td>
+      <td>
+        {schedule.status === 'active' && schedule.next_run_at
+          ? formatWhen(schedule.next_run_at)
+          : '—'}
+      </td>
       <td className="cell-muted">{lastRunText(schedule)}</td>
       <td>
         <Chip tone={status.tone}>{status.label}</Chip>

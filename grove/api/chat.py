@@ -50,8 +50,9 @@ CORE_RULES = """## Rules that always apply
   when done, drop_todo to remove, move_todo for a new date.
 - At a set time, once or repeating: set_reminder to remind them, schedule_action for something
   YOU do then (a joke, the weather, news). move_schedule / cancel_schedule change or stop one,
-  including the morning brief. Never pick a time or repeat they didn't say: ask first. When
-  they correct one you just made, move it instead of adding another.
+  including the morning brief; pause_schedule holds one. add_goal is for something to keep
+  working on until it is reached ("tell me when..."). Never pick a time or repeat they didn't
+  say: ask first. When they correct one you just made, move it instead of adding another.
 - Only say something is done (added, sent, scheduled, changed) after its tool succeeded in
   this reply; never say you are doing it without calling the tool. If a tool fails, say so
   once and drop it. Never promise to do something later except with schedule_action.
@@ -236,7 +237,7 @@ class PlannerContext:
     async def sections(self, user_id: int, clock: Clock) -> list[str | None]:
         """The to-do, schedule and recent-actions sections (None when one is empty)."""
         todos = await self._todo_service.open_todos(user_id)
-        schedules = await self._schedule_service.active(user_id)
+        schedules = await self._schedule_service.active(user_id, include_paused=True)
         return [
             format_todos_section(todos, clock),
             format_schedules_section(schedules, clock),
@@ -380,16 +381,8 @@ class ChatService:
         saved_message = await self._conversation_store.add_message(
             conversation_id, MessageRole.USER, user_message
         )
-        about_owner = await self._memory_service.about_owner_context()
-        memory_context = await self._memory_service.build_context(
-            conversation.user_id, user_message
-        )
-        planner_sections = await self._planner_context.sections(conversation.user_id, self._clock)
         history = await self._conversation_store.recent_messages(conversation_id)
-        # Read on every message, so edits to the identity file apply without a restart.
-        identity = await load_identity(self._identity_path)
-        context_sections = [about_owner, memory_context, *planner_sections]
-        turns = build_chat_turns(identity, context_sections, history, self._clock.now())
+        turns = await self._build_prompt(conversation.user_id, user_message, history)
 
         reply_parts: list[str] = []
         # One agent run per message; its ID ties together the run's checkpoints and audit rows.
@@ -415,6 +408,41 @@ class ChatService:
             yield attachment
         for request in await self._request_approvals(run_id, conversation_id):
             yield request
+
+    async def _build_prompt(
+        self, user_id: int, request: str, history: list[Message]
+    ) -> list[ChatTurn]:
+        """Everything the agent is told: persona, rules, what Grove knows, and the messages."""
+        about_owner = await self._memory_service.about_owner_context()
+        memory_context = await self._memory_service.build_context(user_id, request)
+        planner_sections = await self._planner_context.sections(user_id, self._clock)
+        # Read on every message, so edits to the identity file apply without a restart.
+        identity = await load_identity(self._identity_path)
+        context_sections = [about_owner, memory_context, *planner_sections]
+        return build_chat_turns(identity, context_sections, history, self._clock.now())
+
+    async def work_in_background(
+        self, run_id: str, conversation_id: int, request: str
+    ) -> ChatReply:
+        """Run the agent on a request that is not part of the chat, and return what it says.
+
+        Nothing is saved to the chat: the caller decides whether the owner hears about it. The
+        owner isn't watching, so the chat's Auto switch does not count: write actions ask.
+        """
+        conversation = await self._conversation_store.get_conversation(conversation_id)
+        message = Message(role=MessageRole.USER, content=request, created_at=self._clock.now())
+        turns = await self._build_prompt(conversation.user_id, request, [message])
+        key = conversation_key(conversation_id)
+        pieces = [text async for text in self._agent_runner.stream_reply(run_id, turns, key)]
+        return ChatReply(
+            text="".join(pieces),
+            attachments=self._tool_outbox.take(run_id),
+            approvals=await self._request_approvals(run_id, conversation_id),
+        )
+
+    async def forget_background_run(self, run_id: str) -> None:
+        """Delete the saved state of a finished background run."""
+        await self._agent_runner.forget_runs([run_id])
 
     async def _save_reply(self, conversation_id: int, reply: str) -> None:
         """Save Grove's reply; a run that paused before writing anything leaves no message."""

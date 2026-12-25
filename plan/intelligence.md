@@ -26,7 +26,7 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 | Act | every message | model → tool → model, until done | ✅ |
 | Self-check | every message | "I said I'd do it. Did I?" | ✅ built, P0 |
 | Watch | every 30 min | look at mail, calendar, to-dos; speak up only if it matters | ✅ built, P1 |
-| Goal | daily, per goal | work on a standing goal, note progress, stop when reached | P2 |
+| Goal | daily, per goal | work on a standing goal, note progress, stop when reached | ✅ built, P2 |
 | Learn | nightly | feedback and failures → lessons → better replies | P5 |
 
 ## P0: Honesty (built, needs a real chat check)
@@ -52,9 +52,12 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 
 Example: "Track my job applications and tell me when someone replies."
 
-- [ ] `schedules`: `notes` (what it learned last time), `paused` status, an end date or max runs.
-- [ ] Tools during a run: `update_goal_notes`, `finish_goal`; a run with no news stays silent.
-- [ ] Chat: "pause the iPhone one", "how is my X goal going?".
+- [x] A goal is a schedule with notes from earlier runs and an optional last day. "Until Friday"
+      includes Friday; the last run always reports.
+- [x] Two steps per run (`grove/workers/goals.py`): work on it with tools, then a review decides
+      "is this news?", "is it reached?" and writes the notes. No news = no message.
+- [x] Unattended means careful: write actions ask, even in a chat set to Auto.
+- [x] Chat: "track ...", "tell me when ...", "pause the iPhone one", "how is my X goal going?".
 - [ ] Runs interrupted by a restart are resumed once (4.6).
 
 ## P3: Evals that test real intelligence (3.20+)

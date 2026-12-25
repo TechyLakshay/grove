@@ -4,6 +4,7 @@ Every minute it claims the schedules that are due (see ScheduleService.claim_due
 - reminder: sends "⏰ Reminder: ...".
 - action: Grove's agent carries out the instruction ("send me a joke") and the result is sent.
 - brief: the morning brief, a short message with what is due today.
+- goal: Grove works on it and speaks up only when there is news (see grove/workers/goals.py).
 
 Every 30 minutes it also checks in on the owner's day (see grove/workers/checkin.py).
 
@@ -58,6 +59,7 @@ from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.registry import Tool, ToolRegistry
 from grove.workers.checkin import CheckIn
+from grove.workers.goals import GoalWorker
 
 logger = get_logger(__name__)
 
@@ -186,7 +188,7 @@ async def run_due_schedules(ctx: dict[str, Any]) -> None:
     logger.debug("schedules_checked", due=len(claimed))
     # Each run on its own: one failing job must not stop the others.
     results = await asyncio.gather(
-        *(fire(services, run.schedule) for run in claimed), return_exceptions=True
+        *(fire(services, run) for run in claimed), return_exceptions=True
     )
     for run, result in zip(claimed, results, strict=True):
         await record_result(services, run, result)
@@ -202,7 +204,8 @@ async def check_in_on_owner(ctx: dict[str, Any]) -> None:
 async def record_result(services: WorkerServices, run: ClaimedRun, result: object) -> None:
     """Log how a run went, and tell the owner when one failed."""
     if not isinstance(result, Exception):
-        await services.schedule_service.finish_run(run.run_id, RunStatus.SENT)
+        status = result if isinstance(result, RunStatus) else RunStatus.SENT
+        await services.schedule_service.finish_run(run.run_id, status)
         return
     logger.error("schedule_run_failed", schedule_id=run.schedule.id, error=repr(result))
     await services.schedule_service.finish_run(run.run_id, RunStatus.FAILED, repr(result))
@@ -210,8 +213,9 @@ async def record_result(services: WorkerServices, run: ClaimedRun, result: objec
         await deliver(services, RUN_FAILED_TEXT.format(title=run.schedule.title), run.schedule)
 
 
-async def fire(services: WorkerServices, schedule: Schedule) -> None:
-    """Run one due schedule according to its kind."""
+async def fire(services: WorkerServices, run: ClaimedRun) -> RunStatus:
+    """Run one due schedule according to its kind, and say whether the owner heard of it."""
+    schedule = run.schedule
     if services.notifier is None:
         raise RuntimeError(NO_TELEGRAM)
     logger.info("schedule_due", schedule_id=schedule.id, kind=schedule.kind)
@@ -219,8 +223,11 @@ async def fire(services: WorkerServices, schedule: Schedule) -> None:
         await run_scheduled_action(services, schedule)
     elif schedule.kind == ScheduleKind.BRIEF:
         await send_morning_brief(services)
+    elif schedule.kind == ScheduleKind.GOAL:
+        return await work_on_goal(services, run)
     else:
         await deliver(services, reminder_text(schedule), schedule)
+    return RunStatus.SENT
 
 
 def reminder_text(schedule: Schedule) -> str:
@@ -266,6 +273,22 @@ async def run_scheduled_action(services: WorkerServices, schedule: Schedule) -> 
     # Memory extraction runs in the background; let it finish before the job ends.
     await chat_service.wait_for_background_tasks()
     logger.info("scheduled_action_done", schedule_id=schedule.id, approvals=len(reply.approvals))
+
+
+async def work_on_goal(services: WorkerServices, run: ClaimedRun) -> RunStatus:
+    """Work on a goal once; the owner only hears about it when there is something to say."""
+    conversation_id = await delivery_conversation(services, run.schedule)
+    goal_worker = GoalWorker(
+        services.chat_service, services.schedule_service, services.model_router
+    )
+    reply = await goal_worker.run(run.schedule, run.run_id, conversation_id)
+    if reply is None:
+        return RunStatus.QUIET
+    await services.notifier.send_reply(reply)
+    await services.conversation_store.add_message(
+        conversation_id, MessageRole.ASSISTANT, reply.text
+    )
+    return RunStatus.SENT
 
 
 async def send_morning_brief(services: WorkerServices) -> None:

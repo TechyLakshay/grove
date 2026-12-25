@@ -3,6 +3,8 @@
 - add_todo / move_todo / complete_todo / drop_todo: things the owner does themselves.
 - set_reminder: the owner gets "⏰ Reminder: ..." at a time, once or repeating.
 - schedule_action: Grove does something itself at a time ("send me a joke at 5:19").
+- add_goal: Grove keeps working on something and speaks up when there is news.
+- pause_schedule: put a repeating one on hold, or resume it.
 - move_schedule / cancel_schedule: change or stop reminders, jobs, or the morning brief.
 
 These only change Grove's own lists, so they run without an approval prompt. Each one returns
@@ -57,6 +59,15 @@ SCHEDULE_ACTION_DESCRIPTION = (
     "owner doing something themselves, use set_reminder. Only use a time the owner said; if "
     "they didn't say when, ask first."
 )
+ADD_GOAL_DESCRIPTION = (
+    "Keep working on something for the owner until it is reached: 'track my job applications', "
+    "'tell me when the price is under 60k'. Grove works on it at each run, remembers what it "
+    "found, and messages only when there is news. For the same message every time (weather, a "
+    "joke), use schedule_action. If they didn't say how often, ask or suggest once a day."
+)
+PAUSE_SCHEDULE_DESCRIPTION = (
+    "Put repeating reminders, jobs or goals on hold, or resume paused ones, by their numbers."
+)
 MOVE_SCHEDULE_DESCRIPTION = (
     "Change the time of reminders, scheduled jobs, or the morning brief, by their numbers (e.g. "
     "'move my brief to 7am'). Several numbers move to the same time in one call. A repeat is "
@@ -76,6 +87,10 @@ TIME_HELP = (
 MAX_ITEMS_PER_CALL = 30
 NO_TODOS = "the owner has no open to-do {numbers}. Check the to-do list in your instructions."
 NO_SCHEDULES = "there is no active schedule {numbers}. Check the schedules in your instructions."
+NOTHING_TO_PAUSE = (
+    "nothing to change for {numbers}: only repeating, active schedules can be paused, and only "
+    "paused ones resumed."
+)
 NOT_FOUND_NOTE = "Not found (nothing changed): {numbers}."
 
 
@@ -152,11 +167,40 @@ class MoveScheduleInput(ScheduleNumbersInput):
     when: str = Field(min_length=1, max_length=MAX_DUE_LENGTH, description=WHEN_DESCRIPTION)
 
 
+class AddGoalInput(BaseModel):
+    """What the model passes to add_goal."""
+
+    goal: str = Field(
+        min_length=1,
+        max_length=MAX_INSTRUCTION_LENGTH,
+        description="What to work on, what counts as news, and when it is reached.",
+    )
+    title: str = Field(min_length=1, max_length=MAX_TASK_TITLE_LENGTH, description="Short name.")
+    when: str = Field(
+        min_length=1, max_length=MAX_DUE_LENGTH, description="How often, e.g. 'every day at 9am'."
+    )
+    until: str | None = Field(
+        default=None, max_length=MAX_DUE_LENGTH, description="Last day, only if the owner said one."
+    )
+
+
+class PauseScheduleInput(ScheduleNumbersInput):
+    """What the model passes to pause_schedule."""
+
+    paused: bool = Field(default=True, description="true to pause, false to resume.")
+
+
 def short_title(text: str) -> str:
     """A title from a longer instruction, cut to fit the title column."""
     if len(text) <= MAX_TASK_TITLE_LENGTH:
         return text
     return text[: MAX_TASK_TITLE_LENGTH - 1] + "…"
+
+
+def current_conversation_id() -> int | None:
+    """The chat the current call was asked in, so its results are delivered back there."""
+    context = tool_context_if_any()
+    return context.conversation_id if context is not None else None
 
 
 def report_changes(changed: list[str], missing: list[str], not_found_message: str) -> str:
@@ -247,7 +291,7 @@ class ScheduleTools:
         self._get_owner_id = get_owner_id
 
     def tools(self) -> list[Tool]:
-        """The four schedule tools."""
+        """The schedule and goal tools."""
         return [
             internal_tool(
                 "set_reminder", SET_REMINDER_DESCRIPTION, SetReminderInput, self.set_reminder
@@ -257,6 +301,13 @@ class ScheduleTools:
                 SCHEDULE_ACTION_DESCRIPTION,
                 ScheduleActionInput,
                 self.schedule_action,
+            ),
+            internal_tool("add_goal", ADD_GOAL_DESCRIPTION, AddGoalInput, self.add_goal),
+            internal_tool(
+                "pause_schedule",
+                PAUSE_SCHEDULE_DESCRIPTION,
+                PauseScheduleInput,
+                self.pause_schedule,
             ),
             internal_tool(
                 "move_schedule", MOVE_SCHEDULE_DESCRIPTION, MoveScheduleInput, self.move_schedule
@@ -290,6 +341,36 @@ class ScheduleTools:
             instruction=action.instruction,
         )
         return self._confirm("Scheduled:", schedule)
+
+    async def add_goal(self, goal: AddGoalInput) -> str:
+        """Save the goal Grove will keep working on."""
+        owner_id = await self._get_owner_id()
+        try:
+            schedule = await self._service.add_goal(
+                owner_id,
+                goal.title,
+                goal.goal,
+                goal.when,
+                until=goal.until,
+                conversation_id=current_conversation_id(),
+            )
+        except ScheduleTimeError as error:
+            raise ToolError(f"{error}{TIME_HELP}") from error
+        return self._confirm("Goal set:", schedule)
+
+    async def pause_schedule(self, change: PauseScheduleInput) -> str:
+        """Pause or resume the schedules."""
+        owner_id = await self._get_owner_id()
+        verb = "Paused:" if change.paused else "Resumed:"
+        changed: list[str] = []
+        missing: list[str] = []
+        for schedule_id in change.schedule_ids:
+            schedule = await self._service.set_paused(owner_id, schedule_id, change.paused)
+            if schedule is None:
+                missing.append(f"#s{schedule_id}")
+            else:
+                changed.append(f"{verb} {format_schedule(schedule, self._service.clock)}")
+        return report_changes(changed, missing, NOTHING_TO_PAUSE)
 
     async def move_schedule(self, move: MoveScheduleInput) -> str:
         """Give the schedules a new time."""
@@ -333,12 +414,16 @@ class ScheduleTools:
     ) -> Schedule:
         """Save a schedule, turning an unclear time into a message for the model."""
         owner_id = await self._get_owner_id()
-        # The chat this was asked in, so the result is delivered back there.
-        context = tool_context_if_any()
-        conversation_id = context.conversation_id if context is not None else None
         try:
             return await self._service.add(
-                owner_id, kind, title, when, repeat, instruction, todo_id, conversation_id
+                owner_id,
+                kind,
+                title,
+                when,
+                repeat,
+                instruction,
+                todo_id,
+                current_conversation_id(),
             )
         except ScheduleTimeError as error:
             raise ToolError(f"{error}{TIME_HELP}") from error

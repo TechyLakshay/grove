@@ -164,9 +164,9 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 **Later (not needed now; scheduled actions cover today's use):**
 - [ ] 4.2 (Later) Move memory extraction into an Arq job, batched: one extraction after the owner is quiet for ~3 minutes, covering all new messages. Survives a server restart.
-- [ ] 4.3 (Later) Goals Grove keeps working on, built on `schedules` (no separate jobs table): a `notes` column (what it learned between runs, e.g. yesterday's price) and a `paused` status. Example: "check the iPhone 16 price daily, tell me when it is under ₹60k, then stop".
-- [ ] 4.4 (Later) Tools available during scheduled runs: `update_schedule_notes`, `notify_owner` (only message when there is news; a quiet run sends nothing), `finish_schedule` (goal reached or impossible: tell the owner and stop). Chat: "pause the iPhone one". Telegram: `/pause s4`, `/resume s4`.
-- [ ] 4.5 (Later) Optional end date / max runs so a goal never runs forever.
+- [x] 4.3 Goals Grove keeps working on, built on `schedules` (`grove/workers/goals.py`): `notes` between runs and a `paused` status. Example: "check the iPhone 16 price daily, tell me when it is under ₹60k, then stop".
+- [x] 4.4 A goal run with no news sends nothing, and a reached goal stops: decided by a review step after each run, not by extra tools. Chat: "pause the iPhone one" (`pause_schedule`).
+- [x] 4.5 Optional last day for a goal ("until Friday"); its last run always reports.
 - [ ] 4.6 (Later) Crash recovery: on worker start, runs still marked "running" are resumed from their LangGraph checkpoint or retried once; covers all scheduled actions.
 - [x] 4.9 Check-ins (`grove/workers/checkin.py`): every 30 minutes the worker reads new email, today's calendar and due to-dos, and messages the owner only when something matters (quiet hours, daily limit, no repeats). What comes next, in order: `plan/intelligence.md`.
 - [ ] 4.10 (Optional) Trigger: watchdog folder watcher
