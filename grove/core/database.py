@@ -43,7 +43,8 @@ MAX_ACTION_KEY_LENGTH = 200
 MAX_CALL_KEY_LENGTH = 200
 MAX_SOURCE_ID_LENGTH = 300
 MAX_APP_NAME_LENGTH = 50
-MAX_TARGET_LENGTH = 200
+MAX_TARGET_LENGTH = 2000
+MAX_HOOK_TOKEN_LENGTH = 64
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -274,6 +275,12 @@ class Schedule(Base):
     # For triggers: the app to watch ("gmail"), and which part of it ("owner/repo" on GitHub).
     app: Mapped[str | None] = mapped_column(String(MAX_APP_NAME_LENGTH))
     target: Mapped[str | None] = mapped_column(String(MAX_TARGET_LENGTH))
+    # For triggers on any other connected app: what to pass to the read tool in `target`.
+    arguments: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    # For triggers: what Grove does when it fires; None = only tell the owner.
+    then_do: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
+    # For webhook triggers: the secret part of its address. Whoever has it can send events.
+    hook_token: Mapped[str | None] = mapped_column(String(MAX_HOOK_TOKEN_LENGTH), unique=True)
     # For triggers: up to when the app was checked, and what was there (item -> short text), so
     # the next look can tell what changed. Saved, so a restart misses and repeats nothing.
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -318,6 +325,37 @@ class ScheduleRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[CreatedAt]
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Notification(Base):
+    """Something Grove told the owner unasked, for the bell in the web app."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (Index("ix_notifications_user_id_id", "user_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The chat it was also written to; None if that chat was deleted since.
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    # None until the owner has opened the bell.
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class HookEvent(Base):
+    """Something another program sent to a webhook trigger, until the worker has handled it."""
+
+    __tablename__ = "hook_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(
+        ForeignKey("schedules.id", ondelete="CASCADE"), index=True
+    )
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
 
 
 class Nudge(Base):

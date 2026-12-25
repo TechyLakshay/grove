@@ -168,10 +168,10 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 4.4 A goal run with no news sends nothing, and a reached goal stops: decided by a review step after each run, not by extra tools. Chat: "pause the iPhone one" (`pause_schedule`).
 - [x] 4.5 Optional last day for a goal ("until Friday"); its last run always reports.
 - [ ] 4.6 (Later) Crash recovery: on worker start, runs still marked "running" are resumed from their LangGraph checkpoint or retried once; covers all scheduled actions.
-- [ ] 4.9 Triggers, "when X happens in an app, tell me or do Y", in three steps (`plan/intelligence.md`, P1b). Step 1 is built: Gmail, Calendar and GitHub, tell me (`grove/tools/changes.py`, `grove/workers/triggers.py`). Next: any connected app and web pages, and doing something; then webhooks and files.
+- [x] 4.9 Triggers, "when X happens, tell me or do Y": Gmail, Calendar, GitHub, web pages, web news, any connected app (`grove/tools/changes.py`, `grove/tools/watching.py`, `grove/workers/triggers.py`, `docs/triggers.md`).
 - [x] 4.9b Check-ins (`grove/workers/checkin.py`): every 30 minutes the worker reads new email, today's calendar and due to-dos, and messages the owner only when something matters (quiet hours, daily limit, no repeats). What comes next, in order: `plan/intelligence.md`.
-- [ ] 4.10 (Optional) Trigger: watchdog folder watcher
-- [ ] 4.11 (Optional) Trigger: `/webhook` endpoint (with a secret token)
+- [x] 4.10 Trigger: files dropped in `grove_data/inbox` (looked at every minute; no watchdog, which misses changes in Docker folders)
+- [x] 4.11 Trigger: webhooks, `POST /hooks/<secret>` (`grove/api/hooks.py`)
 
 **Done when:** "send me a summary of my calendar and unread emails every morning at 8" keeps working after restarts.
 

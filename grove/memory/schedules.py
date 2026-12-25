@@ -4,23 +4,25 @@
 - action: Grove carries out an instruction and sends the result ("send me a joke at 5:19").
 - brief: the morning brief.
 - goal: something Grove keeps working on, with notes between runs (grove/workers/goals.py).
-- trigger: "tell me when X happens" in an app. It has no clock time, only an optional first and
-  last day; the worker watches the app (grove/workers/triggers.py).
+- trigger: "when X happens, tell me or do Y", in an app, on a web page, or sent to a webhook. It
+  has no clock time, only an optional first and last day (grove/workers/triggers.py).
 
 The worker calls claim_due() every minute. Each firing gets a row in schedule_runs, unique per
 (schedule, due time), so the database itself makes sure nothing fires twice.
 """
 
+import secrets
 from datetime import datetime, time, timedelta
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.config import Clock
 from grove.core.database import (
     MAX_DUE_LENGTH,
+    HookEvent,
     RunStatus,
     Schedule,
     ScheduleKind,
@@ -62,6 +64,13 @@ KIND_LABELS = {
 MIN_GOAL_INTERVAL = timedelta(hours=1)
 MAX_NOTES_IN_PROMPT = 500
 WINDOW_DAY_FORMAT = "%a %d %b"
+# Leaves room for the days in `when_text`.
+MAX_WHERE_LENGTH = 50
+WEBHOOK_APP = "webhook"
+HOOK_TOKEN_BYTES = 32
+# A program gone wild must not fill the database.
+MAX_WAITING_EVENTS = 50
+MAX_EVENT_LENGTH = 4000
 TRIGGER_NOT_MOVABLE = (
     "a trigger fires when something happens, not at a time. To watch on other days, cancel it "
     "and add a new one."
@@ -75,6 +84,14 @@ class ScheduleTimeError(ValueError):
 
 class TriggerTimeError(ValueError):
     """A trigger has no clock time, so it cannot be moved to one."""
+
+
+class HookNotFoundError(Exception):
+    """No webhook trigger has this address (any more)."""
+
+
+class HookFullError(Exception):
+    """Too many events are already waiting for this webhook trigger."""
 
 
 class ClaimedRun(BaseModel):
@@ -161,7 +178,8 @@ def describe_window(starts_at: datetime, ends_at: datetime | None, now: datetime
 def format_trigger(trigger: Schedule) -> str:
     """Write one trigger as "#s5 🔔 gmail, until Fri 01 Jan: an urgent email arrives"."""
     when = "⏸ paused" if trigger.status == ScheduleStatus.PAUSED else f"🔔 {trigger.when_text}"
-    return f"#s{trigger.id} {when}: {trigger.instruction}"
+    then_do = f" → {trigger.then_do}" if trigger.then_do else ""
+    return f"#s{trigger.id} {when}: {trigger.instruction}{then_do}"
 
 
 def format_schedule(schedule: Schedule, clock: Clock) -> str:
@@ -280,11 +298,19 @@ class ScheduleService:
         starts: str | None = None,
         until: str | None = None,
         conversation_id: int | None = None,
+        where: str | None = None,
+        arguments: dict[str, object] | None = None,
+        then_do: str | None = None,
+        seen: dict[str, str] | None = None,
     ) -> Schedule:
-        """Save a trigger: watch an app from now (or a first day) until an optional last day."""
+        """Save a trigger: watch an app from now (or a first day) until an optional last day.
+
+        `where` names what is watched for the owner; `seen` is what is there already.
+        """
         now = self.clock.now()
         starts_at, ends_at = trigger_window(starts, until, now)
-        where = f"{app} {target}" if target else app
+        where = (where or (f"{app} {target}" if target else app))[:MAX_WHERE_LENGTH]
+        is_waiting = starts_at > now
         async with self._session_factory() as session:
             trigger = Schedule(
                 user_id=user_id,
@@ -293,6 +319,11 @@ class ScheduleService:
                 instruction=what,
                 app=app,
                 target=target,
+                arguments=arguments,
+                then_do=then_do,
+                # What is there today says nothing about a trigger that starts next week.
+                seen=None if is_waiting else seen,
+                hook_token=secrets.token_urlsafe(HOOK_TOKEN_BYTES) if app == WEBHOOK_APP else None,
                 conversation_id=conversation_id,
                 when_text=f"{where}, {describe_window(starts_at, ends_at, now)}"[:MAX_DUE_LENGTH],
                 next_run_at=starts_at,
@@ -536,6 +567,61 @@ class ScheduleService:
         )
         async with self._session_factory() as session:
             session.add(run)
+            await session.commit()
+
+    async def firings_since(self, trigger_id: int, since: datetime) -> int:
+        """How often a trigger fired since a moment."""
+        statement = select(func.count(ScheduleRun.id)).where(
+            ScheduleRun.schedule_id == trigger_id, ScheduleRun.due_at >= since
+        )
+        async with self._session_factory() as session:
+            return await session.scalar(statement) or 0
+
+    async def hook_token(self, user_id: int, schedule_id: int) -> str | None:
+        """The secret part of a webhook trigger's address, for the owner's eyes only."""
+        statement = select(Schedule.hook_token).where(
+            Schedule.id == schedule_id,
+            Schedule.user_id == user_id,
+            Schedule.status.in_(LISTED_STATUSES),
+        )
+        async with self._session_factory() as session:
+            return await session.scalar(statement)
+
+    async def receive_event(self, hook_token: str, body: str) -> None:
+        """Save what a program sent to a webhook address, for the worker to handle."""
+        find = select(Schedule).where(
+            Schedule.hook_token == hook_token, Schedule.status.in_(LISTED_STATUSES)
+        )
+        async with self._session_factory() as session:
+            trigger = await session.scalar(find)
+            if trigger is None:
+                raise HookNotFoundError
+            now = self.clock.now()
+            has_ended = trigger.ends_at is not None and trigger.ends_at < now
+            # Accepted but dropped, so the sender doesn't give up on the address.
+            is_paused = trigger.status == ScheduleStatus.PAUSED
+            if is_paused or has_ended or trigger.next_run_at > now:
+                return
+            waiting = select(func.count(HookEvent.id)).where(HookEvent.schedule_id == trigger.id)
+            if (await session.scalar(waiting) or 0) >= MAX_WAITING_EVENTS:
+                raise HookFullError
+            # Postgres can't store NUL characters in text.
+            text = body.replace("\x00", "")[:MAX_EVENT_LENGTH]
+            session.add(HookEvent(schedule_id=trigger.id, body=text))
+            await session.commit()
+
+    async def waiting_events(self, trigger_id: int) -> list[HookEvent]:
+        """The events of a webhook trigger that were not handled yet, oldest first."""
+        statement = (
+            select(HookEvent).where(HookEvent.schedule_id == trigger_id).order_by(HookEvent.id)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def delete_events(self, event_ids: list[int]) -> None:
+        """Forget events that were handled."""
+        async with self._session_factory() as session:
+            await session.execute(delete(HookEvent).where(HookEvent.id.in_(event_ids)))
             await session.commit()
 
     async def finish_trigger(self, trigger_id: int) -> int:

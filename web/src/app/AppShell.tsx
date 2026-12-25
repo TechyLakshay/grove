@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Mascot } from '../components/Mascot';
 import { AppDataProvider, useAppData } from './appData';
+import { BellButton } from './BellButton';
 import { Sidebar } from './Sidebar';
 import './AppShell.css';
 
@@ -83,6 +84,7 @@ function MobileTopBar({ menuOpen, onOpenMenu }: MobileTopBarProps) {
         <Mascot kind={appearance.kind} color={appearance.color} size={26} />
         <span>{appearance.name}</span>
       </Link>
+      <BellButton className="icon-button" />
       <Link to="/chat" className="icon-button" aria-label="New chat">
         <Plus size={20} strokeWidth={2} aria-hidden="true" />
       </Link>

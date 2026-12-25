@@ -56,7 +56,7 @@ type ChatViewProps = {
 
 function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: ChatViewProps) {
   const navigate = useNavigate();
-  const { appearance, conversations, refresh } = useAppData();
+  const { appearance, conversations, newestBellId, refresh } = useAppData();
   // The view keeps the conversation it opened with; later URL changes come from the stream.
   const [initialConversationId] = useState(conversationId);
 
@@ -79,6 +79,7 @@ function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: 
     onConversation,
     onReplyFinished: refresh,
     autoApprove,
+    newestBellId,
   });
   useSendDraft(draft, viewKey, chat.send);
 

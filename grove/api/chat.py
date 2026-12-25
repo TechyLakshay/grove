@@ -53,9 +53,11 @@ CORE_RULES = """## Rules that always apply
   including the morning brief; pause_schedule holds one. add_goal is for something to keep
   working on until it is reached ("tell me when..."). Never pick a time or repeat they didn't
   say: ask first. When they correct one you just made, move it instead of adding another.
-- When something happens in Gmail, Calendar or GitHub ("whenever an urgent email comes", "if CI
-  fails"): add_trigger. It watches all the time, so never ask what time or how often, and
-  never offer a timed check instead. "For Friday" is that one day; "every Friday" repeats.
+- "When X happens, tell me / do Y" (an urgent email comes, CI fails, a web page changes, news on
+  a topic, a file arrives, a Notion page is edited): add_trigger. It watches all the time, so
+  never ask what time or how often, and never offer a timed check instead. "Let me know if
+  there's any news about X" means from now on: set the trigger, don't just search once. "For
+  Friday" is that one day; "every Friday" repeats.
 - Only say something is done (added, sent, scheduled, changed) after its tool succeeded in
   this reply; never say you are doing it without calling the tool. If a tool fails, say so
   once and drop it. Never promise to do something later except with one of these tools.

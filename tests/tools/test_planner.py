@@ -10,6 +10,7 @@ from grove.memory.schedules import ScheduleService
 from grove.memory.todos import TodoService
 from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.registry import ToolRegistry
+from grove.tools.watching import AppReadError, Look
 from tests.fakes import TEST_CLOCK
 
 PLANNER_TOOLS = [
@@ -247,8 +248,44 @@ async def test_a_github_trigger_without_a_repo_says_ci_is_not_watched(
     trigger = {"app": "github", "title": "Reviews", "what": "someone asks for my review"}
 
     everywhere = await registry.call("chat-1", "add_trigger", trigger)
-    one_repo = await registry.call("chat-1", "add_trigger", {**trigger, "repo": "acme/shop"})
+    one_repo = await registry.call("chat-1", "add_trigger", {**trigger, "target": "acme/shop"})
 
     assert "no CI runs" in everywhere.output
     assert "github acme/shop, from now on" in one_repo.output
     assert "no CI runs" not in one_repo.output
+
+
+async def test_a_trigger_that_cannot_work_is_refused_at_once(
+    database_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The owner hears now that a page can't be read, not after days of silence."""
+    store = ConversationStore(database_session_factory)
+
+    async def owner_id() -> int:
+        """The test owner's ID."""
+        return (await store.get_or_create_owner()).id
+
+    async def blocked(app: str, target: str | None, _: object) -> Look:
+        """Act like a site that refuses bots."""
+        raise AppReadError(f"{target} blocked Grove")
+
+    registry = ToolRegistry(database_session_factory)
+    schedules = ScheduleService(database_session_factory, TEST_CLOCK)
+    for tool in build_schedule_tools(schedules, owner_id, {"web_page", "webhook"}, blocked):
+        registry.register(tool)
+    page = {"app": "web_page", "what": "tickets open", "title": "Tickets"}
+
+    no_link = await registry.call("chat-1", "add_trigger", page)
+    refused = await registry.call("chat-1", "add_trigger", {**page, "target": "tickets.example"})
+    private = {**page, "target": "https://app.notion.com/p/440f"}
+    login_page = await registry.call("chat-1", "add_trigger", private)
+    hook = await registry.call("chat-1", "add_trigger", {**page, "app": "webhook"})
+
+    assert "target must be the page's link" in no_link.output
+    assert "https://tickets.example blocked Grove" in refused.output
+    assert "app.notion.com needs the owner's login" in login_page.output
+    [saved] = await schedules.active(await owner_id())
+    assert saved.app == "webhook"
+    # The secret address is for the owner's eyes; the model's answers end up in logs.
+    assert saved.hook_token not in hook.output
+    assert "Copy address" in hook.output

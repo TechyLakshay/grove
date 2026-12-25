@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { deleteSchedule, errorMessage, getSchedules } from '../../api/client';
+import { deleteSchedule, errorMessage, getSchedules, getWebhookAddress } from '../../api/client';
 import type { ScheduleItem } from '../../api/types';
 import { PageFrame } from '../../app/AppShell';
 import { ConfirmDelete } from '../../components/ConfirmDelete';
@@ -160,6 +160,7 @@ function ScheduleRow({
     <tr>
       <th scope="row" className="schedule-name">
         {schedule.title}
+        {schedule.is_webhook && <CopyAddress scheduleId={schedule.id} />}
       </th>
       <td>
         <Chip tone={kind.tone}>{kind.label}</Chip>
@@ -178,6 +179,29 @@ function ScheduleRow({
         <ConfirmDelete label={`Delete ${schedule.title}`} onConfirm={() => onDelete(schedule)} />
       </td>
     </tr>
+  );
+}
+
+const COPY_LABELS = { idle: 'Copy address', copied: 'Copied', failed: "Couldn't copy, try again" };
+
+/** Copies a webhook's secret address; fetched only on click, so it is never just lying around. */
+function CopyAddress({ scheduleId }: { scheduleId: number }) {
+  const [state, setState] = useState<keyof typeof COPY_LABELS>('idle');
+
+  async function copy() {
+    try {
+      const { path } = await getWebhookAddress(scheduleId);
+      await navigator.clipboard.writeText(`${window.location.origin}${path}`);
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+  }
+
+  return (
+    <button type="button" className="copy-address" onClick={() => void copy()}>
+      {COPY_LABELS[state]}
+    </button>
   );
 }
 

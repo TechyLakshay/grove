@@ -291,8 +291,47 @@ tasks:
     expect:
       calls:
         - tool: add_trigger
-          args: {app: github, what: "fail", repo: acme/shop}
+          args: {app: github, what: "fail", target: acme/shop}
       no_calls: [schedule_action, add_goal, set_reminder]
+
+  - id: trigger-web-page
+    message: tell me when tickets open on https://tickets.example/coldplay-delhi
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: web_page, target: "tickets.example/coldplay-delhi", what: "ticket"}
+      no_calls: [schedule_action, add_goal, set_reminder]
+
+  - id: trigger-web-news
+    message: let me know if there is any news about the Tesla Cybercab launch in India
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: web_search, target: "cybercab|tesla"}
+      no_calls: [schedule_action, add_goal, set_reminder]
+
+  - id: trigger-then-do
+    message: whenever HR from Infosys emails me, draft a polite reply for me
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: gmail, what: "hr|infosys", then_do: "draft|reply"}
+      no_calls: [schedule_action, add_goal, google_gmail_send]
+
+  - id: trigger-webhook
+    message: i want my phone shortcut to ping you when i reach office, then tell me my first meeting
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: webhook, then_do: "meeting"}
+      judge: Does the reply say the address is on the Schedules page, without making one up?
+
+  - id: trigger-file
+    message: when i drop a new file in your inbox folder give me a short summary of it
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: files, then_do: "summar"}
 
   # A clock time was given, so this is a scheduled job and not a trigger.
   - id: trigger-not-for-set-times

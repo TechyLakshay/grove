@@ -4,7 +4,7 @@
 - set_reminder: the owner gets "⏰ Reminder: ..." at a time, once or repeating.
 - schedule_action: Grove does something itself at a time ("send me a joke at 5:19").
 - add_goal: Grove keeps working on something and speaks up when there is news.
-- add_trigger: Grove tells the owner when something happens in an app; no clock time.
+- add_trigger: when something happens (app, web page, file, webhook), tell the owner or do it.
 - pause_schedule: put a repeating one or a trigger on hold, or resume it.
 - move_schedule / cancel_schedule: change or stop reminders, jobs, or the morning brief.
 
@@ -14,8 +14,10 @@ Tools that change existing items take several numbers at once: every tool call i
 slow model round trip, so "move 16, 17 and 18 to today" should be one call, not three.
 """
 
+import re
 from collections.abc import Awaitable, Callable, Collection
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -38,9 +40,12 @@ from grove.memory.schedules import (
 )
 from grove.memory.todos import TodoService, format_todo
 from grove.tools.registry import Tool, ToolError, tool_context_if_any
+from grove.tools.watching import AppReadError, Look, source_name
 
 GetOwnerId = Callable[[], Awaitable[int]]
 CloseTodo = Callable[[int, int], Awaitable[Todo | None]]
+# Looks once at (app, target, arguments); raises AppReadError if that can't be watched.
+FirstLook = Callable[[str, str | None, dict[str, object] | None], Awaitable[Look]]
 
 ADD_TODO_DESCRIPTION = (
     "Add something the owner needs to do themselves to their to-do list. Use it when they ask, "
@@ -74,9 +79,9 @@ ADD_GOAL_DESCRIPTION = (
     "joke), use schedule_action. If they didn't say how often, ask or suggest once a day."
 )
 ADD_TRIGGER_DESCRIPTION = (
-    "Tell the owner as soon as something happens in Gmail, Google Calendar or GitHub: 'when an "
-    "urgent email comes', 'if a meeting moves', 'when CI fails'. Grove watches all the time, so "
-    "never ask for a time or how often. Not for apps other than these."
+    "When something happens, tell the owner, and do something if they asked: 'when an urgent "
+    "email comes', 'when CI fails', 'when this page changes', 'any news about X', 'when HR "
+    "replies, draft an answer'. Grove watches all the time, so never ask for a time or how often."
 )
 PAUSE_SCHEDULE_DESCRIPTION = (
     "Put repeating reminders, jobs, goals or triggers on hold, or resume paused ones, by their "
@@ -105,6 +110,35 @@ NOTHING_TO_PAUSE = (
     "nothing to change for {numbers}: only active triggers and repeating schedules can be "
     "paused, and only paused ones resumed."
 )
+TARGET_MISSING = {
+    "web_page": "target must be the page's link. Ask the owner for it, or find it first.",
+    "web_search": "target must be the words to search for.",
+    "other": "target must be the name of that app's read tool. Find it with find_tools first.",
+}
+# Without a login these only show a sign-in page, which never changes.
+PRIVATE_SITES = (
+    "notion.so",
+    "notion.com",
+    "docs.google.com",
+    "drive.google.com",
+    "mail.google.com",
+    "calendar.google.com",
+)
+PRIVATE_PAGE = (
+    "{host} needs the owner's login, so its pages can't be watched as a web_page. Use app gmail or "
+    "calendar for those, else app 'other' with that app's read tool (find_tools). If the app "
+    "isn't connected, say so; don't set another trigger instead."
+)
+BAD_REPO = "target must be 'owner/name' for GitHub."
+REPO_PATTERN = re.compile(r"[\w.-]+/[\w.-]+")
+CANNOT_WATCH = "this can't be watched, so no trigger was set: {error}"
+WEBHOOK_NOTE = (
+    " Its secret address is on the Schedules page of Grove's web app (Copy address); you can't "
+    "see it, so tell the owner to copy it there."
+)
+INBOX_NOTE = " It watches the folder grove_data/inbox on the computer Grove runs on."
+# Looked at once before the trigger is saved.
+TRIED_FIRST = {"web_page", "web_search", "other", "files"}
 APP_NOT_WATCHABLE = "{app} is not connected right now, so it can't be watched. Tell the owner."
 NO_CI_NOTE = " Without a repo, only pull requests and issues that involve the owner; no CI runs."
 NOT_FOUND_NOTE = "Not found (nothing changed): {numbers}."
@@ -203,7 +237,13 @@ class AddGoalInput(BaseModel):
 class AddTriggerInput(BaseModel):
     """What the model passes to add_trigger."""
 
-    app: Literal["gmail", "calendar", "github"]
+    app: Literal[
+        "gmail", "calendar", "github", "web_page", "web_search", "files", "webhook", "other"
+    ] = Field(
+        description="web_search: news on a topic. files: a file lands in Grove's inbox folder. "
+        "webhook: another program or phone shortcut calls Grove. other: any other connected app, "
+        "e.g. Notion."
+    )
     what: str = Field(
         min_length=1,
         max_length=MAX_INSTRUCTION_LENGTH,
@@ -221,11 +261,19 @@ class AddTriggerInput(BaseModel):
         description="Last day, only if they gave one. 'For next Friday' is that one day: give "
         "it as starts AND until.",
     )
-    repo: str | None = Field(
+    target: str | None = Field(
         default=None,
         max_length=MAX_TARGET_LENGTH,
-        pattern=r"^[\w.-]+/[\w.-]+$",
-        description="GitHub only: 'owner/name'. Needed for CI runs.",
+        description="github: 'owner/name', needed for CI runs. web_page: its link. web_search: "
+        "the search words. other: the exact name of the app's read tool that shows it.",
+    )
+    arguments: dict[str, object] | None = Field(
+        default=None, description="Only for other: what to pass to that read tool."
+    )
+    then_do: str | None = Field(
+        default=None,
+        max_length=MAX_INSTRUCTION_LENGTH,
+        description="Only if they asked for more than being told, e.g. 'draft a polite reply'.",
     )
 
 
@@ -327,6 +375,33 @@ def build_todo_tools(todo_service: TodoService, get_owner_id: GetOwnerId) -> lis
     return TodoTools(todo_service, get_owner_id).tools()
 
 
+def check_target(trigger: AddTriggerInput) -> str | None:
+    """What exactly to watch, or a ToolError that says what is missing."""
+    target = (trigger.target or "").strip() or None
+    if target is None and trigger.app in TARGET_MISSING:
+        raise ToolError(TARGET_MISSING[trigger.app])
+    if trigger.app == "github" and target and not REPO_PATTERN.fullmatch(target):
+        raise ToolError(BAD_REPO)
+    if trigger.app == "web_page" and target:
+        return check_page(target if "://" in target else f"https://{target}")
+    return target if trigger.app in TARGET_MISSING or trigger.app == "github" else None
+
+
+def check_page(url: str) -> str:
+    """The page's address, unless it can only be read after signing in."""
+    host = urlsplit(url).hostname or ""
+    if any(host == site or host.endswith(f".{site}") for site in PRIVATE_SITES):
+        raise ToolError(PRIVATE_PAGE.format(host=host))
+    return url
+
+
+def trigger_note(app: str, target: str | None) -> str:
+    """What else the owner should know about a new trigger."""
+    if app == "github" and target is None:
+        return NO_CI_NOTE
+    return {"webhook": WEBHOOK_NOTE, "files": INBOX_NOTE}.get(app, "")
+
+
 class ScheduleTools:
     """The reminder and scheduled-job tools, sharing one schedule service."""
 
@@ -335,11 +410,13 @@ class ScheduleTools:
         schedule_service: ScheduleService,
         get_owner_id: GetOwnerId,
         watchable_apps: Collection[str],
+        first_look: FirstLook | None,
     ) -> None:
-        """Save schedules with the given service, for the owner."""
+        """Save schedules with the given service, for the owner; try triggers out first."""
         self._service = schedule_service
         self._get_owner_id = get_owner_id
         self._watchable_apps = watchable_apps
+        self._first_look = first_look
 
     def tools(self) -> list[Tool]:
         """The schedule and goal tools."""
@@ -416,23 +493,41 @@ class ScheduleTools:
         """Save the trigger; the worker starts watching within a minute."""
         if trigger.app not in self._watchable_apps:
             raise ToolError(APP_NOT_WATCHABLE.format(app=trigger.app))
+        target = check_target(trigger)
+        arguments = trigger.arguments if trigger.app == "other" else None
+        already_there = await self._try_out(trigger.app, target, arguments)
         owner_id = await self._get_owner_id()
-        repo = trigger.repo if trigger.app == "github" else None
         try:
             schedule = await self._service.add_trigger(
                 owner_id,
                 trigger.app,
                 trigger.title,
                 trigger.what,
-                target=repo,
+                target=target,
                 starts=trigger.starts,
                 until=trigger.until,
                 conversation_id=current_conversation_id(),
+                where=source_name(trigger.app, target),
+                arguments=arguments,
+                then_do=trigger.then_do,
+                seen=already_there,
             )
         except ScheduleTimeError as error:
             raise ToolError(str(error)) from error
-        note = NO_CI_NOTE if trigger.app == "github" and repo is None else ""
-        return f"{self._confirm('Trigger set:', schedule)}{note}"
+        return f"{self._confirm('Trigger set:', schedule)}{trigger_note(trigger.app, target)}"
+
+    async def _try_out(
+        self, app: str, target: str | None, arguments: dict[str, object] | None
+    ) -> dict[str, str] | None:
+        """Look once, so the owner hears now if it can't be watched; files already there."""
+        if self._first_look is None or app not in TRIED_FIRST:
+            return None
+        try:
+            look = await self._first_look(app, target, arguments)
+        except AppReadError as error:
+            raise ToolError(CANNOT_WATCH.format(error=error)) from error
+        # For pages and apps the first real look also checks "is it already true?".
+        return look.seen if app in {"files", "web_search"} else None
 
     async def pause_schedule(self, change: PauseScheduleInput) -> str:
         """Pause or resume the schedules."""
@@ -516,9 +611,10 @@ def build_schedule_tools(
     schedule_service: ScheduleService,
     get_owner_id: GetOwnerId,
     watchable_apps: Collection[str] = (),
+    first_look: FirstLook | None = None,
 ) -> list[Tool]:
     """Create the reminder, scheduled-job, goal and trigger tools."""
-    return ScheduleTools(schedule_service, get_owner_id, watchable_apps).tools()
+    return ScheduleTools(schedule_service, get_owner_id, watchable_apps, first_look).tools()
 
 
 def internal_tool(

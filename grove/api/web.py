@@ -24,12 +24,14 @@ from grove.api.auth import (
     require_session,
 )
 from grove.api.chat import ChatRequest, ChatService, DecisionRequest, reply_event
+from grove.api.hooks import HOOK_PATH
 from grove.api.web_views import (
     ActivityView,
     AllowedToolView,
     Appearance,
     AppearanceFile,
     ApprovalView,
+    BellView,
     ConnectorView,
     ConversationView,
     HealthView,
@@ -37,17 +39,20 @@ from grove.api.web_views import (
     MessageView,
     PreferenceView,
     ProfileView,
+    ReadNotificationsRequest,
     ScheduleView,
     SessionView,
     TodayView,
     TodoView,
     ToolView,
+    WebhookAddressView,
     activity_view,
     allowed_tool_view,
     approval_view,
     conversation_view,
     memory_view,
     message_view,
+    notification_view,
     schedule_view,
     todo_view,
 )
@@ -221,6 +226,25 @@ async def today(services: Services) -> TodayView:
     )
 
 
+@router.get("/notifications")
+async def notifications(services: Services) -> BellView:
+    """What Grove told the owner unasked, newest first; the page asks every few seconds."""
+    owner_id = await services.chat.get_owner_id()
+    latest, unread = await services.conversations.latest_notifications(owner_id)
+    return BellView(
+        unread=unread,
+        items=[notification_view(notification) for notification in latest],
+        worker_running=await services.health_checker.is_worker_running(),
+    )
+
+
+@router.post("/notifications/read", status_code=status.HTTP_204_NO_CONTENT)
+async def read_notifications(seen: ReadNotificationsRequest, services: Services) -> None:
+    """Mark the notifications the owner has seen as read."""
+    owner_id = await services.chat.get_owner_id()
+    await services.conversations.mark_notifications_read(owner_id, seen.up_to_id)
+
+
 @router.get("/conversations")
 async def conversations(services: Services) -> list[ConversationView]:
     """The owner's conversations, newest first."""
@@ -371,6 +395,16 @@ async def schedules(services: Services) -> list[ScheduleView]:
     active = await services.schedules.active(owner_id, include_paused=True)
     last_runs = await services.schedules.last_runs([schedule.id for schedule in active])
     return [schedule_view(schedule, last_runs.get(schedule.id)) for schedule in active]
+
+
+@router.get("/schedules/{schedule_id}/address")
+async def webhook_address(schedule_id: int, services: Services) -> WebhookAddressView:
+    """The secret address of a webhook trigger; only shown here, never to the model."""
+    owner_id = await services.chat.get_owner_id()
+    token = await services.schedules.hook_token(owner_id, schedule_id)
+    if token is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, SCHEDULE_NOT_FOUND)
+    return WebhookAddressView(path=f"{HOOK_PATH}{token}")
 
 
 @router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)

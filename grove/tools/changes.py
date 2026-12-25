@@ -15,8 +15,20 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-# Calls one tool and returns its whole answer.
-ReadTool = Callable[[str, dict[str, object]], Awaitable[str]]
+from grove.tools.watching import (
+    PAGE_TOOL,
+    SEARCH_TOOL,
+    AppReadError,
+    Change,
+    Look,
+    ReadTool,
+    Watch,
+    look_at_files,
+    look_at_page,
+    look_at_search,
+    look_at_tool,
+    look_at_webhook,
+)
 
 EMAIL_TOOL = "google_gmail_search"
 CALENDAR_TOOL = "google_calendar_events"
@@ -24,9 +36,6 @@ PULL_REQUESTS_TOOL = "github_search_pull_requests"
 ISSUES_TOOL = "github_search_issues"
 CI_RUNS_TOOL = "github_actions_list"
 
-# Apps show new things a little late, so each look overlaps the one before; `seen` removes
-# the repeats.
-OVERLAP = timedelta(minutes=10)
 MAX_SEEN_ITEMS = 200
 
 EMAIL_QUERY = "in:inbox is:unread -from:me -category:promotions after:{since} before:{until}"
@@ -57,55 +66,13 @@ MY_PULL_REQUESTS = ("involves:@me", "review-requested:@me")
 MY_ISSUES = ("involves:@me",)
 
 
-class AppReadError(Exception):
-    """An app could not be read, or answered with something Grove does not understand."""
-
-
-class Watch(BaseModel):
-    """What a look needs to know about the looks before it."""
-
-    # Which part of the app, e.g. "owner/repo" on GitHub; None for all of it.
-    target: str | None = None
-    # Nothing that happened before this counts.
-    starts_at: datetime
-    # None before the first look.
-    last_look: datetime | None = None
-    seen: dict[str, str] | None = None
-    # Look at everything up to here (now, or the trigger's end).
-    until: datetime
-
-    @property
-    def since(self) -> datetime:
-        """From when on things may be new."""
-        if self.last_look is None:
-            return self.starts_at
-        return max(self.starts_at, self.last_look - OVERLAP)
-
-
-class Change(BaseModel):
-    """One thing that happened, as text for the model; written by other people, so data."""
-
-    key: str
-    text: str
-    link: str | None = None
-
-
-class Look(BaseModel):
-    """What one look at an app found."""
-
-    changes: list[Change]
-    seen: dict[str, str]
-    # Everything up to here was looked at; the next look goes on from here.
-    covered_until: datetime
-
-
 class WatchableApp(BaseModel):
     """An app triggers can watch."""
 
     model_config = ConfigDict(frozen=True)
 
-    # Without this tool the app is not connected.
-    needed_tool: str
+    # Without this tool the app is not connected; None if it needs no tool.
+    needed_tool: str | None = None
     every: timedelta
     look: Callable[[ReadTool, Watch], Awaitable[Look]]
 
@@ -310,9 +277,21 @@ WATCHABLE_APPS = {
     "github": WatchableApp(
         needed_tool=PULL_REQUESTS_TOOL, every=timedelta(minutes=5), look=look_at_github
     ),
+    "web_page": WatchableApp(needed_tool=PAGE_TOOL, every=timedelta(minutes=15), look=look_at_page),
+    "web_search": WatchableApp(
+        needed_tool=SEARCH_TOOL, every=timedelta(minutes=60), look=look_at_search
+    ),
+    "other": WatchableApp(every=timedelta(minutes=10), look=look_at_tool),
+    # These cost nothing to look at, so every round does.
+    "files": WatchableApp(every=timedelta(0), look=look_at_files),
+    "webhook": WatchableApp(every=timedelta(0), look=look_at_webhook),
 }
 
 
 def connected_apps(tool_names: Collection[str]) -> set[str]:
     """The apps that can be watched with the tools Grove has right now."""
-    return {name for name, app in WATCHABLE_APPS.items() if app.needed_tool in tool_names}
+    return {
+        name
+        for name, app in WATCHABLE_APPS.items()
+        if app.needed_tool is None or app.needed_tool in tool_names
+    }

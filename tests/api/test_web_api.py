@@ -27,7 +27,7 @@ from grove.api.auth import (
 from grove.api.chat import ChatService
 from grove.api.web import WebServices
 from grove.api.web_views import AppearanceFile, app_for_tool
-from grove.core.database import AuditLogEntry, ToolAccess, ToolCallStatus
+from grove.core.database import AuditLogEntry, Channel, ToolAccess, ToolCallStatus
 from grove.core.health import HealthChecker, WorkerHeartbeat
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
@@ -76,6 +76,9 @@ PROTECTED_ROUTES = [
     ("POST", "/api/todos"),
     ("POST", "/api/todos/1/done"),
     ("GET", "/api/schedules"),
+    ("GET", "/api/notifications"),
+    ("POST", "/api/notifications/read"),
+    ("GET", "/api/schedules/1/address"),
     ("DELETE", "/api/schedules/1"),
     ("GET", "/api/activity"),
     ("GET", "/api/memories"),
@@ -467,3 +470,31 @@ def test_a_scheduled_run_shows_as_a_label_not_as_something_the_owner_typed() -> 
         conversation_view(conversation, text).title
         == "Scheduled: Send the best thought of the day."
     )
+
+
+async def test_the_bell_counts_what_is_new_until_it_was_seen(
+    web_client: httpx.AsyncClient, database_session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """News that arrives while the bell is open stays unread, and outlives its chat."""
+    store = ConversationStore(database_session_factory)
+    owner = await store.get_or_create_owner()
+    chat = await store.start_conversation(owner.id, Channel.WEB)
+    await store.add_notification(chat.id, "first")
+    await sign_in(web_client)
+    seen = (await web_client.get("/api/notifications")).json()
+    await store.add_notification(chat.id, "second")
+
+    await web_client.post(
+        "/api/notifications/read", json={"up_to_id": seen["items"][0]["id"]}, headers=SAME_SITE
+    )
+    await store.delete_conversations(owner.id, chat.id)
+    now = (await web_client.get("/api/notifications")).json()
+
+    assert (seen["unread"], seen["items"][0]["conversation_id"]) == (1, chat.id)
+    assert now["unread"] == 1
+    assert [(i["text"], i["is_read"], i["conversation_id"]) for i in now["items"]] == [
+        ("second", False, None),
+        ("first", True, None),
+    ]
+    # No worker beats in this test, and the page must say so.
+    assert now["worker_running"] is False

@@ -39,6 +39,9 @@ CONVERSATION_KEY_PREFIX = "conversation-"
 
 # Run IDs of the background looks triggers take (grove/workers/triggers.py).
 TRIGGER_RUN_PREFIX = "trigger-"
+# Runs that do something because a trigger fired. They read text strangers wrote, so every
+# write action asks the owner, whatever is on Auto or "Always allow".
+TRIGGER_ACTION_PREFIX = "on-trigger-"
 MAX_LOGGED_FULL_OUTPUT = 500
 
 

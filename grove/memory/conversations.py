@@ -5,11 +5,19 @@ from datetime import datetime
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from grove.core.database import Channel, Conversation, Message, MessageRole, User
+from grove.core.database import (
+    Channel,
+    Conversation,
+    Message,
+    MessageRole,
+    Notification,
+    User,
+)
 
 # How many earlier messages the model sees. More gives better context but costs more tokens.
 HISTORY_MESSAGE_LIMIT = 20
 CONVERSATION_LIST_LIMIT = 30
+NOTIFICATION_LIMIT = 30
 OWNER_NAME = "Owner"
 
 
@@ -80,6 +88,46 @@ class ConversationStore:
             session.add(message)
             await session.commit()
             return message
+
+    async def add_notification(self, conversation_id: int, text: str) -> None:
+        """Put something Grove said unasked behind the bell of the web app."""
+        owner_id = select(Conversation.user_id).where(Conversation.id == conversation_id)
+        async with self._session_factory() as session:
+            session.add(
+                Notification(
+                    user_id=owner_id.scalar_subquery(), conversation_id=conversation_id, text=text
+                )
+            )
+            await session.commit()
+
+    async def latest_notifications(self, user_id: int) -> tuple[list[Notification], int]:
+        """The newest notifications, newest first, and how many are unread in total."""
+        latest = (
+            select(Notification)
+            .where(Notification.user_id == user_id)
+            .order_by(Notification.id.desc())
+            .limit(NOTIFICATION_LIMIT)
+        )
+        unread = select(func.count(Notification.id)).where(
+            Notification.user_id == user_id, Notification.read_at.is_(None)
+        )
+        async with self._session_factory() as session:
+            rows = list((await session.scalars(latest)).all())
+            return rows, await session.scalar(unread) or 0
+
+    async def mark_notifications_read(self, user_id: int, up_to_id: int) -> None:
+        """Mark what the owner has seen as read; newer ones stay unread."""
+        async with self._session_factory() as session:
+            await session.execute(
+                update(Notification)
+                .where(
+                    Notification.user_id == user_id,
+                    Notification.id <= up_to_id,
+                    Notification.read_at.is_(None),
+                )
+                .values(read_at=func.now())
+            )
+            await session.commit()
 
     async def latest_conversations(
         self, user_id: int, limit: int = CONVERSATION_LIST_LIMIT

@@ -26,7 +26,7 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 | Act | every message | model → tool → model, until done | ✅ |
 | Self-check | every message | "I said I'd do it. Did I?" | ✅ built, P0 |
 | Watch | every 30 min | look at mail, calendar, to-dos; speak up only if it matters | ✅ built, P1 |
-| Trigger | every 2 to 5 min | "when X happens in this app, tell me": the owner says what to watch | ✅ step 1 built, P1b |
+| Trigger | every 2 to 5 min | "when X happens in this app, tell me": the owner says what to watch | ✅ built, P1b |
 | Goal | daily, per goal | work on a standing goal, note progress, stop when reached | ✅ built, P2 |
 | Learn | nightly | feedback and failures → lessons → better replies | P5 |
 
@@ -65,12 +65,21 @@ so Grove never asks for one. It is about any app, not only email.
       with a last day says goodbye, also when nothing matched.
 - [ ] Lived with for a few days on the server.
 
-**Step 2: any app, and do it for me**
-- [ ] Notion, any other connected app, and web pages ("tell me when this page changes").
-- [ ] "When HR replies, draft an answer": Grove does something; write actions still ask.
+**Step 2: any app, and do it for me (built)**, see `docs/triggers.md`
+- [x] Web pages (every 15 min, text compared, ages and view counts ignored), web news (only links
+      that never came up), and any connected app through one of its read tools.
+- [x] A new trigger is tried out at once, so a page that can't be read is refused right away.
+- [x] "When HR replies, draft an answer": an agent run of its own. Write actions always ask, even
+      on Auto or "Always allow", because the run reads strangers' text. At most 20 a day.
+- [ ] Tried with the real Notion (needs `uv run grove-connect notion` on the laptop).
 
-**Step 3: instant**
-- [ ] Webhooks with a secret token (4.11) and new files in a folder (4.10).
+- [x] The bell: everything Grove says unasked, also without Telegram (`notifications` table).
+
+**Step 3: instant (built)**
+- [x] Webhooks (4.11): `POST /hooks/<secret>`; the address is only shown in the web app, never to
+      the model. Events wake the worker at once and are kept until told.
+- [x] New files in `grove_data/inbox` (4.10), looked at every minute.
+- [ ] Opened to the internet for GitHub and others (Tailscale Funnel, owner's decision).
 
 ## P2: Goals, the goal loop (4.3, 4.4, 4.5)
 

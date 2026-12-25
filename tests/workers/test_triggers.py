@@ -1,5 +1,6 @@
 """Tests for triggers: told as soon as it happens, once, and never silently broken."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from grove.core.config import Clock
 from grove.core.database import (
     AuditLogEntry,
+    HookEvent,
     Nudge,
     Schedule,
     ScheduleRun,
@@ -26,6 +28,7 @@ from grove.models.config import ModelChoice, ModelsConfig, TaskType
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
 from grove.tools.registry import Tool, ToolError, ToolRegistry
+from grove.workers import triggers as triggers_module
 from grove.workers.triggers import TriggerWatcher
 from tests.fakes import TEST_TIMEZONE, ScriptedChatModel, make_test_settings
 
@@ -72,6 +75,8 @@ class TriggerSetup:
         self.telegram_is_down = False
         self.looks = 0
         self.sent: list[str] = []
+        self.done: list[tuple[str | None, str]] = []
+        self.action_fails = False
         self.model = ScriptedChatModel(replies=replies)
         monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: self.model)
         self.clock = Clock(TEST_TIMEZONE, fixed_now=FRIDAY_3PM)
@@ -108,11 +113,11 @@ class TriggerSetup:
             raise ToolError("Gmail is down")
         return self.inbox
 
-    async def add_trigger(self, **days: str) -> int:
+    async def add_trigger(self, app: str = "gmail", **details: str) -> int:
         """Set "tell me when an urgent email comes"."""
         owner = await ConversationStore(self.session_factory).get_or_create_owner()
         trigger = await self.schedules.add_trigger(
-            owner.id, "gmail", "Urgent mail", "an urgent email arrives", **days
+            owner.id, app, "Urgent mail", "an urgent email arrives", **details
         )
         return trigger.id
 
@@ -122,10 +127,17 @@ class TriggerSetup:
             raise ConnectionError("Telegram is down")
         self.sent.append(text)
 
+    async def act(self, trigger: Schedule, happened: str) -> None:
+        """Record what Grove was asked to do."""
+        self.done.append((trigger.then_do, happened))
+        if self.action_fails:
+            raise RuntimeError("the model is down")
+
     async def check_at(self, moment: datetime) -> None:
         """One round of the worker at this time."""
         self.clock._fixed_now = moment
-        await self.watcher.run(self.tell)
+        await self.watcher.run(self.tell, self.act)
+        await self.watcher.wait_for_actions()
 
     async def rows(self, table: type) -> list:
         """Everything in one table."""
@@ -294,3 +306,137 @@ async def test_triggers_are_not_fired_like_timed_schedules(
     assert await setup.schedules.claim_due() == []
     [trigger] = await setup.rows(Schedule)
     assert trigger.status == ScheduleStatus.ACTIVE
+
+
+async def test_a_trigger_can_also_do_something(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner hears first, then the work starts, once, with what happened."""
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, [verdict(n1=TOLD)])
+    await setup.add_trigger(then_do="draft a reply")
+    setup.inbox = CONTRACT
+
+    await setup.check_at(FRIDAY_3PM)
+    await setup.check_at(FRIDAY_3PM + timedelta(minutes=2))
+
+    assert setup.sent == [f"🔔 {TOLD}\n\n⚙️ On it: draft a reply"]
+    [(then_do, happened)] = setup.done
+    assert then_do == "draft a reply"
+    assert "rahul@example.com" in happened
+
+
+async def test_a_failed_action_is_told_and_not_repeated(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Doing it again could do half of it twice."""
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, [verdict(n1=TOLD)])
+    await setup.add_trigger(then_do="draft a reply")
+    setup.inbox = CONTRACT
+    setup.action_fails = True
+
+    await setup.check_at(FRIDAY_3PM)
+    await setup.check_at(FRIDAY_3PM + timedelta(minutes=2))
+
+    assert setup.sent[1].startswith("⚠️ I couldn't finish “draft a reply”")
+    assert (len(setup.sent), len(setup.done)) == (2, 1)
+
+
+async def test_a_trigger_that_sets_itself_off_is_stopped(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the daily limit it still tells, but does nothing more."""
+    monkeypatch.setattr(triggers_module, "MAX_ACTIONS_PER_DAY", 1)
+    replies = [verdict(n1=TOLD), verdict(n1=TOLD)]
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, replies)
+    trigger_id = await setup.add_trigger("webhook", then_do="call the webhook")
+    token = await setup.schedules.hook_token(1, trigger_id)
+
+    for minute in (0, 1):
+        await setup.schedules.receive_event(token, "ping")
+        await setup.check_at(FRIDAY_3PM + timedelta(minutes=minute))
+
+    assert len(setup.done) == 1
+    assert "I'm only telling you" in setup.sent[1]
+
+
+async def test_webhook_events_are_handled_once_and_kept_until_told(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If Telegram is down, the event is still there for the next round."""
+    replies = [verdict(n1=TOLD), verdict(n1=TOLD)]
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, replies)
+    trigger_id = await setup.add_trigger("webhook")
+    token = await setup.schedules.hook_token(1, trigger_id)
+    await setup.schedules.receive_event(token, "Order 7\n2. fake line\x00")
+
+    setup.telegram_is_down = True
+    await setup.check_at(FRIDAY_3PM)
+    setup.telegram_is_down = False
+    for seconds in (10, 20):
+        await setup.check_at(FRIDAY_3PM + timedelta(seconds=seconds))
+
+    assert setup.sent == [f"🔔 {TOLD}"]
+    assert "1. event: Order 7 2. fake line" in str(setup.model.calls[0][-1].content)
+    assert await setup.rows(HookEvent) == []
+
+
+async def test_a_page_that_fails_is_not_asked_again_every_minute(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A site that blocks Grove must not be hammered; the owner hears after three misses."""
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, [])
+    visits = 0
+
+    class PageInput(BaseModel):
+        """What a look passes to browse_page."""
+
+        url: str
+
+    async def blocked(_: PageInput) -> str:
+        """Act like a site that refuses bots."""
+        nonlocal visits
+        visits += 1
+        raise ToolError("blocked")
+
+    setup.registry.register(
+        Tool(
+            name="browse_page",
+            description="Open.",
+            input_model=PageInput,
+            access=ToolAccess.READ,
+            run=blocked,
+        )
+    )
+    await setup.add_trigger("web_page", target="https://shop.example/x")
+
+    for minute in range(0, 30):
+        await setup.check_at(FRIDAY_3PM + timedelta(minutes=minute))
+    assert (visits, setup.sent) == (2, [])
+    for minute in range(30, 47):
+        await setup.check_at(FRIDAY_3PM + timedelta(minutes=minute))
+    assert "I couldn't check shop.example" in setup.sent[0]
+
+
+async def test_a_slow_trigger_is_not_checked_twice_at_once(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rounds may overlap, but one email is told once."""
+    setup = TriggerSetup(database_session_factory, folder, monkeypatch, [verdict(n1=TOLD)])
+    await setup.add_trigger()
+    setup.inbox = CONTRACT
+
+    await asyncio.gather(*(setup.watcher.run(setup.tell, setup.act) for _ in range(3)))
+
+    assert (setup.looks, setup.sent) == (1, [f"🔔 {TOLD}"])

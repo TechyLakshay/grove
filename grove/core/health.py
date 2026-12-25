@@ -116,6 +116,10 @@ class HealthChecker:
         )
         return HealthReport(database=database, redis=redis, worker=worker)
 
+    async def is_worker_running(self) -> bool:
+        """False only when it is certain that the worker is off."""
+        return await self._heartbeat.worker_state() != WorkerState.STOPPED
+
     async def _check_database(self) -> CheckState:
         """OK if Postgres answers a trivial query in time."""
         try:

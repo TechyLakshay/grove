@@ -234,5 +234,5 @@ async def test_a_pull_request_is_news_again_when_it_gets_a_comment_or_closes() -
 
 def test_only_connected_apps_can_be_watched() -> None:
     """Without the Google connector there is no Gmail to watch."""
-    assert connected_apps({EMAIL_TOOL, "web_search"}) == {"gmail"}
-    assert connected_apps(set()) == set()
+    assert connected_apps({EMAIL_TOOL}) == {"gmail", "files", "webhook", "other"}
+    assert "gmail" not in connected_apps(set())
