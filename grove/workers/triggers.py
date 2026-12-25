@@ -7,7 +7,8 @@ about? What was seen is saved after every look, so a restart misses and repeats 
 Unlike a check-in, a trigger was asked for, so it also speaks up in the quiet hours.
 Safety: the model that judges gets no tools, so text inside an email cannot make Grove do
 anything. If the owner also asked for something to be done, that is an agent run of its own, in
-which every write action asks them first (see TRIGGER_ACTION_PREFIX).
+which every write action asks them first (see TRIGGER_ACTION_PREFIX). The one exception is an
+exact action they approved in advance: it runs as it is, without a model that could change it.
 """
 
 import asyncio
@@ -30,6 +31,7 @@ from grove.memory.extraction import format_block
 from grove.memory.schedules import WEBHOOK_APP, ScheduleService, start_of_day
 from grove.models.config import TaskType
 from grove.models.router import ChatTurn, ModelRouter
+from grove.tools.builtin.planner import MAX_ALONE_PER_DAY
 from grove.tools.changes import WATCHABLE_APPS
 from grove.tools.registry import TRIGGER_RUN_PREFIX, ToolRegistry
 from grove.tools.watching import (
@@ -241,9 +243,10 @@ class TriggerWatcher:
         is_acting = trigger.then_do is not None
         if is_acting:
             fired = await self._schedules.firings_since(trigger.id, start_of_day(self._clock.now()))
-            is_acting = fired < MAX_ACTIONS_PER_DAY
+            limit = MAX_ALONE_PER_DAY if trigger.approved_action else MAX_ACTIONS_PER_DAY
+            is_acting = fired < limit
             note = ACTING_NOTE if is_acting else TOO_MANY_ACTIONS
-            text += note.format(then_do=trigger.then_do, limit=MAX_ACTIONS_PER_DAY)
+            text += note.format(then_do=trigger.then_do, limit=limit)
         await tell(text, trigger)
         await self._remember(trigger, matches)
         if is_acting:

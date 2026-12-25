@@ -1,5 +1,6 @@
 // Words in a tool name or summary that tell us what "Approve & ..." should say.
 const VERBS: [RegExp, string][] = [
+  [/^Let trigger #/, 'allow this'],
   [/\b(send|reply|forward)/i, 'send'],
   [/\b(delete|trash|remove|cancel)/i, 'delete'],
   [/\b(add|create|book|schedule|new)/i, 'add'],

@@ -5,7 +5,14 @@ import type { ApprovalItem, ChatMessage, StreamEvent } from '../../api/types';
 export type ChatItem =
   | { kind: 'user'; key: string; text: string }
   | { kind: 'assistant'; key: string; text: string; attachments: string[] }
-  | { kind: 'approval'; key: string; approvalId: number; summary: string; decided: boolean }
+  | {
+      kind: 'approval';
+      key: string;
+      approvalId: number;
+      summary: string;
+      canAlwaysAllow: boolean;
+      decided: boolean;
+    }
   | { kind: 'notice'; key: string; text: string }
   | { kind: 'scheduled'; key: string; text: string };
 
@@ -33,6 +40,7 @@ export function itemsFromHistory(
     key: `approval-${approval.id}`,
     approvalId: approval.id,
     summary: approval.summary,
+    canAlwaysAllow: approval.can_always_allow,
     decided: false,
   }));
   return [...fromMessages, ...fromApprovals];
@@ -61,6 +69,7 @@ export function applyStreamEvent(items: ChatItem[], event: StreamEvent): ChatIte
           key: newKey('approval'),
           approvalId: event.data.approval_id,
           summary: event.data.summary,
+          canAlwaysAllow: event.data.can_always_allow,
           decided: false,
         },
       ];

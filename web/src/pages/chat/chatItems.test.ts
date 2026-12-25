@@ -9,7 +9,7 @@ describe('applyStreamEvent', () => {
     items = applyStreamEvent(items, { event: 'attachment', data: { caption: 'draft.txt' } });
     items = applyStreamEvent(items, {
       event: 'approval',
-      data: { approval_id: 9, summary: 'Send email' },
+      data: { approval_id: 9, summary: 'Send email', can_always_allow: true },
     });
     items = applyStreamEvent(items, { event: 'token', data: 'Waiting.' });
 
@@ -19,7 +19,10 @@ describe('applyStreamEvent', () => {
   });
 
   it('does not add the same approval twice', () => {
-    const approval = { event: 'approval', data: { approval_id: 9, summary: 'Send' } } as const;
+    const approval = {
+      event: 'approval',
+      data: { approval_id: 9, summary: 'Send', can_always_allow: true },
+    } as const;
     const items = applyStreamEvent(applyStreamEvent([], approval), approval);
     expect(items).toHaveLength(1);
   });

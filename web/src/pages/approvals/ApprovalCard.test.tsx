@@ -17,6 +17,7 @@ function renderCard(onEvent = vi.fn(), onSettled = vi.fn()) {
       summary={'Send email to hr@example.com\nSubject: Re: Interview slot'}
       heading="Grove wants to do this"
       verb="send"
+      canAlwaysAllow
       onEvent={onEvent}
       onSettled={onSettled}
     />,
@@ -101,6 +102,7 @@ describe('ApprovalCard', () => {
         summary={'<img src=x onerror=alert(1)>'}
         heading="Check"
         verb="send"
+        canAlwaysAllow
       />,
     );
     expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
@@ -114,5 +116,19 @@ describe('actionVerb', () => {
     expect(actionVerb('Add event: Gym on Saturday')).toBe('add');
     expect(actionVerb('docs_delete_document')).toBe('delete');
     expect(actionVerb('Something else')).toBe('continue');
+  });
+
+  it('hides "Always allow" where it would change nothing', () => {
+    render(
+      <ApprovalCard
+        approvalId={1}
+        summary="Send"
+        heading="Check"
+        verb="send"
+        canAlwaysAllow={false}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Always allow' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument();
   });
 });

@@ -279,6 +279,9 @@ class Schedule(Base):
     arguments: Mapped[dict[str, object] | None] = mapped_column(JSONB)
     # For triggers: what Grove does when it fires; None = only tell the owner.
     then_do: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
+    # For triggers: the one exact call the owner approved in advance ({"tool", "arguments"}). It
+    # runs as it is, without asking and without the model; None = every write action asks.
+    approved_action: Mapped[dict[str, object] | None] = mapped_column(JSONB(none_as_null=True))
     # For webhook triggers: the secret part of its address. Whoever has it can send events.
     hook_token: Mapped[str | None] = mapped_column(String(MAX_HOOK_TOKEN_LENGTH), unique=True)
     # For triggers: up to when the app was checked, and what was there (item -> short text), so

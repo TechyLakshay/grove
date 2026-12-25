@@ -15,6 +15,7 @@ const approval = {
   app: 'Gmail',
   tool_name: 'gmail_send_email',
   summary: 'Send email to hr@example.com',
+  can_always_allow: true,
   status: 'pending',
   created_at: now,
   decided_at: null,

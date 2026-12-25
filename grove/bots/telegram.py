@@ -166,22 +166,19 @@ def format_memory_overview(profile: PreferenceProfile, memories: list[Memory]) -
     return "\n".join(lines)
 
 
-def approval_buttons(approval_id: int) -> InlineKeyboardMarkup:
-    """The ✅ Approve, ♾️ Always allow and ❌ Reject buttons for one approval request."""
-    button_data = f"{APPROVAL_BUTTON_PREFIX}:{approval_id}"
-    return InlineKeyboardMarkup(
+def approval_buttons(request: ApprovalRequest) -> InlineKeyboardMarkup:
+    """The ✅ Approve and ❌ Reject buttons, and ♾️ Always allow where it has an effect."""
+    button_data = f"{APPROVAL_BUTTON_PREFIX}:{request.approval_id}"
+    rows = [
         [
-            [
-                InlineKeyboardButton("✅ Approve", callback_data=f"{button_data}:{APPROVE_ANSWER}"),
-                InlineKeyboardButton("❌ Reject", callback_data=f"{button_data}:{REJECT_ANSWER}"),
-            ],
-            [
-                InlineKeyboardButton(
-                    "♾️ Always allow", callback_data=f"{button_data}:{ALWAYS_ANSWER}"
-                )
-            ],
+            InlineKeyboardButton("✅ Approve", callback_data=f"{button_data}:{APPROVE_ANSWER}"),
+            InlineKeyboardButton("❌ Reject", callback_data=f"{button_data}:{REJECT_ANSWER}"),
         ]
-    )
+    ]
+    if request.can_always_allow:
+        always = f"{button_data}:{ALWAYS_ANSWER}"
+        rows.append([InlineKeyboardButton("♾️ Always allow", callback_data=always)])
+    return InlineKeyboardMarkup(rows)
 
 
 class TelegramNotifier:
@@ -228,7 +225,7 @@ class TelegramNotifier:
     async def _send_approval_request(self, request: ApprovalRequest) -> None:
         """Ask the owner to approve one action, with a preview picture if there is one."""
         prompt = APPROVAL_PROMPT.format(summary=request.summary)
-        buttons = approval_buttons(request.approval_id)
+        buttons = approval_buttons(request)
         if request.preview is None:
             await self._bot.send_message(self._owner_id, prompt, reply_markup=buttons)
             return
@@ -506,7 +503,7 @@ class TelegramBot:
 
     async def _send_approval_request(self, message: Message, request: ApprovalRequest) -> None:
         """Ask the owner to approve one action, with ✅ and ❌ buttons."""
-        buttons = approval_buttons(request.approval_id)
+        buttons = approval_buttons(request)
         prompt = APPROVAL_PROMPT.format(summary=request.summary)
         if request.preview is None:
             await message.reply_text(prompt, reply_markup=buttons)

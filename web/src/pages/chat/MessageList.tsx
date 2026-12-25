@@ -116,6 +116,7 @@ function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewPr
         <ApprovalCard
           approvalId={item.approvalId}
           summary={item.summary}
+          canAlwaysAllow={item.canAlwaysAllow}
           heading={`${name} wants to do this`}
           verb={actionVerb(item.summary)}
           onEvent={onEvent}

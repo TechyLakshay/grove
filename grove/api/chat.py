@@ -29,7 +29,13 @@ from grove.memory.schedules import ScheduleService, format_schedules_section
 from grove.memory.service import MemoryService
 from grove.memory.todos import TodoService, format_todos_section
 from grove.models.router import ChatTurn
-from grove.tools.registry import CONVERSATION_KEY_PREFIX, Attachment, ToolOutbox, ToolRegistry
+from grove.tools.registry import (
+    CONVERSATION_KEY_PREFIX,
+    Attachment,
+    ToolOutbox,
+    ToolRegistry,
+    always_asks,
+)
 
 logger = get_logger(__name__)
 
@@ -58,6 +64,10 @@ CORE_RULES = """## Rules that always apply
   never ask what time or how often, and never offer a timed check instead. "Let me know if
   there's any news about X" means from now on: set the trigger, don't just search once. "For
   Friday" is that one day; "every Friday" repeats.
+- A trigger's sends and changes wait for an OK each time it fires. If they want it done without
+  asking ("just send it", "no draft", "I'll be asleep"): add_trigger, then let_trigger_act_alone
+  with the exact message, written as your owner ("I can come after 6 PM"). They approve it once,
+  now. Until that succeeded, never say it will be sent by itself.
 - Only say something is done (added, sent, scheduled, changed) after its tool succeeded in
   this reply; never say you are doing it without calling the tool. If a tool fails, say so
   once and drop it. Never promise to do something later except with one of these tools.
@@ -122,6 +132,8 @@ class ApprovalRequest(BaseModel):
     summary: str
     # A screenshot showing what the action will use (browser actions); not sent over the API.
     preview: bytes | None = None
+    # False when "Always allow" would change nothing, so it is not offered.
+    can_always_allow: bool = True
 
 
 # A reply streams as text pieces, then any pictures tools made for the owner (e.g. a
@@ -343,6 +355,7 @@ class ChatService:
         With `always`, the action is approved and its tool runs without asking from now on.
         """
         approval = await self._approval_store.decide(approval_id, approved or always)
+        always = always and not always_asks(approval.run_id, approval.tool_name)
         if always and self._always_allowed is not None:
             await self._always_allowed.allow(approval.tool_name)
         logger.info(
@@ -478,7 +491,12 @@ class ChatService:
                 has_preview=preview is not None,
             )
             requests.append(
-                ApprovalRequest(approval_id=approval.id, summary=approval.summary, preview=preview)
+                ApprovalRequest(
+                    approval_id=approval.id,
+                    summary=approval.summary,
+                    preview=preview,
+                    can_always_allow=not always_asks(run_id, action.tool_name),
+                )
             )
         return requests
 

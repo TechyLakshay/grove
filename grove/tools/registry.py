@@ -42,7 +42,14 @@ TRIGGER_RUN_PREFIX = "trigger-"
 # Runs that do something because a trigger fired. They read text strangers wrote, so every
 # write action asks the owner, whatever is on Auto or "Always allow".
 TRIGGER_ACTION_PREFIX = "on-trigger-"
+# Lets a trigger act without asking, so this itself is never done without asking.
+PREAPPROVE_TOOL = "let_trigger_act_alone"
 MAX_LOGGED_FULL_OUTPUT = 500
+
+
+def always_asks(run_id: str, tool_name: str) -> bool:
+    """Whether this write call needs the owner's OK even on Auto or "Always allow"."""
+    return run_id.startswith(TRIGGER_ACTION_PREFIX) or tool_name == PREAPPROVE_TOOL
 
 
 class ToolContext(BaseModel):

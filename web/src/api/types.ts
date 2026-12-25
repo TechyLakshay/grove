@@ -51,6 +51,7 @@ export type ApprovalItem = {
   status: 'pending' | 'approved' | 'rejected' | 'expired' | string;
   created_at: string;
   decided_at: string | null;
+  can_always_allow: boolean; // false: every such action asks, so the button is hidden
 };
 
 /** A tool set to "Always allow": it runs without an approval card. */
@@ -151,7 +152,7 @@ export type StreamEvent =
   | { event: 'conversation'; data: { conversation_id: number } }
   | { event: 'token'; data: string }
   | { event: 'attachment'; data: { caption: string } }
-  | { event: 'approval'; data: { approval_id: number; summary: string } }
+  | { event: 'approval'; data: { approval_id: number; summary: string; can_always_allow: boolean } }
   | { event: 'done'; data: { conversation_id: number } };
 
 // Every request that changes something (POST, PUT, DELETE) must send this header; the server

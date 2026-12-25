@@ -47,11 +47,11 @@ from grove.models.config import TaskType
 from grove.models.router import ChatModel, ChatTurn, ModelRouter
 from grove.models.tracing import Tracer
 from grove.tools.registry import (
-    TRIGGER_ACTION_PREFIX,
     Tool,
     ToolContext,
     ToolRegistry,
     ToolResult,
+    always_asks,
 )
 from grove.tools.selection import FIND_TOOLS_NAME, LOAD_TOOLS_NAME, ToolSelector
 
@@ -498,11 +498,9 @@ class AgentRunner:
             duration_ms=elapsed_ms(started),
         )
         auto_approve = config["configurable"].get("auto_approve", False)
-        # A run started by a trigger read text from strangers, so nothing is approved for it.
-        must_ask = config["configurable"]["thread_id"].startswith(TRIGGER_ACTION_PREFIX)
-        auto_approved = (
-            [] if must_ask else await self._auto_approved(reply.tool_calls, auto_approve)
-        )
+        run_id = config["configurable"]["thread_id"]
+        may_skip = [call for call in reply.tool_calls if not always_asks(run_id, call["name"])]
+        auto_approved = await self._auto_approved(may_skip, auto_approve)
         return {"messages": [reply], "auto_approved": auto_approved}
 
     async def _auto_approved(self, tool_calls: Sequence[ToolCall], auto_approve: bool) -> list[str]:

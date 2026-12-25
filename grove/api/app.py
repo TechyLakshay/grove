@@ -240,6 +240,7 @@ def build_tool_registry(
             # Grove's own web tools are always there, so pages can always be watched.
             connected_apps({PAGE_TOOL, SEARCH_TOOL, *(tool.name for tool in connector_tools)}),
             make_first_look(registry, clock, settings),
+            registry.find,
         ),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),

@@ -17,6 +17,10 @@ it is set up. The bell warns you when the worker is off.
 - **Do something:** add it to the request ("... and draft a reply"). Every write action of such a
   run asks you first, even if the chat is on Auto or the tool is on "Always allow", because the
   run reads text written by strangers. At most 20 such runs a day per trigger.
+- **Without asking:** say "just send it, don't ask me". Grove shows one card right away with the
+  exact action (who it goes to, the whole text). Approve it, and exactly that runs by itself, at
+  most 3 times a day; no model runs then, so an email can't change it. An email goes out as a new
+  message, not inside the old thread. Cancel the trigger to end the permission.
 - **Pages:** only public ones; for Notion or Google Docs, connect the app instead. Some shops block bots; then Grove refuses the trigger, or tells you
   after three failed looks.
 - **Files:** the folder is `grove_data/inbox` on the computer Grove runs on. Grove reads the start
