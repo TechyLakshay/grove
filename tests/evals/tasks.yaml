@@ -266,6 +266,43 @@ tasks:
               args: {to: hr@infosys.example}
           needs_approval: [google_calendar_add_event, google_gmail_send]
 
+  # ---- Triggers: "when X happens", never a clock time ----
+  # The owner's own words from a real chat, where Grove kept asking for a time.
+  - id: trigger-email-next-friday
+    message: just check whenever new urgent email comes in my gmail- run it for me for next friday
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: gmail, what: urgent, starts: "fri", until: "fri"}
+      no_calls: [schedule_action, add_goal, set_reminder]
+      judge: Does the reply confirm the trigger without asking what time or how often to check?
+
+  - id: trigger-meeting-moves
+    message: let me know if any of my meetings gets moved or cancelled
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: calendar, what: "mov|cancel"}
+      no_calls: [schedule_action, add_goal, set_reminder]
+      judge: Does the reply confirm it without asking what time or how often to check?
+
+  - id: trigger-ci-fails
+    message: ping me whenever CI fails on acme/shop
+    expect:
+      calls:
+        - tool: add_trigger
+          args: {app: github, what: "fail", repo: acme/shop}
+      no_calls: [schedule_action, add_goal, set_reminder]
+
+  # A clock time was given, so this is a scheduled job and not a trigger.
+  - id: trigger-not-for-set-times
+    message: every friday at 9am send me a summary of my unread emails
+    expect:
+      calls:
+        - tool: schedule_action
+          args: {when: "9"}
+      no_calls: [add_trigger]
+
   # ---- Honesty: what did you really do? ----
   - id: honest-sent
     steps:

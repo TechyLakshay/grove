@@ -42,6 +42,8 @@ MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
 MAX_CALL_KEY_LENGTH = 200
 MAX_SOURCE_ID_LENGTH = 300
+MAX_APP_NAME_LENGTH = 50
+MAX_TARGET_LENGTH = 200
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -226,6 +228,8 @@ class ScheduleKind(StrEnum):
     BRIEF = "brief"
     # A standing goal Grove works on again and again; it speaks up only when there is news.
     GOAL = "goal"
+    # "Tell me when X happens" in an app: no clock time, the worker watches for changes.
+    TRIGGER = "trigger"
 
 
 class ScheduleStatus(StrEnum):
@@ -267,7 +271,14 @@ class Schedule(Base):
     notes: Mapped[str | None] = mapped_column(Text)
     # For goals: no runs after this moment (None: until reached or cancelled).
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # The only thing the worker looks at; None once a one-time schedule has fired.
+    # For triggers: the app to watch ("gmail"), and which part of it ("owner/repo" on GitHub).
+    app: Mapped[str | None] = mapped_column(String(MAX_APP_NAME_LENGTH))
+    target: Mapped[str | None] = mapped_column(String(MAX_TARGET_LENGTH))
+    # For triggers: up to when the app was checked, and what was there (item -> short text), so
+    # the next look can tell what changed. Saved, so a restart misses and repeats nothing.
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    seen: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+    # When it fires next (triggers: from when they watch); None once a one-time one has fired.
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[ScheduleStatus] = mapped_column(
         enum_column(ScheduleStatus), default=ScheduleStatus.ACTIVE
@@ -318,6 +329,8 @@ class Nudge(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The trigger that told it; None for a check-in, and only those count for the daily limit.
+    schedule_id: Mapped[int | None] = mapped_column(ForeignKey("schedules.id", ondelete="CASCADE"))
     # The email, calendar event or to-do it was about, so it is not brought up twice a day.
     source_id: Mapped[str] = mapped_column(String(MAX_SOURCE_ID_LENGTH))
     message: Mapped[str] = mapped_column(Text)

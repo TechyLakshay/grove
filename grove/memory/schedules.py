@@ -4,6 +4,8 @@
 - action: Grove carries out an instruction and sends the result ("send me a joke at 5:19").
 - brief: the morning brief.
 - goal: something Grove keeps working on, with notes between runs (grove/workers/goals.py).
+- trigger: "tell me when X happens" in an app. It has no clock time, only an optional first and
+  last day; the worker watches the app (grove/workers/triggers.py).
 
 The worker calls claim_due() every minute. Each firing gets a row in schedule_runs, unique per
 (schedule, due time), so the database itself makes sure nothing fires twice.
@@ -18,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.config import Clock
 from grove.core.database import (
+    MAX_DUE_LENGTH,
     RunStatus,
     Schedule,
     ScheduleKind,
@@ -53,15 +56,25 @@ KIND_LABELS = {
     ScheduleKind.ACTION: "you do",
     ScheduleKind.BRIEF: "morning brief",
     ScheduleKind.GOAL: "goal you work on",
+    ScheduleKind.TRIGGER: "trigger, fires when it happens",
 }
 # Goals use the model and tools on every run, so they repeat less often than reminders may.
 MIN_GOAL_INTERVAL = timedelta(hours=1)
 MAX_NOTES_IN_PROMPT = 500
+WINDOW_DAY_FORMAT = "%a %d %b"
+TRIGGER_NOT_MOVABLE = (
+    "a trigger fires when something happens, not at a time. To watch on other days, cancel it "
+    "and add a new one."
+)
 LISTED_STATUSES = (ScheduleStatus.ACTIVE, ScheduleStatus.PAUSED)
 
 
 class ScheduleTimeError(ValueError):
     """The owner's words give no clear future time, or a repeat Grove cannot follow."""
+
+
+class TriggerTimeError(ValueError):
+    """A trigger has no clock time, so it cannot be moved to one."""
 
 
 class ClaimedRun(BaseModel):
@@ -83,7 +96,8 @@ def first_run(when_text: str, repeat: str | None, now: datetime) -> tuple[dateti
         found_rule, time_words = split_repeat(when_text)
     except RepeatError as error:
         raise ScheduleTimeError(str(error)) from error
-    rule = rule or found_rule
+    # The time words win: "every Friday 9am" with repeat "weekly" must not lose the Friday.
+    rule = found_rule or rule
     if rule is None:
         moment = resolve_due(when_text, now)
         if moment is None:
@@ -99,8 +113,61 @@ def first_run(when_text: str, repeat: str | None, now: datetime) -> tuple[dateti
     raise ScheduleTimeError(f"{when_text!r} repeats, but at what time of day?")
 
 
+def trigger_window(
+    starts: str | None, until: str | None, now: datetime
+) -> tuple[datetime, datetime | None]:
+    """From when to when a trigger watches: whole days, unless the owner said a time."""
+    starts_at = now.replace(second=0, microsecond=0)
+    if starts:
+        first = parse_due(starts, now)
+        if first is None:
+            raise ScheduleTimeError(f"could not work out a first day from {starts!r}.")
+        first_moment = first.moment if first.has_time else start_of_day(first.moment)
+        starts_at = max(starts_at, first_moment)
+    if not until:
+        return starts_at, None
+    last = parse_due(until, now)
+    if last is None:
+        raise ScheduleTimeError(f"could not work out a last day from {until!r}.")
+    # "until Friday" includes Friday.
+    ends_at = last.moment if last.has_time else end_of_day(last.moment)
+    if ends_at <= starts_at:
+        raise ScheduleTimeError("the last day is before the first one, or already over.")
+    return starts_at, ends_at
+
+
+def start_of_day(moment: datetime) -> datetime:
+    """Midnight at the start of a moment's day."""
+    return datetime.combine(moment.date(), time.min, tzinfo=moment.tzinfo)
+
+
+def end_of_day(moment: datetime) -> datetime:
+    """The last moment of a moment's day."""
+    return datetime.combine(moment.date(), time.max, tzinfo=moment.tzinfo)
+
+
+def describe_window(starts_at: datetime, ends_at: datetime | None, now: datetime) -> str:
+    """A trigger's days in words: "from now on", "on Fri 01 Jan", "until Fri 01 Jan"."""
+    starts_later = starts_at.date() > now.date()
+    if ends_at is None:
+        return f"from {starts_at:{WINDOW_DAY_FORMAT}}" if starts_later else "from now on"
+    if not starts_later:
+        return f"until {ends_at:{WINDOW_DAY_FORMAT}}"
+    if starts_at.date() == ends_at.date():
+        return f"on {starts_at:{WINDOW_DAY_FORMAT}}"
+    return f"{starts_at:{WINDOW_DAY_FORMAT}} to {ends_at:{WINDOW_DAY_FORMAT}}"
+
+
+def format_trigger(trigger: Schedule) -> str:
+    """Write one trigger as "#s5 🔔 gmail, until Fri 01 Jan: an urgent email arrives"."""
+    when = "⏸ paused" if trigger.status == ScheduleStatus.PAUSED else f"🔔 {trigger.when_text}"
+    return f"#s{trigger.id} {when}: {trigger.instruction}"
+
+
 def format_schedule(schedule: Schedule, clock: Clock) -> str:
     """Write one schedule as "#s4 Fri 13 Nov, 08:00 AM 🔁 every day: Morning brief"."""
+    if schedule.kind == ScheduleKind.TRIGGER:
+        return format_trigger(schedule)
     when = format_spoken_time(clock.local(schedule.next_run_at))
     if schedule.repeat:
         when = f"{when} 🔁 {describe_repeat(schedule.repeat)}"
@@ -189,7 +256,7 @@ class ScheduleService:
             if last_day is None:
                 raise ScheduleTimeError(f"could not work out an end date from {until!r}.")
             # "until Friday" includes Friday.
-            ends_at = datetime.combine(last_day.date(), time.max, tzinfo=now.tzinfo)
+            ends_at = end_of_day(last_day)
             if next_run_at > ends_at:
                 raise ScheduleTimeError("the end date is before the first run.")
         return await self.add(
@@ -202,6 +269,70 @@ class ScheduleService:
             conversation_id=conversation_id,
             ends_at=ends_at,
         )
+
+    async def add_trigger(
+        self,
+        user_id: int,
+        app: str,
+        title: str,
+        what: str,
+        target: str | None = None,
+        starts: str | None = None,
+        until: str | None = None,
+        conversation_id: int | None = None,
+    ) -> Schedule:
+        """Save a trigger: watch an app from now (or a first day) until an optional last day."""
+        now = self.clock.now()
+        starts_at, ends_at = trigger_window(starts, until, now)
+        where = f"{app} {target}" if target else app
+        async with self._session_factory() as session:
+            trigger = Schedule(
+                user_id=user_id,
+                kind=ScheduleKind.TRIGGER,
+                title=title,
+                instruction=what,
+                app=app,
+                target=target,
+                conversation_id=conversation_id,
+                when_text=f"{where}, {describe_window(starts_at, ends_at, now)}"[:MAX_DUE_LENGTH],
+                next_run_at=starts_at,
+                ends_at=ends_at,
+            )
+            session.add(trigger)
+            await session.commit()
+            return trigger
+
+    async def live_triggers(self) -> list[Schedule]:
+        """The triggers that should be watching now, or have ended and still need their goodbye."""
+        statement = (
+            select(Schedule)
+            .where(
+                Schedule.kind == ScheduleKind.TRIGGER,
+                Schedule.status == ScheduleStatus.ACTIVE,
+                Schedule.next_run_at <= self.clock.now(),
+            )
+            .order_by(Schedule.id)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def save_look(
+        self, trigger_id: int, seen: dict[str, str], checked_at: datetime, starts_at: datetime
+    ) -> None:
+        """Remember what a trigger saw, unless the owner paused or changed it meanwhile."""
+        statement = (
+            update(Schedule)
+            .where(
+                Schedule.id == trigger_id,
+                Schedule.status == ScheduleStatus.ACTIVE,
+                # Resuming moves the start, so a look that began before a pause is dropped.
+                Schedule.next_run_at == starts_at,
+            )
+            .values(seen=seen, checked_at=checked_at)
+        )
+        async with self._session_factory() as session:
+            await session.execute(statement)
+            await session.commit()
 
     async def save_progress(self, schedule_id: int, notes: str, reached: bool) -> None:
         """Keep what a goal run found; a goal that was reached stops."""
@@ -226,12 +357,19 @@ class ScheduleService:
             if (
                 schedule is None
                 or schedule.user_id != user_id
-                or schedule.repeat is None
+                or (schedule.repeat is None and schedule.kind != ScheduleKind.TRIGGER)
                 or schedule.status != expected
             ):
                 return None
             schedule.status = ScheduleStatus.PAUSED if paused else ScheduleStatus.ACTIVE
             now = self.clock.now()
+            if schedule.kind == ScheduleKind.TRIGGER:
+                if not paused:
+                    # Starts afresh: what happened while paused is not told.
+                    schedule.next_run_at = max(schedule.next_run_at, now)
+                    schedule.checked_at = schedule.seen = None
+                await session.commit()
+                return schedule
             # Runs missed while paused are not made up for.
             if not paused and schedule.next_run_at <= now:
                 self._move_to_next_time(schedule, now)
@@ -293,6 +431,8 @@ class ScheduleService:
                 or schedule.status != ScheduleStatus.ACTIVE
             ):
                 return None
+            if schedule.kind == ScheduleKind.TRIGGER:
+                raise TriggerTimeError(TRIGGER_NOT_MOVABLE)
             next_run_at, rule = first_run(when_text, schedule.repeat, self.clock.now())
             schedule.when_text = when_text
             schedule.repeat = rule
@@ -332,7 +472,12 @@ class ScheduleService:
         now = self.clock.now()
         due = (
             select(Schedule)
-            .where(Schedule.status == ScheduleStatus.ACTIVE, Schedule.next_run_at <= now)
+            .where(
+                Schedule.status == ScheduleStatus.ACTIVE,
+                Schedule.next_run_at <= now,
+                # Triggers have no due time; the worker watches them separately.
+                Schedule.kind != ScheduleKind.TRIGGER,
+            )
             .with_for_update(skip_locked=True)
         )
         claimed: list[ClaimedRun] = []
@@ -382,3 +527,27 @@ class ScheduleService:
         async with self._session_factory() as session:
             await session.execute(statement)
             await session.commit()
+
+    async def log_firing(self, trigger_id: int) -> None:
+        """Record that a trigger fired, like a run of any other schedule."""
+        now = self.clock.now()
+        run = ScheduleRun(
+            schedule_id=trigger_id, due_at=now, status=RunStatus.SENT, finished_at=now
+        )
+        async with self._session_factory() as session:
+            session.add(run)
+            await session.commit()
+
+    async def finish_trigger(self, trigger_id: int) -> int:
+        """End a trigger whose last day is over, and say how often it fired."""
+        fired = select(func.count(ScheduleRun.id)).where(ScheduleRun.schedule_id == trigger_id)
+        finish = (
+            update(Schedule)
+            .where(Schedule.id == trigger_id, Schedule.status == ScheduleStatus.ACTIVE)
+            .values(status=ScheduleStatus.FINISHED)
+        )
+        async with self._session_factory() as session:
+            count = await session.scalar(fired)
+            await session.execute(finish)
+            await session.commit()
+        return count or 0

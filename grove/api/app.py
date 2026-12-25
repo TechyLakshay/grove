@@ -62,6 +62,7 @@ from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
+from grove.tools.changes import connected_apps
 from grove.tools.mcp.connectors import (
     CONNECTOR_FOLDER_NAME,
     ConnectorHub,
@@ -221,7 +222,11 @@ def build_tool_registry(
     tools = [
         *build_basic_tools(clock),
         *build_todo_tools(TodoService(session_factory, clock), owner_id),
-        *build_schedule_tools(ScheduleService(session_factory, clock), owner_id),
+        *build_schedule_tools(
+            ScheduleService(session_factory, clock),
+            owner_id,
+            connected_apps({tool.name for tool in connector_tools}),
+        ),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
         *build_browser_tools(

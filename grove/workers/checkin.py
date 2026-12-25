@@ -126,8 +126,11 @@ class CheckIn:
         recent_chat = await self._conversation_store.recent_chat(
             owner.id, now - RECENT_CHAT_WINDOW, RECENT_CHAT_LIMIT
         )
-        told_today = await self._told_today(owner.id, now)
-        silent_because = self._reason_for_silence(now, recent_chat, len(told_today))
+        nudges = await self._nudges_today(owner.id, now)
+        told_today = {nudge.source_id for nudge in nudges}
+        # What a trigger told was asked for, so it doesn't use up the check-ins' daily limit.
+        unasked_count = sum(nudge.schedule_id is None for nudge in nudges)
+        silent_because = self._reason_for_silence(now, recent_chat, unasked_count)
         if silent_because is not None:
             logger.debug("check_in_skipped", reason=silent_because)
             return
@@ -162,14 +165,12 @@ class CheckIn:
             return "owner is chatting"
         return None
 
-    async def _told_today(self, user_id: int, now: datetime) -> set[str]:
-        """The things Grove already brought up today."""
+    async def _nudges_today(self, user_id: int, now: datetime) -> list[Nudge]:
+        """What Grove already brought up today, in check-ins and through triggers."""
         day_start = datetime.combine(now.date(), time.min, tzinfo=now.tzinfo)
-        statement = select(Nudge.source_id).where(
-            Nudge.user_id == user_id, Nudge.created_at >= day_start
-        )
+        statement = select(Nudge).where(Nudge.user_id == user_id, Nudge.created_at >= day_start)
         async with self._session_factory() as session:
-            return set((await session.scalars(statement)).all())
+            return list((await session.scalars(statement)).all())
 
     async def _look(self, user_id: int, now: datetime) -> Findings:
         """Read new email, today's calendar, and the to-dos that are due."""

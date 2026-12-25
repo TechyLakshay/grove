@@ -6,7 +6,8 @@ Every minute it claims the schedules that are due (see ScheduleService.claim_due
 - brief: the morning brief, a short message with what is due today.
 - goal: Grove works on it and speaks up only when there is news (see grove/workers/goals.py).
 
-Every 30 minutes it also checks in on the owner's day (see grove/workers/checkin.py).
+Every minute it also watches the apps the owner set triggers for (see grove/workers/triggers.py),
+and every 30 minutes it checks in on the owner's day (see grove/workers/checkin.py).
 
 Repeating schedules move on to their next time when claimed. It runs as its own process next
 to the server: uv run grove-worker. Messages it sends are also saved to the owner's Telegram
@@ -60,6 +61,7 @@ from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.registry import Tool, ToolRegistry
 from grove.workers.checkin import CheckIn
 from grove.workers.goals import GoalWorker
+from grove.workers.triggers import TriggerWatcher
 
 logger = get_logger(__name__)
 
@@ -94,12 +96,15 @@ REPEAT_HINT = "\n🔁 {repeat}. /drop s{schedule_id} to stop it."
 RUN_FAILED_TEXT = "⚠️ I couldn't do a scheduled job: {title}. Please ask me again."
 NO_TELEGRAM = "Telegram is not set up"
 EMPTY_LIST = "(none)"
+# The brief itself, and triggers: they have no time of day.
+NOT_IN_BRIEF = {ScheduleKind.BRIEF, ScheduleKind.TRIGGER}
 # The Google connector's tool (config/connectors.yaml); the brief reads today's events with it.
 CALENDAR_TOOL = "google_calendar_events"
 CALENDAR_NOT_CONNECTED = "(calendar not connected)"
 BRIEF_RUN_ID = "brief-{day}"
 # Not on the hour, so a check-in never lands together with the morning brief.
 CHECK_IN_MINUTES = {5, 35}
+TRIGGER_SECOND = 20
 NOW_FORMAT = "%A, %d %B %Y, %I:%M %p"
 
 
@@ -125,6 +130,8 @@ class WorkerServices(BaseModel):
     tool_registry: ToolRegistry | None = None
     # None when check-ins are switched off or Telegram is not set up.
     check_in: CheckIn | None = None
+    # None when Telegram is not set up.
+    trigger_watcher: TriggerWatcher | None = None
 
 
 async def build_services(
@@ -149,6 +156,11 @@ async def build_services(
         load_environment(),
     )
     user_file = UserFile(settings.grove_data_path)
+    trigger_watcher = None
+    if notifier is not None:
+        trigger_watcher = TriggerWatcher(
+            settings, session_factory, grove.schedules, grove.tool_registry, model_router
+        )
     check_in = None
     if settings.check_ins_enabled and notifier is not None:
         check_in = CheckIn(
@@ -174,6 +186,7 @@ async def build_services(
         heartbeat=heartbeat,
         tool_registry=grove.tool_registry,
         check_in=check_in,
+        trigger_watcher=trigger_watcher,
     )
 
 
@@ -199,6 +212,13 @@ async def check_in_on_owner(ctx: dict[str, Any]) -> None:
     services: WorkerServices = ctx[SERVICES_KEY]
     if services.check_in is not None:
         await services.check_in.run(lambda text: deliver(services, text))
+
+
+async def watch_triggers(ctx: dict[str, Any]) -> None:
+    """Look for changes the owner set a trigger for, and tell them right away."""
+    services: WorkerServices = ctx[SERVICES_KEY]
+    if services.trigger_watcher is not None:
+        await services.trigger_watcher.run(lambda text, trigger: deliver(services, text, trigger))
 
 
 async def record_result(services: WorkerServices, run: ClaimedRun, result: object) -> None:
@@ -307,7 +327,7 @@ async def brief_turns(services: WorkerServices) -> list[ChatTurn]:
     today = [
         schedule
         for schedule in schedules
-        if schedule.kind != ScheduleKind.BRIEF
+        if schedule.kind not in NOT_IN_BRIEF
         and clock.local(schedule.next_run_at).date() == clock.now().date()
     ]
     instructions = BRIEF_INSTRUCTIONS.format(
@@ -379,6 +399,8 @@ async def run_jobs(settings: Settings, services: WorkerServices) -> None:
     worker = Worker(
         cron_jobs=[
             cron(run_due_schedules, name="schedules"),  # second 0 of every minute
+            # Not in the same second as the schedules, so a busy round never delays a reminder.
+            cron(watch_triggers, name="triggers", second=TRIGGER_SECOND),
             cron(check_in_on_owner, name="check-in", minute=CHECK_IN_MINUTES),
         ],
         redis_settings=RedisSettings(host=settings.redis_host, port=settings.redis_port),

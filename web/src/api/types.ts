@@ -74,7 +74,7 @@ export type Todo = {
 
 export type ScheduleItem = {
   id: number;
-  kind: 'reminder' | 'action' | 'brief' | 'goal';
+  kind: 'reminder' | 'action' | 'brief' | 'goal' | 'trigger';
   title: string;
   when_text: string; // as the owner said it, e.g. "every day at 8"
   repeat: string | null;

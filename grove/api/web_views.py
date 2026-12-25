@@ -22,6 +22,7 @@ from grove.core.database import (
     Message,
     MessageRole,
     Schedule,
+    ScheduleKind,
     ScheduleRun,
     Todo,
     TodoStatus,
@@ -359,7 +360,8 @@ def schedule_view(schedule: Schedule, last_run: ScheduleRun | None) -> ScheduleV
         title=schedule.title,
         when_text=schedule.when_text,
         repeat=schedule.repeat,
-        next_run_at=schedule.next_run_at,
+        # A trigger has no next time: it fires when something happens.
+        next_run_at=None if schedule.kind == ScheduleKind.TRIGGER else schedule.next_run_at,
         status=str(schedule.status),
         last_run=(
             LastRunView(status=str(last_run.status), finished_at=last_run.finished_at)

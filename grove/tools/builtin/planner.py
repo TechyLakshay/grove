@@ -4,7 +4,8 @@
 - set_reminder: the owner gets "⏰ Reminder: ..." at a time, once or repeating.
 - schedule_action: Grove does something itself at a time ("send me a joke at 5:19").
 - add_goal: Grove keeps working on something and speaks up when there is news.
-- pause_schedule: put a repeating one on hold, or resume it.
+- add_trigger: Grove tells the owner when something happens in an app; no clock time.
+- pause_schedule: put a repeating one or a trigger on hold, or resume it.
 - move_schedule / cancel_schedule: change or stop reminders, jobs, or the morning brief.
 
 These only change Grove's own lists, so they run without an approval prompt. Each one returns
@@ -13,7 +14,8 @@ Tools that change existing items take several numbers at once: every tool call i
 slow model round trip, so "move 16, 17 and 18 to today" should be one call, not three.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -21,13 +23,19 @@ from grove.core.database import (
     MAX_DUE_LENGTH,
     MAX_INSTRUCTION_LENGTH,
     MAX_REPEAT_LENGTH,
+    MAX_TARGET_LENGTH,
     MAX_TASK_TITLE_LENGTH,
     Schedule,
     ScheduleKind,
     Todo,
     ToolAccess,
 )
-from grove.memory.schedules import ScheduleService, ScheduleTimeError, format_schedule
+from grove.memory.schedules import (
+    ScheduleService,
+    ScheduleTimeError,
+    TriggerTimeError,
+    format_schedule,
+)
 from grove.memory.todos import TodoService, format_todo
 from grove.tools.registry import Tool, ToolError, tool_context_if_any
 
@@ -65,8 +73,14 @@ ADD_GOAL_DESCRIPTION = (
     "found, and messages only when there is news. For the same message every time (weather, a "
     "joke), use schedule_action. If they didn't say how often, ask or suggest once a day."
 )
+ADD_TRIGGER_DESCRIPTION = (
+    "Tell the owner as soon as something happens in Gmail, Google Calendar or GitHub: 'when an "
+    "urgent email comes', 'if a meeting moves', 'when CI fails'. Grove watches all the time, so "
+    "never ask for a time or how often. Not for apps other than these."
+)
 PAUSE_SCHEDULE_DESCRIPTION = (
-    "Put repeating reminders, jobs or goals on hold, or resume paused ones, by their numbers."
+    "Put repeating reminders, jobs, goals or triggers on hold, or resume paused ones, by their "
+    "numbers."
 )
 MOVE_SCHEDULE_DESCRIPTION = (
     "Change the time of reminders, scheduled jobs, or the morning brief, by their numbers (e.g. "
@@ -74,7 +88,7 @@ MOVE_SCHEDULE_DESCRIPTION = (
     "kept unless a new one is given in 'when'."
 )
 CANCEL_SCHEDULE_DESCRIPTION = (
-    "Stop reminders, scheduled jobs, or the morning brief, by their numbers, in one call."
+    "Stop reminders, jobs, goals, triggers or the morning brief, by their numbers, in one call."
 )
 WHEN_DESCRIPTION = "When, in the owner's own words, e.g. 'today 6 pm', 'kal subah 7 baje'."
 REPEAT_DESCRIPTION = (
@@ -88,9 +102,11 @@ MAX_ITEMS_PER_CALL = 30
 NO_TODOS = "the owner has no open to-do {numbers}. Check the to-do list in your instructions."
 NO_SCHEDULES = "there is no active schedule {numbers}. Check the schedules in your instructions."
 NOTHING_TO_PAUSE = (
-    "nothing to change for {numbers}: only repeating, active schedules can be paused, and only "
-    "paused ones resumed."
+    "nothing to change for {numbers}: only active triggers and repeating schedules can be "
+    "paused, and only paused ones resumed."
 )
+APP_NOT_WATCHABLE = "{app} is not connected right now, so it can't be watched. Tell the owner."
+NO_CI_NOTE = " Without a repo, only pull requests and issues that involve the owner; no CI runs."
 NOT_FOUND_NOTE = "Not found (nothing changed): {numbers}."
 
 
@@ -181,6 +197,35 @@ class AddGoalInput(BaseModel):
     )
     until: str | None = Field(
         default=None, max_length=MAX_DUE_LENGTH, description="Last day, only if the owner said one."
+    )
+
+
+class AddTriggerInput(BaseModel):
+    """What the model passes to add_trigger."""
+
+    app: Literal["gmail", "calendar", "github"]
+    what: str = Field(
+        min_length=1,
+        max_length=MAX_INSTRUCTION_LENGTH,
+        description="What must happen, as the owner said it: 'an urgent email arrives'.",
+    )
+    title: str = Field(min_length=1, max_length=MAX_TASK_TITLE_LENGTH, description="Short name.")
+    starts: str | None = Field(
+        default=None,
+        max_length=MAX_DUE_LENGTH,
+        description="First day, only if not now, e.g. 'next friday'.",
+    )
+    until: str | None = Field(
+        default=None,
+        max_length=MAX_DUE_LENGTH,
+        description="Last day, only if they gave one. 'For next Friday' is that one day: give "
+        "it as starts AND until.",
+    )
+    repo: str | None = Field(
+        default=None,
+        max_length=MAX_TARGET_LENGTH,
+        pattern=r"^[\w.-]+/[\w.-]+$",
+        description="GitHub only: 'owner/name'. Needed for CI runs.",
     )
 
 
@@ -285,10 +330,16 @@ def build_todo_tools(todo_service: TodoService, get_owner_id: GetOwnerId) -> lis
 class ScheduleTools:
     """The reminder and scheduled-job tools, sharing one schedule service."""
 
-    def __init__(self, schedule_service: ScheduleService, get_owner_id: GetOwnerId) -> None:
+    def __init__(
+        self,
+        schedule_service: ScheduleService,
+        get_owner_id: GetOwnerId,
+        watchable_apps: Collection[str],
+    ) -> None:
         """Save schedules with the given service, for the owner."""
         self._service = schedule_service
         self._get_owner_id = get_owner_id
+        self._watchable_apps = watchable_apps
 
     def tools(self) -> list[Tool]:
         """The schedule and goal tools."""
@@ -303,6 +354,9 @@ class ScheduleTools:
                 self.schedule_action,
             ),
             internal_tool("add_goal", ADD_GOAL_DESCRIPTION, AddGoalInput, self.add_goal),
+            internal_tool(
+                "add_trigger", ADD_TRIGGER_DESCRIPTION, AddTriggerInput, self.add_trigger
+            ),
             internal_tool(
                 "pause_schedule",
                 PAUSE_SCHEDULE_DESCRIPTION,
@@ -358,6 +412,28 @@ class ScheduleTools:
             raise ToolError(f"{error}{TIME_HELP}") from error
         return self._confirm("Goal set:", schedule)
 
+    async def add_trigger(self, trigger: AddTriggerInput) -> str:
+        """Save the trigger; the worker starts watching within a minute."""
+        if trigger.app not in self._watchable_apps:
+            raise ToolError(APP_NOT_WATCHABLE.format(app=trigger.app))
+        owner_id = await self._get_owner_id()
+        repo = trigger.repo if trigger.app == "github" else None
+        try:
+            schedule = await self._service.add_trigger(
+                owner_id,
+                trigger.app,
+                trigger.title,
+                trigger.what,
+                target=repo,
+                starts=trigger.starts,
+                until=trigger.until,
+                conversation_id=current_conversation_id(),
+            )
+        except ScheduleTimeError as error:
+            raise ToolError(str(error)) from error
+        note = NO_CI_NOTE if trigger.app == "github" and repo is None else ""
+        return f"{self._confirm('Trigger set:', schedule)}{note}"
+
     async def pause_schedule(self, change: PauseScheduleInput) -> str:
         """Pause or resume the schedules."""
         owner_id = await self._get_owner_id()
@@ -380,6 +456,8 @@ class ScheduleTools:
         for schedule_id in move.schedule_ids:
             try:
                 schedule = await self._service.move(owner_id, schedule_id, move.when)
+            except TriggerTimeError as error:
+                raise ToolError(str(error)) from error
             except ScheduleTimeError as error:
                 raise ToolError(f"{error}{TIME_HELP}") from error
             if schedule is None:
@@ -434,9 +512,13 @@ class ScheduleTools:
         return f"{verb} {line}. Tell the owner this exact time."
 
 
-def build_schedule_tools(schedule_service: ScheduleService, get_owner_id: GetOwnerId) -> list[Tool]:
-    """Create the reminder and scheduled-job tools."""
-    return ScheduleTools(schedule_service, get_owner_id).tools()
+def build_schedule_tools(
+    schedule_service: ScheduleService,
+    get_owner_id: GetOwnerId,
+    watchable_apps: Collection[str] = (),
+) -> list[Tool]:
+    """Create the reminder, scheduled-job, goal and trigger tools."""
+    return ScheduleTools(schedule_service, get_owner_id, watchable_apps).tools()
 
 
 def internal_tool(

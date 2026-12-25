@@ -26,6 +26,7 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 | Act | every message | model → tool → model, until done | ✅ |
 | Self-check | every message | "I said I'd do it. Did I?" | ✅ built, P0 |
 | Watch | every 30 min | look at mail, calendar, to-dos; speak up only if it matters | ✅ built, P1 |
+| Trigger | every 2 to 5 min | "when X happens in this app, tell me": the owner says what to watch | ✅ step 1 built, P1b |
 | Goal | daily, per goal | work on a standing goal, note progress, stop when reached | ✅ built, P2 |
 | Learn | nightly | feedback and failures → lessons → better replies | P5 |
 
@@ -47,6 +48,29 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 - [ ] GitHub as a source: failing checks and review requests on the owner's pull requests.
 - [ ] Evening wrap-up: what got done, what slips to tomorrow, one question.
 - [ ] 👍/👎 under a check-in message, so the owner can teach it what matters (with P5).
+
+## P1b: Triggers, "when X happens" (4.9)
+
+In a check-in Grove decides what matters. In a trigger the owner does: "tell me when CI fails",
+"when a meeting moves", "when an urgent email comes, only next Friday". There is no clock time,
+so Grove never asks for one. It is about any app, not only email.
+
+**Step 1: tell me (built)**
+- [x] One trigger system for Gmail, Calendar and GitHub: `add_trigger`, `grove/tools/changes.py`
+      (what changed since the last look), `grove/workers/triggers.py` (does it match, tell).
+- [x] The model runs only when something changed. What was seen is saved, so a restart misses and
+      repeats nothing.
+- [x] Optional first and last day; pause, resume and cancel like any schedule.
+- [x] Never silently broken: if an app can't be read for 15 minutes, the owner is told. A trigger
+      with a last day says goodbye, also when nothing matched.
+- [ ] Lived with for a few days on the server.
+
+**Step 2: any app, and do it for me**
+- [ ] Notion, any other connected app, and web pages ("tell me when this page changes").
+- [ ] "When HR replies, draft an answer": Grove does something; write actions still ask.
+
+**Step 3: instant**
+- [ ] Webhooks with a secret token (4.11) and new files in a folder (4.10).
 
 ## P2: Goals, the goal loop (4.3, 4.4, 4.5)
 

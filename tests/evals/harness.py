@@ -48,6 +48,7 @@ from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
+from grove.tools.changes import WATCHABLE_APPS
 from grove.tools.mcp.connectors import ConnectorHub, ConnectorsConfig
 from grove.tools.mcp.google_calendar import Calendar
 from grove.tools.mcp.google_docs import Docs
@@ -417,7 +418,9 @@ def build_eval_tools(
     tools = [
         *build_basic_tools(EVAL_CLOCK),
         *build_todo_tools(TodoService(session_factory, EVAL_CLOCK), owner_id),
-        *build_schedule_tools(ScheduleService(session_factory, EVAL_CLOCK), owner_id),
+        *build_schedule_tools(
+            ScheduleService(session_factory, EVAL_CLOCK), owner_id, WATCHABLE_APPS
+        ),
         *fake_web_tools(),
         *build_notes_tools(NotesFile(notes_folder, EVAL_CLOCK)),
         *google_tools,

@@ -62,7 +62,12 @@ NOTHING_TO_DROP_REPLY = "I couldn't find anything open as {item}."
 # Schedules are written "s4", so their numbers never mix up with to-do numbers.
 SCHEDULE_PREFIX = "s"
 REMINDER_KINDS = {ScheduleKind.REMINDER}
-JOB_KINDS = {ScheduleKind.ACTION, ScheduleKind.BRIEF, ScheduleKind.GOAL}
+JOB_KINDS = {
+    ScheduleKind.ACTION,
+    ScheduleKind.BRIEF,
+    ScheduleKind.GOAL,
+    ScheduleKind.TRIGGER,
+}
 NOTHING_REMEMBERED_REPLY = "I don't remember anything about you yet."
 FORGET_USAGE_REPLY = (
     "Tell me what to forget: /forget <preference key> (e.g. /forget reply_length) "

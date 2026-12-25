@@ -45,7 +45,8 @@ GitHub's official server (`https://api.githubcopilot.com/mcp/`) is one. It is al
    Generate new token**.
    - **Expiration:** 90 days (put a reminder in your calendar to renew it).
    - **Repository access:** only the repos you want Grove to see (or all, if you prefer).
-   - **Permissions:** *Contents*, *Issues*, *Pull requests*, *Metadata*: **Read-only** to start.
+   - **Permissions:** *Contents*, *Issues*, *Pull requests*, *Actions* (to see CI runs),
+     *Metadata*: **Read-only** to start.
      Switch some to **Read and write** later if you want Grove to open issues or PRs.
 2. Put it in `.env` (laptop and server), never in `connectors.yaml`:
    ```

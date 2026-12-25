@@ -20,6 +20,7 @@ PLANNER_TOOLS = [
     "set_reminder",
     "schedule_action",
     "add_goal",
+    "add_trigger",
     "pause_schedule",
     "move_schedule",
     "cancel_schedule",
@@ -40,7 +41,7 @@ def registry(database_session_factory: async_sessionmaker[AsyncSession]) -> Tool
     schedule_service = ScheduleService(database_session_factory, TEST_CLOCK)
     for tool in [
         *build_todo_tools(todo_service, owner_id),
-        *build_schedule_tools(schedule_service, owner_id),
+        *build_schedule_tools(schedule_service, owner_id, {"gmail", "github"}),
     ]:
         registry.register(tool)
     return registry
@@ -182,3 +183,72 @@ async def test_goals_that_make_no_sense_are_refused(
 
     assert result.status == ToolCallStatus.ERROR
     assert problem in result.output
+
+
+URGENT = {"app": "gmail", "title": "Urgent mail", "what": "an urgent email arrives"}
+
+
+@pytest.mark.parametrize(
+    ("days", "window"),
+    [
+        # TEST_NOW is Thursday 12 Nov 2026, 9pm.
+        ({}, "from now on"),
+        ({"until": "sunday"}, "until Sun 15 Nov"),
+        ({"starts": "tomorrow", "until": "tomorrow"}, "on Fri 13 Nov"),
+        ({"starts": "saturday"}, "from Sat 14 Nov"),
+        ({"starts": "today", "until": "today"}, "until Thu 12 Nov"),
+    ],
+)
+async def test_a_trigger_needs_no_time_only_optional_days(
+    registry: ToolRegistry, days: dict[str, str], window: str
+) -> None:
+    """Just "tomorrow" is that one day; nothing said means from now on."""
+    result = await registry.call("chat-1", "add_trigger", {**URGENT, **days})
+
+    assert result.output.startswith(f"Trigger set: #s1 🔔 gmail, {window}: an urgent email arrives")
+
+
+async def test_a_trigger_can_be_paused_but_not_moved_to_a_time(registry: ToolRegistry) -> None:
+    """It has no clock time, and the model is told what to do instead."""
+    await registry.call("chat-1", "add_trigger", URGENT)
+
+    moved = await registry.call(
+        "chat-1", "move_schedule", {"schedule_ids": [1], "when": "tomorrow 5pm"}
+    )
+    paused = await registry.call("chat-1", "pause_schedule", {"schedule_ids": [1]})
+
+    assert moved.status == ToolCallStatus.ERROR
+    assert "cancel it and add a new one" in moved.output
+    assert paused.output.startswith("Paused: #s1 ⏸ paused")
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"app": "calendar"}, "calendar is not connected"),
+        ({"until": "yesterday"}, "already over"),
+        ({"starts": "whenever"}, "could not work out a first day"),
+    ],
+)
+async def test_a_trigger_that_cannot_work_is_refused(
+    registry: ToolRegistry, change: dict[str, str], problem: str
+) -> None:
+    """Better an error now than a trigger that never fires."""
+    result = await registry.call("chat-1", "add_trigger", {**URGENT, **change})
+
+    assert result.status == ToolCallStatus.ERROR
+    assert problem in result.output
+
+
+async def test_a_github_trigger_without_a_repo_says_ci_is_not_watched(
+    registry: ToolRegistry,
+) -> None:
+    """So Grove doesn't promise to report failed CI runs it will never see."""
+    trigger = {"app": "github", "title": "Reviews", "what": "someone asks for my review"}
+
+    everywhere = await registry.call("chat-1", "add_trigger", trigger)
+    one_repo = await registry.call("chat-1", "add_trigger", {**trigger, "repo": "acme/shop"})
+
+    assert "no CI runs" in everywhere.output
+    assert "github acme/shop, from now on" in one_repo.output
+    assert "no CI runs" not in one_repo.output

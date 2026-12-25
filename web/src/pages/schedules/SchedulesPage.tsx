@@ -14,6 +14,7 @@ const KIND_CHIPS: Record<ScheduleItem['kind'], { tone: ChipTone; label: string }
   reminder: { tone: 'plain', label: 'Reminder' },
   action: { tone: 'warn', label: 'Action' },
   goal: { tone: 'ok', label: 'Goal' },
+  trigger: { tone: 'violet', label: 'Trigger' },
 };
 
 const STATUS_CHIPS: Record<ScheduleItem['status'], { tone: ChipTone; label: string }> = {
@@ -44,7 +45,8 @@ export function SchedulesPage() {
         <div>
           <h1 className="page-title">Schedules</h1>
           <p className="page-lead">
-            Reminders, things Grove does on a timer, and its own daily jobs. Ask in chat to add one.
+            Reminders, things Grove does on a timer or when something happens, and its own daily
+            jobs. Ask in chat to add one.
           </p>
         </div>
         <Link to="/chat" className="btn-primary page-intro__aside">

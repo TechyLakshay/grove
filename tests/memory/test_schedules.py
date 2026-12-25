@@ -9,7 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from grove.core.config import Clock
 from grove.core.database import RunStatus, ScheduleKind, ScheduleRun, ScheduleStatus
 from grove.memory.conversations import ConversationStore
-from grove.memory.schedules import ScheduleService, ScheduleTimeError, format_schedule
+from grove.memory.schedules import (
+    ScheduleService,
+    ScheduleTimeError,
+    first_run,
+    format_schedule,
+)
 from tests.fakes import TEST_CLOCK, TEST_NOW, TEST_TIMEZONE
 
 
@@ -215,3 +220,11 @@ async def test_a_goal_stops_after_its_last_day(
         statuses.append([run.schedule.status for run in claimed])
 
     assert statuses == [[ScheduleStatus.ACTIVE], [ScheduleStatus.FINISHED], []]
+
+
+@pytest.mark.parametrize("repeat", [None, "weekly", "fri"])
+def test_a_weekday_in_the_time_is_never_lost(repeat: str | None) -> None:
+    """The model often also passes "weekly"; that once turned "every Friday" into the next day."""
+    first, rule = first_run("every Friday 9:00 AM", repeat, TEST_NOW)
+
+    assert (f"{first:%a %d %b %H:%M}", rule) == ("Fri 13 Nov 09:00", "weekly:fri")

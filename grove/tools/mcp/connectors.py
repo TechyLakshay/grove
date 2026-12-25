@@ -48,7 +48,7 @@ from grove.tools.mcp.remote_login import (
     token_file,
     token_http_client,
 )
-from grove.tools.registry import Tool, ToolError, ToolFunction
+from grove.tools.registry import Tool, ToolError, ToolFunction, tool_context_if_any
 
 logger = get_logger(__name__)
 
@@ -239,7 +239,9 @@ def format_result(connector: str, result: CallToolResult) -> str:
     """The tool's answer as text, labelled as outside data and cut to a safe size."""
     pieces = [block_text(block) for block in result.content]
     text = "\n".join(pieces).strip() or EMPTY_RESULT
-    if len(text) > MAX_OUTPUT_CHARACTERS:
+    context = tool_context_if_any()
+    is_read_by_code = context is not None and context.full_output
+    if len(text) > MAX_OUTPUT_CHARACTERS and not is_read_by_code:
         text = f"{text[:MAX_OUTPUT_CHARACTERS]}\n{CUT_NOTE}"
     return f"{OUTPUT_HEADER.format(connector=connector)}\n\n{text}"
 
