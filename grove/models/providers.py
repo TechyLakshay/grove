@@ -26,6 +26,10 @@ class ModelPrice(BaseModel):
     output_dollars_per_million_tokens: float = Field(ge=0)
 
 
+# The option OpenAI introduced and several providers copied.
+JSON_OBJECT_MODE: dict[str, object] = {"response_format": {"type": "json_object"}}
+
+
 class ProviderAdapter(BaseModel):
     """Everything Grove needs to know about one LLM provider."""
 
@@ -39,6 +43,9 @@ class ProviderAdapter(BaseModel):
     # None means no key is needed, e.g. a local Ollama server.
     api_key_env_var: str | None
     supports_embeddings: bool
+    # Call options that make the provider itself guarantee valid JSON. Empty: only the prompt
+    # asks for JSON, and small models then sometimes forget a quote mark.
+    json_mode: dict[str, object] = Field(default_factory=dict)
     # Models not listed here are treated as free.
     prices: dict[str, ModelPrice] = Field(default_factory=dict)
 
@@ -112,6 +119,7 @@ ALL_ADAPTERS: list[ProviderAdapter] = [
         package_name="langchain-groq",
         api_key_env_var="GROQ_API_KEY",
         supports_embeddings=False,
+        json_mode=JSON_OBJECT_MODE,
     ),
     ProviderAdapter(
         # NVIDIA's hosted models at build.nvidia.com (key starts with "nvapi-").
@@ -120,6 +128,7 @@ ALL_ADAPTERS: list[ProviderAdapter] = [
         package_name="langchain-nvidia-ai-endpoints",
         api_key_env_var="NVIDIA_API_KEY",
         supports_embeddings=False,
+        json_mode=JSON_OBJECT_MODE,
     ),
     ProviderAdapter(
         name="ollama",
@@ -134,5 +143,6 @@ ALL_ADAPTERS: list[ProviderAdapter] = [
         package_name="langchain-openai",
         api_key_env_var="OPENAI_API_KEY",
         supports_embeddings=True,
+        json_mode=JSON_OBJECT_MODE,
     ),
 ]

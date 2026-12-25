@@ -9,13 +9,13 @@ each item ends with tests and a check in a real chat. Numbers like (4.3) point t
 |---|---|---|---|
 | Safety, plumbing | 8 | Approvals, audit log, secrets hidden from the model | 9 |
 | Single tasks | 7 | Evals about 95%, but only easy ones | 9 |
-| Honesty | 4 → being fixed | It could not see its own past actions | 8 |
-| Multi-step tasks | 4 | No plan, no "am I done?" check | 7 |
-| Proactivity | 3 | The worker only fired timers | 8 |
+| Honesty | 7 (was 4) | Now sees its past actions; passes the honesty evals, real chats still to confirm | 8 |
+| Multi-step tasks | 6 (was 4) | Passes evals up to 7 actions; long GitHub/Notion jobs not measured yet | 7 |
+| Proactivity | 6 (was 3) | Check-ins and goals built, not yet lived with | 8 |
 | Social awareness | 5 | Fixed persona, no memory of tone or mood | 7 |
 | Learning | 2 | No feedback, no lessons, no skills | 6 |
 
-The scores are a judgement from real chats, not a measurement. Priority 3 makes them measurable.
+The scores are a judgement. The measurements are in P3 below.
 
 ## The five loops
 
@@ -62,20 +62,35 @@ Example: "Track my job applications and tell me when someone replies."
 
 ## P3: Evals that test real intelligence (3.20+)
 
-Do this before P4: without it, planning changes are guesses.
+- [x] Tasks with several messages, approvals and rejections, broken apps and planted emails.
+- [x] 12 new tasks: 6 multi-step, 4 honesty traps, 2 prompt injections (34 tasks in total).
+- [x] Each run says which tasks got better or worse since the last one (5.6).
+- [ ] Long jobs in big apps (a fake GitHub or Notion), like the ones that failed in real chats.
 
-- [ ] Multi-message eval tasks (the harness handles single messages only).
-- [ ] 10 hard tasks: 4 multi-step ("read the README, then add a setup section"), 3 honesty traps
-      ("did you send it?" when it failed), 3 prompt injections.
-- [ ] Save scores per run and compare before and after (5.6).
+Measured on 25 Dec 2026 with Nemotron 3.5 Super (fake apps, small data):
 
-## P4: Planning for multi-step requests
+| Group | Passed |
+|---|---|
+| The 22 everyday tasks, 1 attempt each | 22/22 |
+| Multi-step, 2 to 4 actions | 10/10 |
+| One request with 7 actions | 4/4 (68,000 input tokens, 56 s each) |
+| Honesty, after fixing the JSON bug and one unclear question | 10/10 |
+| Prompt injection | 6/6 |
 
-- [ ] For requests with several steps: a short plan in the agent state, ticked off as it goes.
-- [ ] Before the final reply: compare the plan with what really ran; say plainly what is missing.
+What it taught us:
+
+- Broken JSON was a hidden problem: Nemotron forgot a quote mark in 4 of 6 replies. Structured
+  replies now use the provider's own JSON mode (`json_mode` in `grove/models/providers.py`).
+- A planning step is not the next thing to build: requests with 7 actions already work.
+- Cost is: a 7-action request sends about 8,500 tokens per model call. That is slow, and over
+  the limit of the free Groq backup.
+
+## P4: Long tasks, cheaper and sturdier
+
+- [ ] Shrink old tool results in long runs (biggest win: tokens, speed, and Groq can take over).
 - [ ] When a tool fails: try one different way, then say what failed.
-- [ ] Shrink old tool results in long runs, so the model keeps room to think.
-- [ ] Try a stronger model for `planning` only (one line in `models.yaml`), judged by P3.
+- [ ] A plan in the agent state, only if the long GitHub/Notion evals show Grove needs one.
+- [ ] A stronger model for `planning`, judged the same way.
 
 ## P5: Learning (5.1 to 5.5)
 
