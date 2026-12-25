@@ -1,5 +1,7 @@
 """Saving chat messages and loading the recent history of a conversation."""
 
+from datetime import datetime
+
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -126,6 +128,19 @@ class ConversationStore:
             deleted = (await session.execute(statement)).rowcount
             await session.commit()
         return deleted
+
+    async def recent_chat(self, user_id: int, since: datetime, limit: int) -> list[Message]:
+        """The latest messages across all the owner's conversations, oldest first."""
+        newest_first = (
+            select(Message)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Conversation.user_id == user_id, Message.created_at >= since)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            messages = (await session.scalars(newest_first)).all()
+        return list(reversed(messages))
 
     async def recent_messages(
         self, conversation_id: int, limit: int = HISTORY_MESSAGE_LIMIT

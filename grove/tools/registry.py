@@ -7,6 +7,7 @@ async function). The agent layer turns these into the format the model needs.
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -175,6 +176,17 @@ class ToolRegistry:
         statement = select(AuditLogEntry).order_by(AuditLogEntry.id.desc()).limit(limit)
         if before_id is not None:
             statement = statement.where(AuditLogEntry.id < before_id)
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def recent_actions(self, since: datetime, limit: int) -> list[AuditLogEntry]:
+        """The write calls (sends, saves, changes) made since a time, newest first."""
+        statement = (
+            select(AuditLogEntry)
+            .where(AuditLogEntry.access == ToolAccess.WRITE, AuditLogEntry.created_at >= since)
+            .order_by(AuditLogEntry.id.desc())
+            .limit(limit)
+        )
         async with self._session_factory() as session:
             return list((await session.scalars(statement)).all())
 

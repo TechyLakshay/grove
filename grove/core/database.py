@@ -41,6 +41,7 @@ MAX_TOOL_NAME_LENGTH = 100
 MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
 MAX_CALL_KEY_LENGTH = 200
+MAX_SOURCE_ID_LENGTH = 300
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -296,6 +297,21 @@ class ScheduleRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[CreatedAt]
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Nudge(Base):
+    """Something Grove told the owner unasked (see grove/workers/checkin.py)."""
+
+    __tablename__ = "nudges"
+    # Every check asks: "what did I already bring up today?".
+    __table_args__ = (Index("ix_nudges_user_id_created_at", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The email, calendar event or to-do it was about, so it is not brought up twice a day.
+    source_id: Mapped[str] = mapped_column(String(MAX_SOURCE_ID_LENGTH))
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
 
 
 class ToolAccess(StrEnum):

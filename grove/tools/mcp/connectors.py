@@ -61,8 +61,15 @@ DEFAULT_TIMEOUT_SECONDS = 30
 # Model-facing tool names may be at most 64 characters (see TOOL_NAME_PATTERN).
 MAX_TOOL_NAME_LENGTH = 64
 NOT_ALLOWED_IN_TOOL_NAME = re.compile(r"[^a-z0-9_]")
-# Some servers write whole manuals as descriptions; the model only needs the gist.
-MAX_DESCRIPTION_LENGTH = 1_000
+# Some servers write whole manuals as descriptions, and every tool's description and schema
+# go with every model call. The model needs the gist: what the tool does, the fields, their
+# types and allowed values. Longer texts are cut at the end of a sentence.
+MAX_DESCRIPTION_LENGTH = 300
+MAX_FIELD_DESCRIPTION_LENGTH = 120
+# Schema keys only servers or code use (e.g. GitHub's "x-mcp-header"); the model doesn't.
+SCHEMA_KEYS_TO_DROP = frozenset({"additionalProperties", "$schema", "examples", "$comment"})
+SENTENCE_END = re.compile(r"(?<=[.!?])\s")
+CUT_MARK = "…"
 # About 2,000 words, like a web page: enough to answer from without filling the prompt.
 MAX_OUTPUT_CHARACTERS = 8_000
 OUTPUT_HEADER = (
@@ -175,6 +182,44 @@ def grove_tool_name(connector: str, tool: str) -> str:
     """The name the model sees: the connector, then the tool, e.g. `github_list_issues`."""
     cleaned = NOT_ALLOWED_IN_TOOL_NAME.sub("_", f"{connector}_{tool}".lower())
     return cleaned[:MAX_TOOL_NAME_LENGTH]
+
+
+def short_text(text: str, limit: int) -> str:
+    """The start of a text, cut at the end of a sentence so it still reads right."""
+    first_paragraph = text.strip().split("\n\n")[0]
+    flat = " ".join(first_paragraph.split())
+    if len(flat) <= limit:
+        return flat
+    sentence_ends = [
+        match.start() for match in SENTENCE_END.finditer(flat) if match.start() <= limit
+    ]
+    if sentence_ends:
+        return flat[: sentence_ends[-1]]
+    return flat[: limit - 1] + CUT_MARK
+
+
+def short_schema(schema: object) -> object:
+    """A server's input schema with short field descriptions and no keys only code uses.
+
+    Names, types, required fields and allowed values (enum) all stay, so calls stay right.
+    """
+    if isinstance(schema, list):
+        return [short_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    shortened: dict[str, object] = {}
+    for key, value in schema.items():
+        if key in SCHEMA_KEYS_TO_DROP or key.startswith("x-"):
+            continue
+        if key == "description" and isinstance(value, str):
+            shortened[key] = short_text(value, MAX_FIELD_DESCRIPTION_LENGTH)
+            continue
+        if key == "properties" and isinstance(value, dict):
+            # Field names are kept whatever they are called (a field may be named "examples").
+            shortened[key] = {name: short_schema(field) for name, field in value.items()}
+            continue
+        shortened[key] = short_schema(value)
+    return shortened
 
 
 def block_text(block: ContentBlock) -> str:
@@ -346,14 +391,14 @@ class ConnectorHub:
         return Tool(
             name=grove_tool_name(connector, mcp_tool.name),
             # The tool name already starts with the connector's name, so it isn't repeated.
-            description=description[:MAX_DESCRIPTION_LENGTH],
+            description=short_text(description, MAX_DESCRIPTION_LENGTH),
             input_model=ConnectorInput,
             access=ToolAccess.READ if read_only else ToolAccess.WRITE,
             run=self._runner(connector, mcp_tool.name),
             approval_summary=approval_summary(
                 connector, mcp_tool.name, list(mcp_tool.input_schema.get("properties", {}))
             ),
-            parameters_schema=mcp_tool.input_schema,
+            parameters_schema=short_schema(mcp_tool.input_schema),
             connector=connector,
         )
 

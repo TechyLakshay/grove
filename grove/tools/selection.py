@@ -6,6 +6,9 @@ put in groups: the core group (to-dos, reminders, notes, the time, web search) a
 and an app's group (Gmail, Calendar, Docs, the browser, ...) only when the conversation is
 about it. If a guess misses, the model calls `load_tools` to add a group itself, so no tool is
 ever out of reach.
+
+Big apps (GitHub, Notion: dozens of tools) are never sent whole. Only the few tools that match
+the owner's words go, and the model calls `find_tools` to fetch others by what they do.
 """
 
 import re
@@ -19,6 +22,51 @@ from grove.tools.registry import Tool
 
 CORE_GROUP = "core"
 LOAD_TOOLS_NAME = "load_tools"
+FIND_TOOLS_NAME = "find_tools"
+# An app with more tools than this is "big": its tools are found one by one, never sent whole.
+LARGE_GROUP_SIZE = 10
+# How many matching tools of a big app go with a message, and how many find_tools returns.
+STARTER_TOOL_COUNT = 5
+FOUND_TOOL_COUNT = 6
+# Matching a word in a tool's name counts more than in its description.
+NAME_MATCH_WEIGHT = 3
+MIN_SEARCH_WORD_LENGTH = 3
+SEARCH_STOPWORDS = frozenset(
+    {"the", "and", "for", "with", "from", "that", "this", "into", "about", "what", "please"}
+)
+SEARCH_WORD = re.compile(r"[a-z0-9]+")
+# Verbs almost every tool name has: they say little about which tool fits, so they count less.
+COMMON_VERBS = frozenset(
+    {
+        "get",
+        "list",
+        "read",
+        "add",
+        "create",
+        "update",
+        "delete",
+        "search",
+        "write",
+        "set",
+        "make",
+        "show",
+        "open",
+        "find",
+        "new",
+    }
+)
+# Short words people use for what tool names spell out.
+SEARCH_SYNONYMS = {
+    "pr": ("pull", "request"),
+    "prs": ("pull", "request"),
+    "repo": ("repository",),
+    "readme": ("file", "content"),
+    "doc": ("document", "file"),
+    "msg": ("message",),
+}
+# Read tools are the usual first step (look before changing), so they are offered first.
+READ_TOOL_BONUS = 1
+FOUND_DESCRIPTION_LENGTH = 120
 # How many of the owner's latest messages are read to pick groups: a follow-up like "reply
 # to that" still gets the Gmail tools the message before it needed.
 RECENT_OWNER_MESSAGES = 2
@@ -249,6 +297,49 @@ class LoadToolsInput(BaseModel):
     groups: list[str] = Field(min_length=1, max_length=10)
 
 
+class FindToolsInput(BaseModel):
+    """What the model wants to do, e.g. "read a file in a repo", and optionally which app."""
+
+    query: str = Field(min_length=2, max_length=200)
+    app: str | None = None
+
+
+class ToolPick(BaseModel):
+    """What a message gets: whole small apps (groups) and single tools of big apps."""
+
+    groups: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list)
+
+
+def search_words(text: str) -> set[str]:
+    """The words of a text worth matching: lowercased, no plural "s", short forms spelled out."""
+    found: set[str] = set()
+    for word in SEARCH_WORD.findall(text.lower()):
+        if word in SEARCH_SYNONYMS:
+            found.update(SEARCH_SYNONYMS[word])
+            continue
+        if len(word) < MIN_SEARCH_WORD_LENGTH or word in SEARCH_STOPWORDS:
+            continue
+        found.add(word.removesuffix("s") if len(word) > MIN_SEARCH_WORD_LENGTH else word)
+    return found
+
+
+def match_score(wanted: set[str], tool: Tool, prefer_read: bool = False) -> int:
+    """How well a tool fits the wanted words: name matches count most, common verbs least."""
+    name_words = search_words(tool.name.replace("_", " "))
+    description_words = search_words(tool.description)
+    score = 0
+    for word in wanted:
+        weight = 1 if word in COMMON_VERBS else NAME_MATCH_WEIGHT
+        if word in name_words:
+            score += weight
+        elif word in description_words:
+            score += 1
+    if score and prefer_read and tool.access == ToolAccess.READ:
+        score += READ_TOOL_BONUS
+    return score
+
+
 def group_name_for(tool: Tool) -> str:
     """The group a tool belongs to: a known app's group, its connector's, or core."""
     for rule in GROUP_RULES:
@@ -281,12 +372,50 @@ class ToolSelector:
         """Every group except core, in a stable order."""
         return [group for name, group in sorted(self.groups.items()) if name != CORE_GROUP]
 
-    def pick(self, turns: Sequence[ChatTurn]) -> list[str]:
-        """The optional groups the latest turns call for, by their words."""
+    def is_large(self, group_name: str) -> bool:
+        """Whether an app has so many tools that they are found one by one."""
+        group = self.groups.get(group_name)
+        return group is not None and len(group.tool_names) > LARGE_GROUP_SIZE
+
+    def pick(self, turns: Sequence[ChatTurn]) -> ToolPick:
+        """The small apps the latest turns call for, and the best tools of big ones."""
         # Only the owner's words: Grove's instructions name every app, and its own replies
         # ("want me to open it?") would load tools nobody asked for, on every later call.
         said = [turn for turn in turns if turn.role == MessageRole.USER]
         text = " ".join(turn.content for turn in said[-RECENT_OWNER_MESSAGES:])
+        apps = self._apps_named_in(text)
+        small = [name for name in apps if not self.is_large(name)]
+        starters = [
+            name
+            for app in apps
+            if self.is_large(app)
+            for name in self.search(text, app, STARTER_TOOL_COUNT, prefer_read=True)
+        ]
+        return ToolPick(groups=small, tools=starters)
+
+    def search(
+        self,
+        query: str,
+        app: str | None = None,
+        limit: int = FOUND_TOOL_COUNT,
+        prefer_read: bool = False,
+    ) -> list[str]:
+        """The names of the optional tools that best fit what the query asks for."""
+        wanted = search_words(query)
+        groups = [self.groups[app]] if app in self.groups else self.optional_groups
+        scored = [
+            (match_score(wanted, self._tools[name], prefer_read), name)
+            for group in groups
+            if group.name != CORE_GROUP
+            for name in group.tool_names
+        ]
+        best = sorted(
+            (item for item in scored if item[0] > 0), key=lambda item: (-item[0], item[1])
+        )
+        return [name for _score, name in best[:limit]]
+
+    def _apps_named_in(self, text: str) -> list[str]:
+        """The optional groups a text calls for, by their keywords (or their own name)."""
         picked = []
         for group in self.optional_groups:
             rule = next((rule for rule in GROUP_RULES if rule.name == group.name), None)
@@ -300,11 +429,27 @@ class ToolSelector:
         return picked
 
     def known(self, names: Sequence[str]) -> list[str]:
-        """The names that are real optional groups (the model may ask for made-up ones)."""
-        return [name for name in names if name in self.groups and name != CORE_GROUP]
+        """The names that are real small optional groups (the model may ask for made-up ones).
 
-    def tools_for(self, group_names: Sequence[str] | None) -> list[Tool]:
-        """Core tools, `load_tools`, and the named groups' tools; None means every tool."""
+        Big apps are left out: their tools come one by one through find_tools.
+        """
+        return [
+            name
+            for name in names
+            if name in self.groups and name != CORE_GROUP and not self.is_large(name)
+        ]
+
+    def known_tools(self, names: Sequence[str]) -> list[str]:
+        """The names that are real tools."""
+        return [name for name in names if name in self._tools]
+
+    def tools_for(
+        self, group_names: Sequence[str] | None, tool_names: Sequence[str] = ()
+    ) -> list[Tool]:
+        """Core tools, the helper tools, the named groups' tools and the named single tools.
+
+        None for the groups means every tool (a run saved before groups existed).
+        """
         if group_names is None:
             return list(self._tools.values())
         wanted = {CORE_GROUP, *group_names}
@@ -314,9 +459,14 @@ class ToolSelector:
             if group in self.groups
             for name in self.groups[group].tool_names
         ]
-        if LOAD_TOOLS_NAME in self._tools:
-            names.append(LOAD_TOOLS_NAME)
+        names += [name for name in tool_names if name in self._tools]
+        names += [name for name in (LOAD_TOOLS_NAME, FIND_TOOLS_NAME) if name in self._tools]
         return [self._tools[name] for name in sorted(set(names))]
+
+    def short_description(self, tool_name: str) -> str:
+        """A tool's description cut to one short line, for the find_tools answer."""
+        description = self._tools[tool_name].description.split("\n")[0]
+        return description[:FOUND_DESCRIPTION_LENGTH]
 
     @staticmethod
     def _describe(name: str, first_tool: Tool) -> str:
@@ -329,15 +479,26 @@ class ToolSelector:
         return f"the {name} app ({first_tool.description[:80]})"
 
 
+def group_menu(selector: ToolSelector) -> str:
+    """One line per optional app, marking big ones that need find_tools."""
+    return "; ".join(
+        f"{group.name}: {group.description}"
+        + (" (big app: use find_tools)" if selector.is_large(group.name) else "")
+        for group in selector.optional_groups
+    )
+
+
 def build_load_tools_tool(selector: ToolSelector) -> Tool:
     """The `load_tools` tool: lists the optional groups and adds the ones the model asks for."""
-    menu = "; ".join(f"{group.name}: {group.description}" for group in selector.optional_groups)
+    menu = group_menu(selector)
 
     async def load_tools(tool_input: LoadToolsInput) -> str:
         """Say which groups are now available; the agent adds their tools to its next step."""
         found = selector.known(tool_input.groups)
-        unknown = [name for name in tool_input.groups if name not in found]
+        large = [name for name in tool_input.groups if selector.is_large(name)]
+        unknown = [name for name in tool_input.groups if name not in found and name not in large]
         lines = [f"Loaded {name}: {', '.join(selector.groups[name].tool_names)}" for name in found]
+        lines += [f"{name} is a big app: call find_tools with what you need." for name in large]
         if unknown:
             lines.append(f"No such group: {', '.join(unknown)}. Groups: {menu}")
         return "\n".join(lines) or f"Nothing loaded. Groups: {menu}"
@@ -351,4 +512,29 @@ def build_load_tools_tool(selector: ToolSelector) -> Tool:
         input_model=LoadToolsInput,
         access=ToolAccess.READ,
         run=load_tools,
+    )
+
+
+def build_find_tools_tool(selector: ToolSelector) -> Tool:
+    """The `find_tools` tool: finds tools by what they do and adds them for the next step."""
+    apps = ", ".join(group.name for group in selector.optional_groups)
+
+    async def find_tools(tool_input: FindToolsInput) -> str:
+        """List the matching tools; the agent adds them to its next step."""
+        found = selector.search(tool_input.query, tool_input.app)
+        if not found:
+            return f"No tool matches. Try other words, or one of these apps: {apps}."
+        lines = [f"- {name}: {selector.short_description(name)}" for name in found]
+        return "Added these tools; call them next:\n" + "\n".join(lines)
+
+    return Tool(
+        name=FIND_TOOLS_NAME,
+        description=(
+            "Find tools by what you need to do, e.g. query 'read a file in a repo', app 'github'."
+            " The matching tools are added for your next step. Use it for big apps, or when no "
+            f"tool in your list fits. Apps: {apps}."
+        ),
+        input_model=FindToolsInput,
+        access=ToolAccess.READ,
+        run=find_tools,
     )

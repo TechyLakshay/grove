@@ -8,9 +8,13 @@ from grove.models.router import ChatTurn
 from grove.tools.registry import Tool
 from grove.tools.selection import (
     CORE_GROUP,
+    FIND_TOOLS_NAME,
+    LARGE_GROUP_SIZE,
     LOAD_TOOLS_NAME,
+    FindToolsInput,
     LoadToolsInput,
     ToolSelector,
+    build_find_tools_tool,
     build_load_tools_tool,
 )
 
@@ -24,11 +28,11 @@ async def nothing(_tool_input: BaseModel) -> str:
     return "ok"
 
 
-def tool(name: str, connector: str | None = None) -> Tool:
+def tool(name: str, connector: str | None = None, description: str | None = None) -> Tool:
     """A made-up tool with the given name."""
     return Tool(
         name=name,
-        description=f"The {name} tool.",
+        description=description or f"The {name} tool.",
         input_model=NoInput,
         access=ToolAccess.READ,
         run=nothing,
@@ -106,14 +110,14 @@ def test_groups_are_picked_from_the_words_of_the_message(
     selector: ToolSelector, message: str, expected: list[str]
 ) -> None:
     """Only the apps the message talks about are added to the core tools."""
-    assert sorted(selector.pick(said(message))) == sorted(expected)
+    assert sorted(selector.pick(said(message)).groups) == sorted(expected)
 
 
 def test_a_follow_up_keeps_the_app_of_the_messages_before_it(selector: ToolSelector) -> None:
     """A follow-up like "reply that Tuesday works" still gets Gmail from the message before."""
     turns = said("any unread mail?", "reply that tuesday 3 works")
 
-    assert "gmail" in selector.pick(turns)
+    assert "gmail" in selector.pick(turns).groups
 
 
 def test_the_model_gets_core_tools_load_tools_and_the_picked_groups(
@@ -147,7 +151,7 @@ def test_grove_own_instructions_never_pick_apps(selector: ToolSelector) -> None:
         role=MessageRole.SYSTEM, content="You can read email, the calendar, docs and websites."
     )
 
-    assert selector.pick([instructions, *said("hi")]) == []
+    assert selector.pick([instructions, *said("hi")]).groups == []
 
 
 def test_grove_own_replies_never_pick_apps(selector: ToolSelector) -> None:
@@ -158,11 +162,64 @@ def test_grove_own_replies_never_pick_apps(selector: ToolSelector) -> None:
         *said("no thanks"),
     ]
 
-    assert selector.pick(turns) == ["docs"]
+    assert selector.pick(turns).groups == ["docs"]
 
 
 def test_only_the_last_two_owner_messages_pick_apps(selector: ToolSelector) -> None:
     """An app from three messages ago is not loaded again (load_tools can still add it)."""
     turns = said("any unread mail?", "ok", "add a to-do: buy milk")
 
-    assert selector.pick(turns) == []
+    assert selector.pick(turns).groups == []
+
+
+# A big app like GitHub: more tools than LARGE_GROUP_SIZE, so they are found one by one.
+GITHUB_TOOLS = [
+    tool("github_get_file_contents", "github", "Get the contents of a file in a repository."),
+    tool("github_list_commits", "github", "List commits of a branch in a repository."),
+    tool("github_create_pull_request", "github", "Open a new pull request."),
+    tool("github_list_issues", "github", "List issues in a repository."),
+    *[tool(f"github_other_{number}", "github", "Something else.") for number in range(8)],
+]
+
+
+@pytest.fixture
+def big_selector() -> ToolSelector:
+    """Core tools plus a big GitHub app."""
+    return ToolSelector([tool("add_todo"), *GITHUB_TOOLS])
+
+
+def test_a_big_app_sends_only_the_tools_matching_the_message(big_selector: ToolSelector) -> None:
+    """Reading the README of a repo gets the file tool first, never all GitHub tools."""
+    assert len(GITHUB_TOOLS) > LARGE_GROUP_SIZE
+
+    picked = big_selector.pick(said("read the README file in my github repo"))
+
+    assert picked.groups == []
+    assert picked.tools[0] == "github_get_file_contents"
+    assert len(picked.tools) < len(GITHUB_TOOLS)
+
+
+async def test_find_tools_adds_the_tools_that_fit_what_the_model_asks_for(
+    big_selector: ToolSelector,
+) -> None:
+    """The model asks by what it needs; the best matches come back, then go with the next step."""
+    find = build_find_tools_tool(big_selector)
+
+    answer = await find.run(FindToolsInput(query="open a pull request", app="github"))
+    nothing_found = await find.run(FindToolsInput(query="order a pizza"))
+
+    assert answer.splitlines()[1].startswith("- github_create_pull_request: Open a new pull")
+    assert nothing_found.startswith("No tool matches.")
+    names = [item.name for item in big_selector.tools_for([], ["github_create_pull_request"])]
+    assert names == ["add_todo", "github_create_pull_request"]
+
+
+async def test_load_tools_never_loads_a_big_app_whole(big_selector: ToolSelector) -> None:
+    """Asking for all of GitHub points the model to find_tools instead."""
+    load = build_load_tools_tool(big_selector)
+
+    answer = await load.run(LoadToolsInput(groups=["github"]))
+
+    assert answer == "github is a big app: call find_tools with what you need."
+    assert big_selector.known(["github"]) == []
+    assert FIND_TOOLS_NAME in build_find_tools_tool(big_selector).name

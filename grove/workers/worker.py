@@ -5,6 +5,8 @@ Every minute it claims the schedules that are due (see ScheduleService.claim_due
 - action: Grove's agent carries out the instruction ("send me a joke") and the result is sent.
 - brief: the morning brief, a short message with what is due today.
 
+Every 30 minutes it also checks in on the owner's day (see grove/workers/checkin.py).
+
 Repeating schedules move on to their next time when claimed. It runs as its own process next
 to the server: uv run grove-worker. Messages it sends are also saved to the owner's Telegram
 conversation, so a reply like "done" or "move it to tomorrow" has the context.
@@ -55,6 +57,7 @@ from grove.models.config import TaskType, load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.registry import Tool, ToolRegistry
+from grove.workers.checkin import CheckIn
 
 logger = get_logger(__name__)
 
@@ -93,6 +96,8 @@ EMPTY_LIST = "(none)"
 CALENDAR_TOOL = "google_calendar_events"
 CALENDAR_NOT_CONNECTED = "(calendar not connected)"
 BRIEF_RUN_ID = "brief-{day}"
+# Not on the hour, so a check-in never lands together with the morning brief.
+CHECK_IN_MINUTES = {5, 35}
 NOW_FORMAT = "%A, %d %B %Y, %I:%M %p"
 
 
@@ -116,6 +121,8 @@ class WorkerServices(BaseModel):
     heartbeat: WorkerHeartbeat | None = None
     # Grove's tools; the brief reads the calendar through it, so the call is audited.
     tool_registry: ToolRegistry | None = None
+    # None when check-ins are switched off or Telegram is not set up.
+    check_in: CheckIn | None = None
 
 
 async def build_services(
@@ -132,22 +139,39 @@ async def build_services(
             settings.telegram_bot_token.get_secret_value(), settings.telegram_owner_id
         )
     grove = await build_grove_services(settings, session_factory, checkpointer, connector_tools)
+    clock = create_clock(settings)
+    conversation_store = ConversationStore(session_factory)
+    model_router = ModelRouter(
+        load_models_config(settings.models_config_path),
+        build_default_registry(),
+        load_environment(),
+    )
+    user_file = UserFile(settings.grove_data_path)
+    check_in = None
+    if settings.check_ins_enabled and notifier is not None:
+        check_in = CheckIn(
+            settings,
+            session_factory,
+            clock,
+            grove.tool_registry,
+            grove.todos,
+            conversation_store,
+            model_router,
+            user_file,
+        )
     return WorkerServices(
-        clock=create_clock(settings),
+        clock=clock,
         chat_service=grove.chat,
         todo_service=grove.todos,
         schedule_service=grove.schedules,
-        conversation_store=ConversationStore(session_factory),
-        model_router=ModelRouter(
-            load_models_config(settings.models_config_path),
-            build_default_registry(),
-            load_environment(),
-        ),
-        user_file=UserFile(settings.grove_data_path),
+        conversation_store=conversation_store,
+        model_router=model_router,
+        user_file=user_file,
         identity_path=settings.identity_path,
         notifier=notifier,
         heartbeat=heartbeat,
         tool_registry=grove.tool_registry,
+        check_in=check_in,
     )
 
 
@@ -166,6 +190,13 @@ async def run_due_schedules(ctx: dict[str, Any]) -> None:
     )
     for run, result in zip(claimed, results, strict=True):
         await record_result(services, run, result)
+
+
+async def check_in_on_owner(ctx: dict[str, Any]) -> None:
+    """Look at the owner's day, and message them only if something matters."""
+    services: WorkerServices = ctx[SERVICES_KEY]
+    if services.check_in is not None:
+        await services.check_in.run(lambda text: deliver(services, text))
 
 
 async def record_result(services: WorkerServices, run: ClaimedRun, result: object) -> None:
@@ -323,7 +354,10 @@ async def run_jobs(settings: Settings, services: WorkerServices) -> None:
     """Check for due schedules every minute until the worker is stopped."""
     # Created here, inside the running loop: Arq's Worker takes the current loop when created.
     worker = Worker(
-        cron_jobs=[cron(run_due_schedules, name="schedules")],  # second 0 of every minute
+        cron_jobs=[
+            cron(run_due_schedules, name="schedules"),  # second 0 of every minute
+            cron(check_in_on_owner, name="check-in", minute=CHECK_IN_MINUTES),
+        ],
         redis_settings=RedisSettings(host=settings.redis_host, port=settings.redis_port),
         ctx={SERVICES_KEY: services},
         timezone=ZoneInfo(settings.timezone),

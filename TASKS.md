@@ -168,7 +168,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [ ] 4.4 (Later) Tools available during scheduled runs: `update_schedule_notes`, `notify_owner` (only message when there is news; a quiet run sends nothing), `finish_schedule` (goal reached or impossible: tell the owner and stop). Chat: "pause the iPhone one". Telegram: `/pause s4`, `/resume s4`.
 - [ ] 4.5 (Later) Optional end date / max runs so a goal never runs forever.
 - [ ] 4.6 (Later) Crash recovery: on worker start, runs still marked "running" are resumed from their LangGraph checkpoint or retried once; covers all scheduled actions.
-- [ ] 4.9 Trigger: Gmail polling every N minutes (Gmail tools are ready: 3.15c)
+- [x] 4.9 Check-ins (`grove/workers/checkin.py`): every 30 minutes the worker reads new email, today's calendar and due to-dos, and messages the owner only when something matters (quiet hours, daily limit, no repeats). What comes next, in order: `plan/intelligence.md`.
 - [ ] 4.10 (Optional) Trigger: watchdog folder watcher
 - [ ] 4.11 (Optional) Trigger: `/webhook` endpoint (with a secret token)
 

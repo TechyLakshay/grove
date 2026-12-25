@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     # The worker's morning message (tasks due today, one focus), sent at this hour, owner's time.
     morning_brief_enabled: bool = True
     morning_brief_hour: int = Field(default=8, ge=0, le=23)
+    # Check-ins: every 30 minutes the worker looks at new email, today's calendar and due
+    # to-dos, and messages the owner only when something matters.
+    check_ins_enabled: bool = True
+    check_in_daily_limit: int = Field(default=4, ge=0, le=20)
+    # No check-ins between these hours (owner's time); reminders they set still arrive.
+    quiet_hours_start: int = Field(default=22, ge=0, le=23)
+    quiet_hours_end: int = Field(default=8, ge=0, le=23)
 
     @property
     def signed_in_sites(self) -> list[str]:

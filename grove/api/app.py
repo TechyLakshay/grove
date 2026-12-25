@@ -68,7 +68,7 @@ from grove.tools.mcp.connectors import (
     load_connectors_config,
 )
 from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
-from grove.tools.selection import ToolSelector, build_load_tools_tool
+from grove.tools.selection import ToolSelector, build_find_tools_tool, build_load_tools_tool
 
 logger = get_logger(__name__)
 
@@ -182,7 +182,7 @@ async def build_services(
         approval_store,
         tool_outbox,
         memory_service,
-        PlannerContext(todo_service, schedule_service),
+        PlannerContext(todo_service, schedule_service, tool_registry),
         MemoryExtractor(model_router, memory_service),
         settings.identity_path,
         clock,
@@ -231,8 +231,11 @@ def build_tool_registry(
     ]
     for tool in tools:
         registry.register(tool)
-    # Lets the model add an app's tools when the per-message choice missed them.
-    registry.register(build_load_tools_tool(ToolSelector(tools)))
+    # Let the model add an app's tools, or find single tools of big apps, when the
+    # per-message choice missed them.
+    selector = ToolSelector(tools)
+    registry.register(build_load_tools_tool(selector))
+    registry.register(build_find_tools_tool(selector))
     return registry
 
 
