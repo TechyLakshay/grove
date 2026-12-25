@@ -1,6 +1,7 @@
 """Tests for the agent loop, with a scripted fake model so every step is predictable."""
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.approvals import AlwaysAllowedFile
-from grove.agent.runner import STEP_LIMIT_REPLY, AgentRunner, open_checkpointer
+from grove.agent.runner import (
+    MAX_AGENT_STEPS,
+    STEP_LIMIT_REPLY,
+    AgentRunner,
+    open_checkpointer,
+)
 from grove.api.app import build_tool_registry
+from grove.api.chat import format_actions_section
 from grove.core.database import AuditLogEntry, MessageRole, ToolAccess, ToolCallStatus
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
@@ -130,7 +137,7 @@ async def test_endless_tool_calls_stop_at_the_step_limit(
 ) -> None:
     """A model that never stops calling tools is cut off with a plain message."""
     model = ScriptedChatModel(
-        replies=[tool_call("current_time", {}, call_id=f"call-{i}") for i in range(20)]
+        replies=[tool_call("current_time", {}, call_id=f"call-{i}") for i in range(MAX_AGENT_STEPS)]
     )
     runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
 
@@ -345,6 +352,75 @@ async def test_always_allowed_file_adds_removes_and_ignores_a_broken_file(
     assert await always_allowed.tool_names() == set()
 
 
+async def test_an_announced_action_without_a_tool_call_gets_one_reminder(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An announced action with no tool call gets a reminder from Grove, and the model acts."""
+    model = ScriptedChatModel(
+        replies=[
+            AIMessage(content="Let me check the time."),
+            tool_call("current_time", {}),
+            AIMessage(content="It's 9 PM."),
+        ]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    reply = await run_agent(runner)
+
+    assert reply == "Let me check the time.\n\nIt's 9 PM."
+    assert "you called no tool" in model.calls[1][-1].content
+    usage = await runner.run_usage("test-run")
+    assert usage.model_calls == len(model.calls)
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        ["Let me know if you need anything else."],
+        ["Let me check.", "Let me check again."],
+    ],
+)
+async def test_normal_endings_and_repeat_promises_get_no_more_reminders(
+    tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch, replies: list[str]
+) -> None:
+    """A normal ending isn't a promise, and the reminder comes at most once per request."""
+    model = ScriptedChatModel(replies=[AIMessage(content=reply) for reply in replies])
+    runner = AgentRunner(make_router(model, monkeypatch), tool_registry, InMemorySaver())
+
+    await run_agent(runner)
+
+    assert len(model.calls) == len(replies)
+
+
+async def test_recent_actions_list_only_write_calls_with_their_outcome(
+    database_session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit log gives the sent email (done) and the rejected one; the time read is left out."""
+    setup = EmailSetup(database_session_factory)
+    three_calls = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "current_time", "args": {}, "id": "time"},
+            {"name": "send_email", "args": {"to": "a@example.com"}, "id": "first"},
+            {"name": "send_email", "args": {"to": "b@example.com"}, "id": "second"},
+        ],
+    )
+    model = ScriptedChatModel(replies=[three_calls, AIMessage(content="Done.")])
+    runner = AgentRunner(make_router(model, monkeypatch), setup.registry, InMemorySaver())
+    await run_agent(runner)
+    await collect(runner.resume_reply("test-run", approved=True))
+    await collect(runner.resume_reply("test-run", approved=False))
+
+    entries = await setup.registry.recent_actions(TEST_CLOCK.now() - timedelta(days=1), 10)
+    section = format_actions_section(entries, setup.registry, TEST_CLOCK.now())
+
+    assert [entry.tool_name for entry in entries] == ["send_email", "send_email"]
+    assert section is not None
+    assert "send_email · owner rejected it, not done · Email b@example.com" in section
+    assert "send_email · done · Email a@example.com" in section
+    assert format_actions_section([], setup.registry, TEST_CLOCK.now()) is None
+
+
 async def test_postgres_checkpointer_saves_each_step(
     tool_registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch, test_checkpointer_url: str
 ) -> None:
@@ -415,6 +491,51 @@ async def test_the_model_can_load_an_app_the_message_did_not_name(
     async with database_session_factory() as session:
         names = (await session.scalars(select(AuditLogEntry.tool_name))).all()
     assert names == ["load_tools", "google_gmail_search"]
+
+
+def github_tool(name: str, description: str) -> Tool:
+    """A made-up read tool of a big GitHub app."""
+    return Tool(
+        name=name,
+        description=description,
+        input_model=SearchInput,
+        access=ToolAccess.READ,
+        run=fake_mail_search,
+        connector="github",
+    )
+
+
+async def test_find_tools_hands_only_the_found_tools_to_the_next_step(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A big app is never sent whole: find_tools adds just the tool the model asked for."""
+    github_tools = [
+        github_tool("github_list_commits", "List commits in a repository."),
+        *[github_tool(f"github_other_{number}", "Something else.") for number in range(11)],
+    ]
+    settings = make_test_settings(tmp_path)
+    registry = build_tool_registry(
+        database_session_factory, TEST_CLOCK, settings, ToolOutbox(), github_tools
+    )
+    model = ScriptedChatModel(
+        replies=[
+            tool_call("find_tools", {"query": "list commits", "app": "github"}),
+            tool_call("github_list_commits", {"query": "grove"}, call_id="call-2"),
+            AIMessage(content="Three commits today."),
+        ]
+    )
+    runner = AgentRunner(make_router(model, monkeypatch), registry, InMemorySaver())
+    question = [ChatTurn(role=MessageRole.USER, content="What changed today?")]
+
+    reply = "".join([text async for text in runner.stream_reply("find-run", question)])
+
+    first, second, _third = model.tool_sets
+    assert "find_tools" in first and "github_list_commits" not in first
+    assert "github_list_commits" in second
+    assert not any(name.startswith("github_other") for name in second)
+    assert reply == "Three commits today."
 
 
 async def test_a_message_about_an_app_gets_its_tools_from_the_start(

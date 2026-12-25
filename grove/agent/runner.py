@@ -14,7 +14,9 @@ LangGraph's interrupt() for each one, which pauses the run and saves it. The cal
 owner the pending actions, and resume_reply() continues the run with the owner's decision.
 """
 
+import re
 import time
+import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, TypedDict
@@ -44,8 +46,14 @@ from grove.core.logging import get_logger
 from grove.models.config import TaskType
 from grove.models.router import ChatModel, ChatTurn, ModelRouter
 from grove.models.tracing import Tracer
-from grove.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
-from grove.tools.selection import LOAD_TOOLS_NAME, ToolSelector
+from grove.tools.registry import (
+    TRIGGER_ACTION_PREFIX,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
+from grove.tools.selection import FIND_TOOLS_NAME, LOAD_TOOLS_NAME, ToolSelector
 
 logger = get_logger(__name__)
 
@@ -54,6 +62,27 @@ Checkpointer = BaseCheckpointSaver
 
 CALL_MODEL = "call_model"
 RUN_TOOLS = "run_tools"
+CHECK_PROMISE = "check_promise"
+# A reply that ends by announcing an action ("Let me read the file.") but calls no tool would
+# end the run with nothing done. Grove then reminds the model once to act or say it's done.
+# Only clear action phrases count: "Let me know if..." is a normal ending.
+PROMISE_PATTERN = re.compile(
+    r"\b(?:let me (?!know)\w+|i['’]ll (?:now |go ahead and |try |use |check |read |open |send "
+    r"|create |add |look |search |fetch |get |write |update |do )|i will now|i['’]m going to"
+    r"|i am going to|now i['’]ll"
+    r"|(?:sending|creating|adding|reading|checking|opening|fetching|writing|updating|searching)"
+    r"(?: \w+){0,3} (?:right )?now\b)|:\s*$",
+    re.IGNORECASE,
+)
+# Only the end of a reply is checked: a promise made early and then kept is fine.
+PROMISE_TAIL_CHARACTERS = 160
+# The reminder's message ID starts with this, so it is never mistaken for the owner's request.
+PROMISE_CHECK_ID_PREFIX = "promise-check-"
+PROMISE_NUDGE = (
+    "[Check from Grove, not your owner] Your last message says you are about to do something, "
+    "but you called no tool, so nothing happened. Call the tool now. If it is already done, or "
+    "you can't do it, say so plainly in one short sentence."
+)
 # Each model call and each tool round is one step; this stops a model stuck in a loop.
 MAX_AGENT_STEPS = 50
 STEP_LIMIT_REPLY = "Sorry, that took me too many steps, so I stopped. Could you ask it another way?"
@@ -72,6 +101,11 @@ LANGCHAIN_MESSAGE_TYPES: dict[MessageRole, type[BaseMessage]] = {
 }
 
 
+def add_names(current: list[str] | None, new: list[str] | None) -> list[str]:
+    """Merge the single tools a step added into the run's list."""
+    return sorted({*(current or []), *(new or [])})
+
+
 def add_groups(current: list[str] | None, new: list[str] | None) -> list[str] | None:
     """Merge tool groups added by a step into the run's groups (None means every tool)."""
     if current is None or new is None:
@@ -87,10 +121,15 @@ class AgentState(TypedDict, total=False):
     # The optional tool groups the model gets (besides core); load_tools adds to them.
     # Missing (a run saved before groups existed) means every tool, as before.
     tool_groups: Annotated[list[str] | None, add_groups]
+    # Single tools of big apps (GitHub, Notion) the model gets: the ones matching the owner's
+    # words, plus the ones find_tools added.
+    tool_names: Annotated[list[str], add_names]
     # Write calls of the latest model step that the owner set to "Always allow". Decided in the
     # model step, which never re-runs on resume, so the list stays the same while the tool step
     # pauses and resumes; otherwise a resumed decision could land on the wrong action.
     auto_approved: list[str]
+    # Whether this request already got the "you promised but did nothing" reminder.
+    promise_checked: bool
 
 
 class RunUsage(BaseModel):
@@ -192,10 +231,17 @@ def elapsed_ms(started: float) -> int:
     return round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
 
 
+def is_owner_request(message: AnyMessage) -> bool:
+    """Whether a message is the owner's (not Grove's own promise reminder)."""
+    return isinstance(message, HumanMessage) and not (message.id or "").startswith(
+        PROMISE_CHECK_ID_PREFIX
+    )
+
+
 def messages_since_request(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
     """The messages this run added: everything after the owner's latest message."""
     last_request = max(
-        (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+        (index for index, message in enumerate(messages) if is_owner_request(message)),
         default=-1,
     )
     return list(messages[last_request + 1 :])
@@ -206,14 +252,27 @@ def count_messages(messages: Sequence[AnyMessage], message_type: type[BaseMessag
     return sum(1 for message in messages if isinstance(message, message_type))
 
 
-def wants_tools(state: AgentState) -> str:
-    """After the model replies: run tools if it asked for any, otherwise finish."""
+def ends_with_a_promise(text: str) -> bool:
+    """Whether a reply ends by announcing an action ("Let me check the file.")."""
+    return PROMISE_PATTERN.search(text.strip()[-PROMISE_TAIL_CHARACTERS:]) is not None
+
+
+def next_step(state: AgentState) -> str:
+    """After the model replies: run its tools, remind it of an unkept promise once, or finish."""
     last_message = state["messages"][-1]
-    if isinstance(last_message, AIMessage) and (
-        last_message.tool_calls or last_message.invalid_tool_calls
-    ):
+    if not isinstance(last_message, AIMessage):
+        return END
+    if last_message.tool_calls or last_message.invalid_tool_calls:
         return RUN_TOOLS
+    if not state.get("promise_checked") and ends_with_a_promise(last_message.text):
+        return CHECK_PROMISE
     return END
+
+
+def remind_of_promise(_state: AgentState) -> AgentState:
+    """Tell the model it announced an action without doing it (done once per request)."""
+    reminder = HumanMessage(content=PROMISE_NUDGE, id=f"{PROMISE_CHECK_ID_PREFIX}{uuid.uuid4()}")
+    return {"messages": [reminder], "promise_checked": True}
 
 
 def run_config(
@@ -269,9 +328,11 @@ class AgentRunner:
         graph = StateGraph(AgentState)
         graph.add_node(CALL_MODEL, self._call_model)
         graph.add_node(RUN_TOOLS, self._run_tools)
+        graph.add_node(CHECK_PROMISE, remind_of_promise)
         graph.add_edge(START, CALL_MODEL)
-        graph.add_conditional_edges(CALL_MODEL, wants_tools, [RUN_TOOLS, END])
+        graph.add_conditional_edges(CALL_MODEL, next_step, [RUN_TOOLS, CHECK_PROMISE, END])
         graph.add_edge(RUN_TOOLS, CALL_MODEL)
+        graph.add_edge(CHECK_PROMISE, CALL_MODEL)
         return graph.compile(checkpointer=checkpointer)
 
     async def stream_reply(
@@ -287,13 +348,19 @@ class AgentRunner:
         `auto_approve` runs write tools without asking.
         """
         # Sizes and counts only: message text is the owner's personal data, so it is not logged.
-        groups = self._selector.pick(turns)
+        picked = self._selector.pick(turns)
         logger.info(
-            "agent_run_started", run_id=run_id, prompt_messages=len(turns), tool_groups=groups
+            "agent_run_started",
+            run_id=run_id,
+            prompt_messages=len(turns),
+            tool_groups=picked.groups,
+            tools=picked.tools,
         )
         start_state: AgentState = {
             "messages": [to_langchain_message(turn) for turn in turns],
-            "tool_groups": groups,
+            "tool_groups": picked.groups,
+            "tool_names": picked.tools,
+            "promise_checked": False,
         }
         config = self._traced_config(run_id, conversation_key, auto_approve)
         async for text in self._run(config, start_state):
@@ -414,7 +481,7 @@ class AgentRunner:
     async def _call_model(self, state: AgentState, config: RunnableConfig) -> AgentState:
         """Ask the model for its next move: an answer, or tools to call."""
         started = time.perf_counter()
-        tools = self._selector.tools_for(state.get("tool_groups"))
+        tools = self._selector.tools_for(state.get("tool_groups"), state.get("tool_names", []))
         reply = await self._model_with(tools).ainvoke(state["messages"])
         # Token counts are logged now, so cost tracking can later be added from them.
         usage = reply.usage_metadata or {}
@@ -431,7 +498,11 @@ class AgentRunner:
             duration_ms=elapsed_ms(started),
         )
         auto_approve = config["configurable"].get("auto_approve", False)
-        auto_approved = await self._auto_approved(reply.tool_calls, auto_approve)
+        # A run started by a trigger read text from strangers, so nothing is approved for it.
+        must_ask = config["configurable"]["thread_id"].startswith(TRIGGER_ACTION_PREFIX)
+        auto_approved = (
+            [] if must_ask else await self._auto_approved(reply.tool_calls, auto_approve)
+        )
         return {"messages": [reply], "auto_approved": auto_approved}
 
     async def _auto_approved(self, tool_calls: Sequence[ToolCall], auto_approve: bool) -> list[str]:
@@ -477,7 +548,11 @@ class AgentRunner:
             results.append(
                 ToolMessage(content=result.output, tool_call_id=call["id"], status=status)
             )
-        return {"messages": results, "tool_groups": self._loaded_groups(last_message.tool_calls)}
+        return {
+            "messages": results,
+            "tool_groups": self._loaded_groups(last_message.tool_calls),
+            "tool_names": self._found_tools(last_message.tool_calls),
+        }
 
     def _loaded_groups(self, tool_calls: Sequence[ToolCall]) -> list[str]:
         """The groups this step's load_tools calls asked for (the next model call gets them)."""
@@ -489,6 +564,21 @@ class AgentRunner:
             if isinstance(name, str)
         ]
         return self._selector.known(asked)
+
+    def _found_tools(self, tool_calls: Sequence[ToolCall]) -> list[str]:
+        """The tools this step's find_tools calls found (the next model call gets them).
+
+        The search is run again here with the same words, so it finds the same tools the
+        find_tools answer listed.
+        """
+        found = []
+        for call in tool_calls:
+            if call["name"] != FIND_TOOLS_NAME:
+                continue
+            query, app = call["args"].get("query"), call["args"].get("app")
+            if isinstance(query, str):
+                found += self._selector.search(query, app if isinstance(app, str) else None)
+        return found
 
     def _ask_owner(
         self, tool_calls: Sequence[ToolCall], auto_approved: Sequence[str]

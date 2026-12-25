@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { deleteSchedule, errorMessage, getSchedules } from '../../api/client';
+import { deleteSchedule, errorMessage, getSchedules, getWebhookAddress } from '../../api/client';
 import type { ScheduleItem } from '../../api/types';
 import { PageFrame } from '../../app/AppShell';
 import { ConfirmDelete } from '../../components/ConfirmDelete';
@@ -13,10 +13,13 @@ const KIND_CHIPS: Record<ScheduleItem['kind'], { tone: ChipTone; label: string }
   brief: { tone: 'violet', label: 'Grove job' },
   reminder: { tone: 'plain', label: 'Reminder' },
   action: { tone: 'warn', label: 'Action' },
+  goal: { tone: 'ok', label: 'Goal' },
+  trigger: { tone: 'violet', label: 'Trigger' },
 };
 
 const STATUS_CHIPS: Record<ScheduleItem['status'], { tone: ChipTone; label: string }> = {
   active: { tone: 'ok', label: 'Active' },
+  paused: { tone: 'warn', label: 'Paused' },
   finished: { tone: 'plain', label: 'Finished' },
   cancelled: { tone: 'plain', label: 'Cancelled' },
 };
@@ -42,7 +45,8 @@ export function SchedulesPage() {
         <div>
           <h1 className="page-title">Schedules</h1>
           <p className="page-lead">
-            Reminders, things Grove does on a timer, and its own daily jobs. Ask in chat to add one.
+            Reminders, things Grove does on a timer or when something happens, and its own daily
+            jobs. Ask in chat to add one.
           </p>
         </div>
         <Link to="/chat" className="btn-primary page-intro__aside">
@@ -85,7 +89,7 @@ function ScheduleStats({ schedules }: { schedules: ScheduleItem[] }) {
         <span className="schedule-stat__label">Active</span>
         <span className="schedule-stat__value">{plural(active.length, 'schedule')}</span>
         <span className="schedule-stat__note">
-          {ended > 0 ? `${ended} finished or cancelled` : 'All running'}
+          {ended > 0 ? `${ended} not running` : 'All running'}
         </span>
       </div>
     </div>
@@ -156,12 +160,17 @@ function ScheduleRow({
     <tr>
       <th scope="row" className="schedule-name">
         {schedule.title}
+        {schedule.is_webhook && <CopyAddress scheduleId={schedule.id} />}
       </th>
       <td>
         <Chip tone={kind.tone}>{kind.label}</Chip>
       </td>
       <td className="schedule-when">{capitalize(schedule.when_text)}</td>
-      <td>{schedule.next_run_at ? formatWhen(schedule.next_run_at) : '—'}</td>
+      <td>
+        {schedule.status === 'active' && schedule.next_run_at
+          ? formatWhen(schedule.next_run_at)
+          : '—'}
+      </td>
       <td className="cell-muted">{lastRunText(schedule)}</td>
       <td>
         <Chip tone={status.tone}>{status.label}</Chip>
@@ -170,6 +179,29 @@ function ScheduleRow({
         <ConfirmDelete label={`Delete ${schedule.title}`} onConfirm={() => onDelete(schedule)} />
       </td>
     </tr>
+  );
+}
+
+const COPY_LABELS = { idle: 'Copy address', copied: 'Copied', failed: "Couldn't copy, try again" };
+
+/** Copies a webhook's secret address; fetched only on click, so it is never just lying around. */
+function CopyAddress({ scheduleId }: { scheduleId: number }) {
+  const [state, setState] = useState<keyof typeof COPY_LABELS>('idle');
+
+  async function copy() {
+    try {
+      const { path } = await getWebhookAddress(scheduleId);
+      await navigator.clipboard.writeText(`${window.location.origin}${path}`);
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+  }
+
+  return (
+    <button type="button" className="copy-address" onClick={() => void copy()}>
+      {COPY_LABELS[state]}
+    </button>
   );
 }
 

@@ -28,6 +28,8 @@
     display: flex;
     position: sticky;
     top: 0;
+    /* The bell's panel reaches over the page. */
+    z-index: 10;
     height: 100vh;
   }
 }

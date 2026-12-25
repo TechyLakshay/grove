@@ -63,9 +63,10 @@ connectors:
     auth: token
     token_env_var: GITHUB_TOKEN
     headers:
-      X-MCP-Toolsets: context,repos,issues,pull_requests,users
+      X-MCP-Toolsets: context,repos,issues,pull_requests,users,actions
     timeout_seconds: 60
-    # Everything else (create a repo, push files, open or merge a PR, comment) asks first.
+    # Everything else (create a repo, push files, open or merge a PR, comment, start a CI run)
+    # asks first.
     read_only_tools:
       - get_me
       - get_teams
@@ -94,3 +95,6 @@ connectors:
       - pull_request_read
       - search_pull_requests
       - search_users
+      - actions_list
+      - actions_get
+      - get_job_logs

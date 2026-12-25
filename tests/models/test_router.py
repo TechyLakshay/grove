@@ -5,6 +5,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import Runnable, RunnableLambda, RunnableWithFallbacks
+from pydantic import BaseModel
 
 from grove.models import router as router_module
 from grove.models.config import (
@@ -166,3 +167,36 @@ async def test_embed_texts_returns_one_vector_per_text(monkeypatch: pytest.Monke
     assert [len(vector) for vector in vectors] == [8, 8, 8]
     assert vectors[0] == vectors[2]
     assert await router.embed_query("likes tea") == vectors[0]
+
+
+async def test_structured_replies_use_each_providers_json_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Groq gets its JSON option; the Google fallback, which has none, still answers."""
+    options_seen: dict[str, dict[str, object]] = {}
+
+    def init(model: str, model_provider: str, **_: str) -> Runnable:
+        """A model that records its call options; Groq is down."""
+
+        def answer(_: object, **options: object) -> AIMessage:
+            """Remember the options, then fail for Groq or reply with JSON."""
+            options_seen[model_provider] = options
+            if model_provider == "groq":
+                raise FakeProviderDownError("groq is down")
+            return AIMessage(content='{"passed": true}')
+
+        return RunnableLambda(answer)
+
+    class Verdict(BaseModel):
+        """A tiny structured reply."""
+
+        passed: bool
+
+    monkeypatch.setattr(router_module, "init_chat_model", init)
+    router = make_router(make_models_config(chat_fallbacks=(GOOGLE_FALLBACK,)))
+
+    verdict = await router.generate_structured(TaskType.CHAT, [], Verdict)
+
+    assert verdict.passed
+    assert options_seen["groq"] == {"response_format": {"type": "json_object"}}
+    assert options_seen["google_genai"] == {}

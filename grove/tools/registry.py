@@ -7,6 +7,7 @@ async function). The agent layer turns these into the format the model needs.
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -36,12 +37,22 @@ PreviewFunction = Callable[[Any], Awaitable[bytes | None]]
 CONVERSATION_KEY_PREFIX = "conversation-"
 
 
+# Run IDs of the background looks triggers take (grove/workers/triggers.py).
+TRIGGER_RUN_PREFIX = "trigger-"
+# Runs that do something because a trigger fired. They read text strangers wrote, so every
+# write action asks the owner, whatever is on Auto or "Always allow".
+TRIGGER_ACTION_PREFIX = "on-trigger-"
+MAX_LOGGED_FULL_OUTPUT = 500
+
+
 class ToolContext(BaseModel):
     """Who a tool call is for: its agent run, and the conversation it belongs to (if any)."""
 
     run_id: str
     # e.g. "conversation-12": lets a tool keep state across the messages of one conversation.
     conversation_key: str | None = None
+    # Read by code instead of the model, so a long answer must not be cut short.
+    full_output: bool = False
 
     @property
     def conversation_id(self) -> int | None:
@@ -171,10 +182,29 @@ class ToolRegistry:
     async def recent_calls(
         self, limit: int = RECENT_CALL_LIMIT, before_id: int | None = None
     ) -> list[AuditLogEntry]:
-        """The latest audit log entries, newest first; `before_id` pages further back."""
-        statement = select(AuditLogEntry).order_by(AuditLogEntry.id.desc()).limit(limit)
+        """The latest audit log entries, newest first; `before_id` pages further back.
+
+        The looks of triggers, hundreds a day, stay in the log but are left out here.
+        """
+        statement = (
+            select(AuditLogEntry)
+            .where(AuditLogEntry.run_id.not_like(f"{TRIGGER_RUN_PREFIX}%"))
+            .order_by(AuditLogEntry.id.desc())
+            .limit(limit)
+        )
         if before_id is not None:
             statement = statement.where(AuditLogEntry.id < before_id)
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def recent_actions(self, since: datetime, limit: int) -> list[AuditLogEntry]:
+        """The write calls (sends, saves, changes) made since a time, newest first."""
+        statement = (
+            select(AuditLogEntry)
+            .where(AuditLogEntry.access == ToolAccess.WRITE, AuditLogEntry.created_at >= since)
+            .order_by(AuditLogEntry.id.desc())
+            .limit(limit)
+        )
         async with self._session_factory() as session:
             return list((await session.scalars(statement)).all())
 
@@ -239,9 +269,11 @@ class ToolRegistry:
         arguments: dict[str, object],
         conversation_key: str | None = None,
         call_id: str | None = None,
+        full_output: bool = False,
     ) -> ToolResult:
         """Check the input, run the tool, and record the call in the audit log.
 
+        `full_output` is for code that reads the answer as data; the log then keeps its start.
         `call_id` is the model's ID for this call. A call that changes something and already
         ran with the same run and call ID (a retried or resumed run) is not run again.
         """
@@ -251,13 +283,19 @@ class ToolRegistry:
             logger.info("tool_call_already_done", run_id=run_id, tool=name)
             return earlier_result
         started = time.perf_counter()
-        token = _current_context.set(ToolContext(run_id=run_id, conversation_key=conversation_key))
+        context = ToolContext(
+            run_id=run_id, conversation_key=conversation_key, full_output=full_output
+        )
+        token = _current_context.set(context)
         try:
             result = await self._run(name, arguments)
         finally:
             _current_context.reset(token)
         duration_ms = round((time.perf_counter() - started) * MILLISECONDS_PER_SECOND)
-        await self._audit(run_id, name, arguments, result, duration_ms, call_key)
+        logged = result
+        if full_output:
+            logged = result.model_copy(update={"output": result.output[:MAX_LOGGED_FULL_OUTPUT]})
+        await self._audit(run_id, name, arguments, logged, duration_ms, call_key)
         logger.info(
             "tool_called",
             run_id=run_id,

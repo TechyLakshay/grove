@@ -29,6 +29,8 @@ from grove.tools.mcp.connectors import (
     grove_tool_name,
     load_connectors_config,
     server_target,
+    short_schema,
+    short_text,
 )
 from grove.tools.registry import ToolRegistry
 
@@ -228,3 +230,43 @@ def test_a_file_sent_as_an_embedded_resource_keeps_its_text() -> None:
     assert "# Grove\nA personal agent." in text
     assert "[image content left out]" in text
     assert text.startswith("Result from the github connector")
+
+
+def test_long_descriptions_are_cut_at_the_end_of_a_sentence() -> None:
+    """A manual-length description keeps its first sentences; a short one stays as it is."""
+    long_text = "Get a file from a repo. " + "It also does many other things. " * 20
+
+    assert short_text("List issues.", 120) == "List issues."
+    assert short_text(long_text, 60) == "Get a file from a repo. It also does many other things."
+    assert short_text("x" * 50, 10) == "x" * 9 + "…"
+
+
+def test_schemas_keep_fields_types_and_choices_but_drop_extras() -> None:
+    """Names, types, required and enum stay; long texts shrink; code-only keys go."""
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["owner"],
+        "properties": {
+            "owner": {
+                "type": "string",
+                "x-mcp-header": "owner",
+                "description": "Repository owner. " + "More detail here. " * 20,
+            },
+            "method": {"type": "string", "enum": ["create", "update"]},
+            "examples": {"type": "string"},
+        },
+    }
+
+    # Cut at the last sentence end within 120 characters.
+    kept_description = ("Repository owner. " + "More detail here. " * 5).strip()
+
+    assert short_schema(schema) == {
+        "type": "object",
+        "required": ["owner"],
+        "properties": {
+            "owner": {"type": "string", "description": kept_description},
+            "method": {"type": "string", "enum": ["create", "update"]},
+            "examples": {"type": "string"},
+        },
+    }

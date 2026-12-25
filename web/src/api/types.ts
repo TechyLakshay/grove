@@ -74,14 +74,26 @@ export type Todo = {
 
 export type ScheduleItem = {
   id: number;
-  kind: 'reminder' | 'action' | 'brief';
+  kind: 'reminder' | 'action' | 'brief' | 'goal' | 'trigger';
   title: string;
   when_text: string; // as the owner said it, e.g. "every day at 8"
   repeat: string | null;
   next_run_at: string | null;
-  status: 'active' | 'finished' | 'cancelled';
+  status: 'active' | 'paused' | 'finished' | 'cancelled';
   last_run: { status: string; finished_at: string | null } | null;
+  is_webhook: boolean; // other programs can send events to its secret address
 };
+
+// What Grove told the owner unasked: triggers, reminders, finished jobs.
+export type BellItem = {
+  id: number;
+  text: string;
+  conversation_id: number | null; // null when that chat was deleted
+  created_at: string;
+  is_read: boolean;
+};
+
+export type Bell = { unread: number; items: BellItem[]; worker_running: boolean };
 
 export type ActivityItem = {
   id: number;

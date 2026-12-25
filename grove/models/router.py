@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import TypeVar
 
 from langchain.chat_models import init_chat_model
@@ -48,6 +48,10 @@ class ChatTurn(BaseModel):
     content: str
 
 
+# Changes a freshly built model, e.g. gives it tools, before fallbacks are added around it.
+PrepareModel = Callable[[ProviderModel, BaseChatModel], ChatModel]
+
+
 class ModelRouter:
     """Gives each task type the model chosen for it in `config/models.yaml`."""
 
@@ -63,6 +67,7 @@ class ModelRouter:
         self._registry = registry
         self._environment = environment
         self._chat_models: dict[TaskType, ChatModel] = {}
+        self._json_models: dict[TaskType, ChatModel] = {}
         self._embeddings: Embeddings | None = None
 
     def get_model(self, task_type: TaskType) -> ChatModel:
@@ -79,17 +84,11 @@ class ModelRouter:
         """Return a new chat model for a task type that can call the given tools."""
         if task_type == TaskType.EMBEDDING:
             raise WrongTaskTypeError("The embedding task has no chat model.")
-        choice = self._models_config.tasks[task_type]
         # Tools are bound to each model before adding fallbacks: a model wrapped with
         # fallbacks cannot have tools bound to it afterwards.
-        main_model = self._build_chat_model(choice).bind_tools(list(tool_schemas))
-        if not choice.fallbacks:
-            return main_model
-        fallback_models = [
-            self._build_chat_model(fallback).bind_tools(list(tool_schemas))
-            for fallback in choice.fallbacks
-        ]
-        return main_model.with_fallbacks(fallback_models)
+        return self._build_task_model(
+            task_type, lambda _, model: model.bind_tools(list(tool_schemas))
+        )
 
     async def stream_reply(
         self, task_type: TaskType, turns: Sequence[ChatTurn]
@@ -113,7 +112,7 @@ class ModelRouter:
         schema = json.dumps(output_type.model_json_schema())
         messages = [("system", JSON_INSTRUCTION.format(schema=schema))]
         messages += [(turn.role.value, turn.content) for turn in turns]
-        model = self.get_model(task_type)
+        model = self._get_json_model(task_type)
         last_error = ""
         for _ in range(max_attempts):
             reply = await model.ainvoke(messages)
@@ -144,14 +143,27 @@ class ModelRouter:
             self._embeddings = self._build_embeddings()
         return self._embeddings
 
-    def _build_task_model(self, task_type: TaskType) -> ChatModel:
-        """Create the chat model for a task type, wrapped with its fallbacks if it has any."""
+    def _get_json_model(self, task_type: TaskType) -> ChatModel:
+        """The task's model, set to the provider's own JSON mode where there is one."""
+        if task_type not in self._json_models:
+            self._json_models[task_type] = self._build_task_model(task_type, self._use_json_mode)
+        return self._json_models[task_type]
+
+    def _use_json_mode(self, choice: ProviderModel, model: BaseChatModel) -> ChatModel:
+        """The model with its provider's JSON mode switched on, if it has one."""
+        json_mode = self._registry.get(choice.provider).json_mode
+        return model.bind(**json_mode) if json_mode else model
+
+    def _build_task_model(
+        self, task_type: TaskType, prepare: PrepareModel = lambda _, model: model
+    ) -> ChatModel:
+        """Create a task's chat model with its fallbacks, each one passed through `prepare`."""
         choice = self._models_config.tasks[task_type]
-        main_model = self._build_chat_model(choice)
-        if not choice.fallbacks:
-            return main_model
-        fallback_models = [self._build_chat_model(fallback) for fallback in choice.fallbacks]
-        return main_model.with_fallbacks(fallback_models)
+        main_model, *fallback_models = [
+            prepare(provider_model, self._build_chat_model(provider_model))
+            for provider_model in (choice, *choice.fallbacks)
+        ]
+        return main_model.with_fallbacks(fallback_models) if fallback_models else main_model
 
     def _build_chat_model(self, provider_model: ProviderModel) -> BaseChatModel:
         """Create one chat model."""

@@ -4,6 +4,7 @@ Run it with: uv run grove
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import timedelta
@@ -30,6 +31,7 @@ from grove.api.auth import (
     WebSecurity,
 )
 from grove.api.chat import ChatService, PlannerContext, chat_router, load_identity
+from grove.api.hooks import EventInbox, HideHookTokens, hooks_router
 from grove.api.web import WebServices, public_router
 from grove.api.web import router as web_router
 from grove.api.web_views import AppearanceFile
@@ -60,15 +62,25 @@ from grove.models.tracing import Tracer, create_tracer
 from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
-from grove.tools.builtin.planner import build_schedule_tools, build_todo_tools
+from grove.tools.builtin.planner import FirstLook, build_schedule_tools, build_todo_tools
 from grove.tools.builtin.web import build_web_tools
+from grove.tools.changes import WATCHABLE_APPS, connected_apps
 from grove.tools.mcp.connectors import (
     CONNECTOR_FOLDER_NAME,
     ConnectorHub,
     load_connectors_config,
 )
-from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
-from grove.tools.selection import ToolSelector, build_load_tools_tool
+from grove.tools.registry import TRIGGER_RUN_PREFIX, Tool, ToolOutbox, ToolRegistry
+from grove.tools.selection import ToolSelector, build_find_tools_tool, build_load_tools_tool
+from grove.tools.watching import (
+    INBOX_FOLDER,
+    PAGE_TOOL,
+    SEARCH_TOOL,
+    AppReadError,
+    Look,
+    Watch,
+    make_reader,
+)
 
 logger = get_logger(__name__)
 
@@ -108,6 +120,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis = create_redis_client(settings.redis_host, settings.redis_port)
         exit_stack.push_async_callback(redis.aclose)
         start_health_checks(app, settings, engine, redis, exit_stack)
+        app.state.event_inbox = EventInbox(services.schedules, redis)
         app.state.web_security = build_web_security(settings, redis)
         app.state.web_services = build_web_services(
             settings, services, connector_hub, app.state.health_checker
@@ -182,7 +195,7 @@ async def build_services(
         approval_store,
         tool_outbox,
         memory_service,
-        PlannerContext(todo_service, schedule_service),
+        PlannerContext(todo_service, schedule_service, tool_registry),
         MemoryExtractor(model_router, memory_service),
         settings.identity_path,
         clock,
@@ -221,7 +234,13 @@ def build_tool_registry(
     tools = [
         *build_basic_tools(clock),
         *build_todo_tools(TodoService(session_factory, clock), owner_id),
-        *build_schedule_tools(ScheduleService(session_factory, clock), owner_id),
+        *build_schedule_tools(
+            ScheduleService(session_factory, clock),
+            owner_id,
+            # Grove's own web tools are always there, so pages can always be watched.
+            connected_apps({PAGE_TOOL, SEARCH_TOOL, *(tool.name for tool in connector_tools)}),
+            make_first_look(registry, clock, settings),
+        ),
         *build_web_tools(settings.search_region, settings.browser_service_url),
         *build_notes_tools(NotesFile(settings.grove_data_path, clock)),
         *build_browser_tools(
@@ -231,9 +250,34 @@ def build_tool_registry(
     ]
     for tool in tools:
         registry.register(tool)
-    # Lets the model add an app's tools when the per-message choice missed them.
-    registry.register(build_load_tools_tool(ToolSelector(tools)))
+    # Let the model add an app's tools, or find single tools of big apps, when the
+    # per-message choice missed them.
+    selector = ToolSelector(tools)
+    registry.register(build_load_tools_tool(selector))
+    registry.register(build_find_tools_tool(selector))
     return registry
+
+
+def make_first_look(registry: ToolRegistry, clock: Clock, settings: Settings) -> FirstLook:
+    """A function that tries out a new trigger, so one that can't work is refused right away."""
+
+    async def first_look(app: str, target: str | None, arguments: dict[str, object] | None) -> Look:
+        """Look once at what a new trigger will watch."""
+        tool = registry.find(target or "")
+        if app == "other" and (tool is None or tool.connector is None):
+            raise AppReadError(f"no connected app has a tool named {target!r}")
+        now = clock.now()
+        watch = Watch(
+            target=target,
+            arguments=arguments,
+            starts_at=now,
+            until=now,
+            inbox=settings.grove_data_path / INBOX_FOLDER,
+        )
+        read = make_reader(registry, f"{TRIGGER_RUN_PREFIX}new")
+        return await WATCHABLE_APPS[app].look(read, watch)
+
+    return first_look
 
 
 def create_connector_hub(settings: Settings) -> ConnectorHub:
@@ -364,6 +408,7 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(public_router)
     app.include_router(web_router)
+    app.include_router(hooks_router)
 
     @app.get("/health")
     async def health(request: Request) -> JSONResponse:
@@ -383,6 +428,7 @@ def create_app() -> FastAPI:
 def run() -> None:
     """Start Grove's server: `uv run grove`."""
     settings = load_settings()
+    logging.getLogger("uvicorn.access").addFilter(HideHookTokens())
     uvicorn.run(
         APP_IMPORT_PATH,
         factory=True,

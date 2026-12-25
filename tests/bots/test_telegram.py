@@ -195,7 +195,7 @@ class FakeScheduleService:
         self.clock = TEST_CLOCK
         self.cancelled: list[int] = []
 
-    async def active(self, user_id: int) -> list[Schedule]:
+    async def active(self, user_id: int, include_paused: bool = False) -> list[Schedule]:
         """Return the active schedules."""
         return self.schedules
 

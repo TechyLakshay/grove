@@ -37,3 +37,17 @@
 .t .schedule-when {
   color: var(--text-2);
 }
+
+.copy-address {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  text-decoration: underline;
+  cursor: pointer;
+}

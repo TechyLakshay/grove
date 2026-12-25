@@ -41,6 +41,10 @@ MAX_TOOL_NAME_LENGTH = 100
 MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
 MAX_CALL_KEY_LENGTH = 200
+MAX_SOURCE_ID_LENGTH = 300
+MAX_APP_NAME_LENGTH = 50
+MAX_TARGET_LENGTH = 2000
+MAX_HOOK_TOKEN_LENGTH = 64
 # Must match the embedding model in config/models.yaml (OpenAI text-embedding-3-small).
 # pgvector's fast HNSW index supports at most 2000 dimensions.
 EMBEDDING_DIMENSIONS = 1536
@@ -223,13 +227,19 @@ class ScheduleKind(StrEnum):
     ACTION = "action"
     # The morning brief: what is due today.
     BRIEF = "brief"
+    # A standing goal Grove works on again and again; it speaks up only when there is news.
+    GOAL = "goal"
+    # "Tell me when X happens" in an app: no clock time, the worker watches for changes.
+    TRIGGER = "trigger"
 
 
 class ScheduleStatus(StrEnum):
     """Whether a schedule will still fire."""
 
     ACTIVE = "active"
-    # A one-time schedule that has fired.
+    # On hold until the owner resumes it.
+    PAUSED = "paused"
+    # A one-time schedule that has fired, or a goal that was reached or has ended.
     FINISHED = "finished"
     CANCELLED = "cancelled"
 
@@ -258,7 +268,24 @@ class Schedule(Base):
     when_text: Mapped[str] = mapped_column(String(MAX_DUE_LENGTH))
     # None = once; otherwise a rule worked out in code, e.g. "daily" or "weekly:mon,thu".
     repeat: Mapped[str | None] = mapped_column(String(MAX_REPEAT_LENGTH))
-    # The only thing the worker looks at; None once a one-time schedule has fired.
+    # For goals: what Grove found so far, so the next run can tell what is new.
+    notes: Mapped[str | None] = mapped_column(Text)
+    # For goals: no runs after this moment (None: until reached or cancelled).
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # For triggers: the app to watch ("gmail"), and which part of it ("owner/repo" on GitHub).
+    app: Mapped[str | None] = mapped_column(String(MAX_APP_NAME_LENGTH))
+    target: Mapped[str | None] = mapped_column(String(MAX_TARGET_LENGTH))
+    # For triggers on any other connected app: what to pass to the read tool in `target`.
+    arguments: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    # For triggers: what Grove does when it fires; None = only tell the owner.
+    then_do: Mapped[str | None] = mapped_column(String(MAX_INSTRUCTION_LENGTH))
+    # For webhook triggers: the secret part of its address. Whoever has it can send events.
+    hook_token: Mapped[str | None] = mapped_column(String(MAX_HOOK_TOKEN_LENGTH), unique=True)
+    # For triggers: up to when the app was checked, and what was there (item -> short text), so
+    # the next look can tell what changed. Saved, so a restart misses and repeats nothing.
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    seen: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+    # When it fires next (triggers: from when they watch); None once a one-time one has fired.
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[ScheduleStatus] = mapped_column(
         enum_column(ScheduleStatus), default=ScheduleStatus.ACTIVE
@@ -272,6 +299,8 @@ class RunStatus(StrEnum):
 
     RUNNING = "running"
     SENT = "sent"
+    # A goal was worked on, but there was no news, so nothing was sent.
+    QUIET = "quiet"
     FAILED = "failed"
     # Too late to be useful (e.g. the worker was off), so nothing was sent.
     SKIPPED = "skipped"
@@ -296,6 +325,54 @@ class ScheduleRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[CreatedAt]
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Notification(Base):
+    """Something Grove told the owner unasked, for the bell in the web app."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (Index("ix_notifications_user_id_id", "user_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The chat it was also written to; None if that chat was deleted since.
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    # None until the owner has opened the bell.
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class HookEvent(Base):
+    """Something another program sent to a webhook trigger, until the worker has handled it."""
+
+    __tablename__ = "hook_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(
+        ForeignKey("schedules.id", ondelete="CASCADE"), index=True
+    )
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+
+
+class Nudge(Base):
+    """Something Grove told the owner unasked (see grove/workers/checkin.py)."""
+
+    __tablename__ = "nudges"
+    # Every check asks: "what did I already bring up today?".
+    __table_args__ = (Index("ix_nudges_user_id_created_at", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The trigger that told it; None for a check-in, and only those count for the daily limit.
+    schedule_id: Mapped[int | None] = mapped_column(ForeignKey("schedules.id", ondelete="CASCADE"))
+    # The email, calendar event or to-do it was about, so it is not brought up twice a day.
+    source_id: Mapped[str] = mapped_column(String(MAX_SOURCE_ID_LENGTH))
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
 
 
 class ToolAccess(StrEnum):

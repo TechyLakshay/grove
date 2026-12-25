@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, HttpUrl
 
 from grove.core.database import ToolAccess
 from grove.core.logging import get_logger
-from grove.tools.registry import Tool, ToolError
+from grove.tools.registry import Tool, ToolError, tool_context_if_any
 
 logger = get_logger(__name__)
 
@@ -264,6 +264,9 @@ def log_page_read(method: str, page: PageText, started: float) -> None:
 def format_page(page: PageText) -> str:
     """Write a page's text for the model, labelled as internet data and cut to a safe size."""
     header = PAGE_HEADER.format(url=page.url, title=page.title)
+    context = tool_context_if_any()
+    if context is not None and context.full_output:
+        return f"{header}\n\n{page.text}"
     lines = [header, "", page.text[:MAX_PAGE_TEXT_CHARACTERS]]
     if len(page.text) > MAX_PAGE_TEXT_CHARACTERS:
         lines.append(CUT_NOTE)

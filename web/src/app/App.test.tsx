@@ -39,6 +39,7 @@ const schedule = {
   next_run_at: '2026-12-16T08:00:00+05:30',
   status: 'active',
   last_run: { status: 'ok', finished_at: now },
+  is_webhook: false,
 };
 const today: Today = {
   now,
@@ -63,6 +64,19 @@ const ROUTES: Record<string, unknown> = {
   '/api/todos?status=open': [todo],
   '/api/todos?status=closed': [],
   '/api/schedules': [schedule],
+  '/api/notifications': {
+    unread: 1,
+    worker_running: false,
+    items: [
+      {
+        id: 7,
+        text: 'Rahul needs the contract signed by 5.',
+        conversation_id: 3,
+        created_at: now,
+        is_read: false,
+      },
+    ],
+  },
   '/api/activity?limit=50': [
     {
       id: 9,
@@ -192,6 +206,22 @@ describe('every page renders with API data', () => {
       const deletes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'DELETE');
       expect(deletes.map(([url]) => url)).toEqual(['/api/conversations']);
     });
+  });
+
+  it('shows what Grove said unasked behind the bell, and marks it read', async () => {
+    renderAt('/todos');
+    // One bell in the sidebar, one in the phone's top bar; CSS shows only one of them.
+    const [bell] = await screen.findAllByRole('button', { name: 'Notifications, 1 new' });
+    expect(document.title).toBe('(1) Grove');
+    fireEvent.click(bell);
+
+    const news = await screen.findByText('Rahul needs the contract signed by 5.');
+    expect(news.closest('a')).toHaveAttribute('href', '/chat/3');
+    expect(screen.getByRole('alert')).toHaveTextContent('background worker is off');
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/notifications/read',
+      expect.objectContaining({ method: 'POST', body: '{"up_to_id":7}' }),
+    );
   });
 
   it('sends a signed-out visitor to the login page', async () => {

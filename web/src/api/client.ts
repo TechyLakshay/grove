@@ -8,6 +8,7 @@ import {
   type Appearance,
   type AllowedTool,
   type ApprovalItem,
+  type Bell,
   type ChatMessage,
   type Connector,
   type Conversation,
@@ -206,10 +207,19 @@ export const addTodo = (title: string, dueText: string | null) =>
 export const completeTodo = (todoId: number) => sendJson<Todo>('POST', `/api/todos/${todoId}/done`);
 export const dropTodo = (todoId: number) => sendJson<Todo>('POST', `/api/todos/${todoId}/drop`);
 
+// ---------- The bell ----------
+
+export const getBell = (signal?: AbortSignal) => getJson<Bell>('/api/notifications', signal);
+export const markBellRead = (upToId: number) =>
+  sendEmpty('POST', '/api/notifications/read', { up_to_id: upToId });
+
 // ---------- Schedules, activity, memories ----------
 
 export const getSchedules = (signal?: AbortSignal) =>
   getJson<ScheduleItem[]>('/api/schedules', signal);
+/** The secret path of a webhook trigger, e.g. "/hooks/abc". */
+export const getWebhookAddress = (scheduleId: number) =>
+  getJson<{ path: string }>(`/api/schedules/${scheduleId}/address`);
 export const deleteSchedule = (scheduleId: number) =>
   sendEmpty('DELETE', `/api/schedules/${scheduleId}`);
 

@@ -62,7 +62,12 @@ NOTHING_TO_DROP_REPLY = "I couldn't find anything open as {item}."
 # Schedules are written "s4", so their numbers never mix up with to-do numbers.
 SCHEDULE_PREFIX = "s"
 REMINDER_KINDS = {ScheduleKind.REMINDER}
-JOB_KINDS = {ScheduleKind.ACTION, ScheduleKind.BRIEF}
+JOB_KINDS = {
+    ScheduleKind.ACTION,
+    ScheduleKind.BRIEF,
+    ScheduleKind.GOAL,
+    ScheduleKind.TRIGGER,
+}
 NOTHING_REMEMBERED_REPLY = "I don't remember anything about you yet."
 FORGET_USAGE_REPLY = (
     "Tell me what to forget: /forget <preference key> (e.g. /forget reply_length) "
@@ -386,7 +391,7 @@ class TelegramBot:
         if await self._reject_if_not_owner(update):
             return
         owner_id = await self._chat_service.get_owner_id()
-        schedules = await self._schedule_service.active(owner_id)
+        schedules = await self._schedule_service.active(owner_id, include_paused=True)
         chosen = [schedule for schedule in schedules if schedule.kind in kinds]
         if not chosen:
             await update.message.reply_text(empty_reply)

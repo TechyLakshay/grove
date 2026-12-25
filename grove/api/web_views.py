@@ -21,7 +21,9 @@ from grove.core.database import (
     Memory,
     Message,
     MessageRole,
+    Notification,
     Schedule,
+    ScheduleKind,
     ScheduleRun,
     Todo,
     TodoStatus,
@@ -48,7 +50,14 @@ APP_NAMES = (
     ("browse_", "Web search"),
 )
 TODO_TOOLS = {"add_todo", "complete_todo", "drop_todo", "move_todo"}
-SCHEDULE_TOOLS = {"set_reminder", "schedule_action", "move_schedule", "cancel_schedule"}
+SCHEDULE_TOOLS = {
+    "set_reminder",
+    "schedule_action",
+    "add_goal",
+    "pause_schedule",
+    "move_schedule",
+    "cancel_schedule",
+}
 MascotKind = Literal[
     "sprout", "acorn", "mushroom", "firefly", "cactus", "pebble", "fox", "owl", "frog", "bunny"
 ]
@@ -148,6 +157,32 @@ class LastRunView(BaseModel):
     finished_at: datetime | None
 
 
+class NotificationView(BaseModel):
+    """Something Grove told the owner unasked."""
+
+    id: int
+    text: str
+    # The chat to open; None if it was deleted.
+    conversation_id: int | None
+    created_at: datetime
+    is_read: bool
+
+
+class BellView(BaseModel):
+    """What is behind the bell."""
+
+    unread: int
+    items: list[NotificationView]
+    # False when nothing watches triggers or sends reminders right now.
+    worker_running: bool
+
+
+class ReadNotificationsRequest(BaseModel):
+    """The newest notification the owner has seen."""
+
+    up_to_id: int = Field(ge=1)
+
+
 class ScheduleView(BaseModel):
     """One reminder, scheduled action or Grove job."""
 
@@ -159,6 +194,14 @@ class ScheduleView(BaseModel):
     next_run_at: datetime | None
     status: str
     last_run: LastRunView | None
+    # Has an address other programs can send events to (see WebhookAddressView).
+    is_webhook: bool
+
+
+class WebhookAddressView(BaseModel):
+    """Where to send a webhook trigger's events; the page adds its own https://... before it."""
+
+    path: str
 
 
 class ActivityView(BaseModel):
@@ -352,13 +395,26 @@ def schedule_view(schedule: Schedule, last_run: ScheduleRun | None) -> ScheduleV
         title=schedule.title,
         when_text=schedule.when_text,
         repeat=schedule.repeat,
-        next_run_at=schedule.next_run_at,
+        # A trigger has no next time: it fires when something happens.
+        next_run_at=None if schedule.kind == ScheduleKind.TRIGGER else schedule.next_run_at,
         status=str(schedule.status),
         last_run=(
             LastRunView(status=str(last_run.status), finished_at=last_run.finished_at)
             if last_run is not None
             else None
         ),
+        is_webhook=schedule.hook_token is not None,
+    )
+
+
+def notification_view(notification: Notification) -> NotificationView:
+    """A notification for the bell."""
+    return NotificationView(
+        id=notification.id,
+        text=notification.text,
+        conversation_id=notification.conversation_id,
+        created_at=notification.created_at,
+        is_read=notification.read_at is not None,
     )
 
 

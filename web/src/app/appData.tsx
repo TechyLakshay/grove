@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
-import { getAppearance, getConversations, getToday } from '../api/client';
-import type { Appearance, Conversation, Today } from '../api/types';
+import { getAppearance, getBell, getConversations, getToday } from '../api/client';
+import type { Appearance, Bell, Conversation, Today } from '../api/types';
 import { useLoad, type Loaded } from '../lib/useLoad';
 
 /** Shown until the server's appearance arrives, so the shell never jumps. */
@@ -13,18 +13,47 @@ type AppData = {
   setAppearance: (appearance: Appearance) => void;
   today: Loaded<Today>;
   conversations: Loaded<Conversation[]>;
+  // What Grove told the owner unasked; asked for again every few seconds.
+  bell: Loaded<Bell>;
+  // Changes whenever something new is behind the bell.
+  newestBellId: number;
   // Fetches today's summary and the chat list again, after something changed them.
   refresh: () => void;
 };
 
 const AppDataContext = createContext<AppData | null>(null);
 
+const BELL_INTERVAL_MS = 15_000;
+
+/** Calls `action` every few seconds, but only while the owner can see the page. */
+function useRepeatWhileVisible(action: () => void) {
+  useEffect(() => {
+    const run = () => {
+      if (document.visibilityState === 'visible') action();
+    };
+    const timer = window.setInterval(run, BELL_INTERVAL_MS);
+    // Coming back to the tab shows what happened meanwhile right away.
+    document.addEventListener('visibilitychange', run);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', run);
+    };
+  }, [action]);
+}
+
 /** Loads what the sidebar, Home and Chat share: appearance, today's summary and chats. */
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const [bump, setBump] = useState(0);
-  // Moving to another page refreshes the counts in the sidebar.
-  const refreshKey = `${pathname}#${bump}`;
+  const bell = useLoad(getBell);
+  useRepeatWhileVisible(bell.reload);
+  const newestBellId = bell.status === 'ready' ? (bell.data.items[0]?.id ?? 0) : 0;
+  const unread = bell.status === 'ready' ? bell.data.unread : 0;
+  useEffect(() => {
+    document.title = unread > 0 ? `(${unread}) Grove` : 'Grove';
+  }, [unread]);
+  // Moving to another page, or news from Grove, refreshes the counts in the sidebar.
+  const refreshKey = `${pathname}#${bump}#${newestBellId}`;
   const loadedAppearance = useLoad(getAppearance);
   // The appearance saved in Customize wins over the one loaded at start.
   const [savedAppearance, setAppearance] = useState<Appearance | null>(null);
@@ -42,9 +71,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       setAppearance,
       today,
       conversations,
+      bell,
+      newestBellId,
       refresh,
     }),
-    [appearance, setAppearance, today, conversations, refresh],
+    [appearance, setAppearance, today, conversations, bell, newestBellId, refresh],
   );
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

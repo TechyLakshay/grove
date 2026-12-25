@@ -11,13 +11,28 @@ from tests.evals.checks import AttemptResult
 
 RESULTS_FOLDER = Path(__file__).parent / "results"
 TASK_COLUMN_WIDTH = 24
-FILE_TIME_FORMAT = "%Y-%m-%d_%H%M%S"
+FILE_TIME_FORMAT = "%Y-%m-%d_%H%M%S_%f"
 
 
 def chat_model_name() -> str:
     """The chat model the evals ran with, e.g. "groq/openai/gpt-oss-120b"."""
     chat = load_models_config(Settings().models_config_path).tasks[TaskType.CHAT]
     return f"{chat.provider}/{chat.model}"
+
+
+def last_pass_rates(chat_model: str) -> dict[str, float]:
+    """Each task's pass rate in the latest saved run that included it, for one chat model."""
+    rates: dict[str, float] = {}
+    # File names hold the time, so later runs overwrite earlier ones.
+    for path in sorted(RESULTS_FOLDER.glob("eval_*.json")):
+        run = json.loads(path.read_text(encoding="utf-8"))
+        if run["chat_model"] != chat_model:
+            continue
+        passed_by_task: dict[str, list[bool]] = defaultdict(list)
+        for attempt in run["attempts"]:
+            passed_by_task[attempt["task_id"]].append(attempt["passed"])
+        rates |= {task: sum(passed) / len(passed) for task, passed in passed_by_task.items()}
+    return rates
 
 
 def average(numbers: list[int]) -> int:
@@ -54,20 +69,30 @@ class EvalReport:
             passed = sum(result.passed for result in results)
             mark = "PASS" if passed == len(results) else "FLAKY" if passed else "FAIL"
             first_problem = next((r.problems[0] for r in results if r.problems), "")
-            tokens = average([r.outcome.input_tokens for r in results if r.outcome])
+            tokens = average([result.input_tokens for result in results])
             lines.append(
                 f"{mark:5}  {task_id:{TASK_COLUMN_WIDTH}} {passed}/{len(results)}  "
                 f"{tokens:>6,} tok  {first_problem}"
             )
         lines.append(f"Overall: {self.overall_rate():.0%} of {len(self.results)} attempts passed")
         lines.append(self.cost_line())
+        return lines + self.changes_since_last_run()
+
+    def changes_since_last_run(self) -> list[str]:
+        """Tasks that got better or worse since each was last run with the same chat model."""
+        before = last_pass_rates(chat_model_name())
+        lines = []
+        for task_id, results in self.by_task().items():
+            rate = sum(result.passed for result in results) / len(results)
+            if task_id in before and before[task_id] != rate:
+                word = "better" if rate > before[task_id] else "WORSE"
+                lines.append(f"{word}: {task_id} {before[task_id]:.0%} -> {rate:.0%}")
         return lines
 
     def cost_line(self) -> str:
         """Average input tokens, model calls and seconds per attempt."""
-        outcomes = [result.outcome for result in self.results if result.outcome]
-        tokens = average([outcome.input_tokens for outcome in outcomes])
-        calls = sum(outcome.model_calls for outcome in outcomes) / max(len(outcomes), 1)
+        tokens = average([result.input_tokens for result in self.results])
+        calls = sum(result.model_calls for result in self.results) / len(self.results)
         seconds = sum(result.seconds for result in self.results) / len(self.results)
         return f"Per attempt: {tokens:,} input tokens, {calls:.1f} model calls, {seconds:.1f} s"
 

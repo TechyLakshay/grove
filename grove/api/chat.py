@@ -13,7 +13,15 @@ from pydantic import BaseModel, Field
 from grove.agent.approvals import AlwaysAllowedFile, ApprovalNotPendingError, ApprovalStore
 from grove.agent.runner import AgentRunner
 from grove.core.config import Clock
-from grove.core.database import Approval, ApprovalStatus, Channel, Message, MessageRole
+from grove.core.database import (
+    Approval,
+    ApprovalStatus,
+    AuditLogEntry,
+    Channel,
+    Message,
+    MessageRole,
+    ToolCallStatus,
+)
 from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
 from grove.memory.extraction import MemoryExtractor, worth_extracting
@@ -21,7 +29,7 @@ from grove.memory.schedules import ScheduleService, format_schedules_section
 from grove.memory.service import MemoryService
 from grove.memory.todos import TodoService, format_todos_section
 from grove.models.router import ChatTurn
-from grove.tools.registry import CONVERSATION_KEY_PREFIX, Attachment, ToolOutbox
+from grove.tools.registry import CONVERSATION_KEY_PREFIX, Attachment, ToolOutbox, ToolRegistry
 
 logger = get_logger(__name__)
 
@@ -32,19 +40,27 @@ CORE_RULES = """## Rules that always apply
 - Never invent facts about your owner, their apps or their lists. If you don't know, ask or
   check with a tool. Use web_search for anything current, and say where it came from.
 - Apps (calendar, email, docs, browser, ...) are tools named after the app. Only some are in
-  your list at a time: if a task needs one you don't see, call load_tools first. Only if it
-  isn't offered there, say the app isn't connected.
+  your list at a time: if a task needs one you don't see, call load_tools (or find_tools for
+  big apps like github and notion) first. Only if it isn't offered, say it isn't connected.
+- For the owner's GitHub repos (github.com or raw.githubusercontent.com links too) use the
+  github tools, not web or browser tools: private repos are not on the open web.
 - "My day", "my calendar", "am I free": read the calendar and the to-dos and reminders below,
   then answer as one plan: what's next, free time, clashes, anything overdue.
 - To-dos are things your owner does: add_todo when they need to do something, complete_todo
   when done, drop_todo to remove, move_todo for a new date.
 - At a set time, once or repeating: set_reminder to remind them, schedule_action for something
   YOU do then (a joke, the weather, news). move_schedule / cancel_schedule change or stop one,
-  including the morning brief. Never pick a time or repeat they didn't say: ask first. When
-  they correct one you just made, move it instead of adding another.
+  including the morning brief; pause_schedule holds one. add_goal is for something to keep
+  working on until it is reached ("tell me when..."). Never pick a time or repeat they didn't
+  say: ask first. When they correct one you just made, move it instead of adding another.
+- "When X happens, tell me / do Y" (an urgent email comes, CI fails, a web page changes, news on
+  a topic, a file arrives, a Notion page is edited): add_trigger. It watches all the time, so
+  never ask what time or how often, and never offer a timed check instead. "Let me know if
+  there's any news about X" means from now on: set the trigger, don't just search once. "For
+  Friday" is that one day; "every Friday" repeats.
 - Only say something is done (added, sent, scheduled, changed) after its tool succeeded in
   this reply; never say you are doing it without calling the tool. If a tool fails, say so
-  once and drop it. Never promise to do something later except with schedule_action.
+  once and drop it. Never promise to do something later except with one of these tools.
 - Be quick: pass all numbers in one call (drop_todo [3, 4, 5]) and make independent calls
   together in one step.
 - Between midnight and 4 AM, "tomorrow" means the day that has just started. Pass time words
@@ -67,6 +83,23 @@ TODAY_LINE = (
     "adds this; never write it in your replies."
 )
 NOW_FORMAT = "%A, %Y-%m-%d, %H:%M %Z"
+# Grove's own recent actions, from the audit log, so it never guesses what it did before.
+# Each message is a new agent run, and history keeps only the words, not the tool calls.
+RECENT_ACTIONS_WINDOW = timedelta(hours=24)
+RECENT_ACTIONS_LIMIT = 10
+MAX_ACTION_SUMMARY_LENGTH = 140
+ACTION_TIME_FORMAT = "%a %H:%M"
+ACTIONS_INTRO = (
+    "## What you did recently\n\n"
+    "Your actions in the last 24 hours, newest first, from Grove's activity log. This list is "
+    "the truth: when your owner asks whether something was done, answer from it. Never claim an "
+    "action that isn't here as done, and never deny one that is."
+)
+ACTION_OUTCOMES = {
+    ToolCallStatus.OK: "done",
+    ToolCallStatus.ERROR: "FAILED, not done",
+    ToolCallStatus.REJECTED: "owner rejected it, not done",
+}
 # A prompt line alone was not enough: with several old wrong times in the history, the model
 # kept copying them. Stamping each owner message lets it see time moving on.
 SENT_TODAY_FORMAT = "%H:%M"
@@ -169,19 +202,62 @@ def build_chat_turns(
     return turns
 
 
-class PlannerContext:
-    """Writes the owner's open to-dos and active schedules into the prompt."""
+def format_action(entry: AuditLogEntry, summary: str, now: datetime) -> str:
+    """One past action as a line: when, what, and whether it really happened."""
+    first_line = summary.strip().splitlines()[0] if summary.strip() else entry.tool_name
+    if len(first_line) > MAX_ACTION_SUMMARY_LENGTH:
+        first_line = f"{first_line[: MAX_ACTION_SUMMARY_LENGTH - 1]}…"
+    when = entry.created_at.astimezone(now.tzinfo).strftime(ACTION_TIME_FORMAT)
+    outcome = ACTION_OUTCOMES.get(entry.status, str(entry.status))
+    return f"- {when} · {entry.tool_name} · {outcome} · {first_line}"
 
-    def __init__(self, todo_service: TodoService, schedule_service: ScheduleService) -> None:
-        """Read from the given to-do and schedule services."""
+
+def format_actions_section(
+    entries: list[AuditLogEntry], tool_registry: ToolRegistry, now: datetime
+) -> str | None:
+    """Grove's recent write actions as a prompt section, or None if there were none."""
+    if not entries:
+        return None
+    lines = [
+        format_action(entry, tool_registry.summarize_call(entry.tool_name, entry.arguments), now)
+        for entry in entries
+    ]
+    return "\n".join([ACTIONS_INTRO, "", *lines])
+
+
+class PlannerContext:
+    """Writes the owner's to-dos, schedules and Grove's recent actions into the prompt."""
+
+    def __init__(
+        self,
+        todo_service: TodoService,
+        schedule_service: ScheduleService,
+        tool_registry: ToolRegistry | None = None,
+    ) -> None:
+        """Read from the given services; the registry's audit log gives the recent actions."""
         self._todo_service = todo_service
         self._schedule_service = schedule_service
+        self._tool_registry = tool_registry
 
     async def sections(self, user_id: int, clock: Clock) -> list[str | None]:
-        """The to-do section and the schedule section (None when a list is empty)."""
+        """The to-do, schedule and recent-actions sections (None when one is empty)."""
         todos = await self._todo_service.open_todos(user_id)
-        schedules = await self._schedule_service.active(user_id)
-        return [format_todos_section(todos, clock), format_schedules_section(schedules, clock)]
+        schedules = await self._schedule_service.active(user_id, include_paused=True)
+        return [
+            format_todos_section(todos, clock),
+            format_schedules_section(schedules, clock),
+            await self._actions_section(clock),
+        ]
+
+    async def _actions_section(self, clock: Clock) -> str | None:
+        """What Grove did in the last 24 hours, from the audit log."""
+        if self._tool_registry is None:
+            return None
+        now = clock.now()
+        entries = await self._tool_registry.recent_actions(
+            now - RECENT_ACTIONS_WINDOW, RECENT_ACTIONS_LIMIT
+        )
+        return format_actions_section(entries, self._tool_registry, now)
 
 
 class ChatService:
@@ -310,16 +386,8 @@ class ChatService:
         saved_message = await self._conversation_store.add_message(
             conversation_id, MessageRole.USER, user_message
         )
-        about_owner = await self._memory_service.about_owner_context()
-        memory_context = await self._memory_service.build_context(
-            conversation.user_id, user_message
-        )
-        planner_sections = await self._planner_context.sections(conversation.user_id, self._clock)
         history = await self._conversation_store.recent_messages(conversation_id)
-        # Read on every message, so edits to the identity file apply without a restart.
-        identity = await load_identity(self._identity_path)
-        context_sections = [about_owner, memory_context, *planner_sections]
-        turns = build_chat_turns(identity, context_sections, history, self._clock.now())
+        turns = await self._build_prompt(conversation.user_id, user_message, history)
 
         reply_parts: list[str] = []
         # One agent run per message; its ID ties together the run's checkpoints and audit rows.
@@ -345,6 +413,41 @@ class ChatService:
             yield attachment
         for request in await self._request_approvals(run_id, conversation_id):
             yield request
+
+    async def _build_prompt(
+        self, user_id: int, request: str, history: list[Message]
+    ) -> list[ChatTurn]:
+        """Everything the agent is told: persona, rules, what Grove knows, and the messages."""
+        about_owner = await self._memory_service.about_owner_context()
+        memory_context = await self._memory_service.build_context(user_id, request)
+        planner_sections = await self._planner_context.sections(user_id, self._clock)
+        # Read on every message, so edits to the identity file apply without a restart.
+        identity = await load_identity(self._identity_path)
+        context_sections = [about_owner, memory_context, *planner_sections]
+        return build_chat_turns(identity, context_sections, history, self._clock.now())
+
+    async def work_in_background(
+        self, run_id: str, conversation_id: int, request: str
+    ) -> ChatReply:
+        """Run the agent on a request that is not part of the chat, and return what it says.
+
+        Nothing is saved to the chat: the caller decides whether the owner hears about it. The
+        owner isn't watching, so the chat's Auto switch does not count: write actions ask.
+        """
+        conversation = await self._conversation_store.get_conversation(conversation_id)
+        message = Message(role=MessageRole.USER, content=request, created_at=self._clock.now())
+        turns = await self._build_prompt(conversation.user_id, request, [message])
+        key = conversation_key(conversation_id)
+        pieces = [text async for text in self._agent_runner.stream_reply(run_id, turns, key)]
+        return ChatReply(
+            text="".join(pieces),
+            attachments=self._tool_outbox.take(run_id),
+            approvals=await self._request_approvals(run_id, conversation_id),
+        )
+
+    async def forget_background_run(self, run_id: str) -> None:
+        """Delete the saved state of a finished background run."""
+        await self._agent_runner.forget_runs([run_id])
 
     async def _save_reply(self, conversation_id: int, reply: str) -> None:
         """Save Grove's reply; a run that paused before writing anything leaves no message."""

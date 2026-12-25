@@ -22,6 +22,7 @@ import { Mascot } from '../components/Mascot';
 import { Orb } from '../components/ui';
 import { formatWhen } from '../lib/format';
 import { useAppData } from './appData';
+import { BellButton } from './BellButton';
 import { useTheme } from './theme';
 import './Sidebar.css';
 
@@ -65,6 +66,7 @@ function IconRail() {
     <div className="rail">
       <Orb size={34} glow />
       <div className="rail__spacer" />
+      <BellButton className="rail__link" />
       {RAIL_LINKS.map(({ to, label, icon: Icon, end }) => {
         const isApprovals = to === '/approvals';
         const fullLabel = isApprovals && waiting > 0 ? `${label}, ${waiting} waiting` : label;

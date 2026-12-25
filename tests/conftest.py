@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from collections.abc import AsyncIterator, Mapping
 
 import pytest
@@ -14,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from grove.core.config import Settings
 from grove.core.database import Base, create_database_engine, create_session_factory
 
-TEST_DATABASE_NAME = "grove_test"
+# Another name lets several test runs go side by side (each empties its own database), e.g.
+# GROVE_TEST_DATABASE=grove_test_2.
+TEST_DATABASE_PREFIX = "grove_test"
+TEST_DATABASE_NAME = os.environ.get("GROVE_TEST_DATABASE", TEST_DATABASE_PREFIX)
+# Tests delete everything in it, so it must never be the real one.
+if not re.fullmatch(rf"{TEST_DATABASE_PREFIX}\w*", TEST_DATABASE_NAME):
+    raise ValueError(f"GROVE_TEST_DATABASE must start with {TEST_DATABASE_PREFIX!r}.")
 # Postgres always has this database, so we can connect to it to create the test database.
 ADMIN_DATABASE_NAME = "postgres"
 ALEMBIC_CONFIG_PATH = "alembic.ini"
