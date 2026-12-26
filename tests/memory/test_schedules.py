@@ -14,6 +14,7 @@ from grove.memory.schedules import (
     ScheduleTimeError,
     first_run,
     format_schedule,
+    format_schedules_section,
 )
 from tests.fakes import TEST_CLOCK, TEST_NOW, TEST_TIMEZONE
 
@@ -173,6 +174,21 @@ async def test_morning_brief_is_created_once_and_never_revived(
     await schedules.ensure_brief(owner_id, hour=8)
 
     assert await schedules.active(owner_id) == []
+
+
+async def test_daily_messages_are_shown_apart_and_without_a_time(
+    schedules: ScheduleService, owner_id: int
+) -> None:
+    """With a time, the model took them for the owner's plans; the number can still move them."""
+    await schedules.ensure_wrapup(owner_id, hour=21)
+    [wrapup] = await schedules.active(owner_id)
+    alone = format_schedules_section([wrapup], TEST_CLOCK)
+    reminder = await schedules.add(owner_id, ScheduleKind.REMINDER, "Gym", "kal 7am")
+    both = format_schedules_section([wrapup, reminder], TEST_CLOCK)
+
+    assert f"never bring them up yourself: evening wrap-up (#s{wrapup.id})." in alone
+    assert "09:00 PM" not in both and "Scheduled:" not in alone
+    assert f"Scheduled:\n- #s{reminder.id} " in both
 
 
 async def test_evening_wrapup_is_a_daily_schedule_created_once(

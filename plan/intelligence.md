@@ -176,3 +176,6 @@ learn and reason about the owner; 3 and 4 make what it knows richer and more acc
 ## Not now
 
 More connectors (reliability first), voice, multi-agent, fine-tuning (needs feedback data).
+
+Dropped by the owner on 26 Dec: a tool to share Google Docs, formatted (HTML) emails, and
+answering clients from the owner's docs without asking.
