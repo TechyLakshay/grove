@@ -228,3 +228,21 @@ def test_a_weekday_in_the_time_is_never_lost(repeat: str | None) -> None:
     first, rule = first_run("every Friday 9:00 AM", repeat, TEST_NOW)
 
     assert (f"{first:%a %d %b %H:%M}", rule) == ("Fri 13 Nov 09:00", "weekly:fri")
+
+
+async def test_the_same_schedule_is_only_saved_once(
+    schedules: ScheduleService, owner_id: int
+) -> None:
+    """A repeated call returns the first one; another task at that time is still added."""
+
+    async def ask(instruction: str) -> int:
+        """Schedule a job for tomorrow 6 PM and return its ID."""
+        schedule = await schedules.add(
+            owner_id, ScheduleKind.ACTION, "Ask", "tomorrow 6pm", instruction=instruction
+        )
+        return schedule.id
+
+    first = await ask("Ask how the interview went")
+
+    assert await ask("ask how the interview went.") == first
+    assert await ask("Tell the weather") != first

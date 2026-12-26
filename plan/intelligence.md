@@ -117,10 +117,16 @@ What it taught us:
 - A planning step is not the next thing to build: requests with 7 actions already work.
 - Cost is: a 7-action request sends about 8,500 tokens per model call. That is slow, and over
   the limit of the free Groq backup.
+- Measured on 26 Dec: what fills a call is the fixed part, tool descriptions (55 to 70%) and the
+  rules, not old tool results. In 199 real runs, shrinking old results would save about 3%.
 
 ## P4: Long tasks, cheaper and sturdier
 
-- [ ] Shrink old tool results in long runs (biggest win: tokens, speed, and Groq can take over).
+- [x] Trigger, goal and pause tools only when a message calls for them (the `automation` group):
+      about 1,200 tokens less on every call of an everyday message.
+- [ ] Pick tools by meaning instead of keywords (3.17e), before about 100 tools.
+- [ ] Shorter tool descriptions, and shorter core rules (the next biggest part).
+- [ ] Old browser pages: about 22,000 characters each, sent again with every later click.
 - [ ] When a tool fails: try one different way, then say what failed.
 - [ ] A plan in the agent state, only if the long GitHub/Notion evals show Grove needs one.
 - [ ] A stronger model for `planning`, judged the same way.
@@ -137,10 +143,13 @@ This needs real use to pay off: the code takes a day, the improvement takes week
 ## P6: Social awareness
 
 - [x] Check-ins see the latest messages, so they fit the mood and don't repeat what was said.
-- [ ] Style memory: how the owner likes to be talked to (language, length, humour), learned like
-      preferences and shown in `user.md`, so it can be corrected.
-- [ ] Time awareness: how long since the last chat, late nights, a packed day.
-- [ ] Open threads: "the interview is on Thursday" → ask how it went on Friday, once.
+- [x] Style memory: remarks like "too long" or "talk in Hinglish" were already learned into
+      `user.md`; check-ins now use them too.
+- [x] Time awareness: Grove knows when the owner was away for 2 days or more.
+- [ ] Time awareness: late nights and a packed day, if real chats show it is missed.
+- [x] Open threads: "the interview is on Thursday" → Grove schedules asking how it went, once.
+- [x] Found on the way: the model could repeat a call that worked, up to 12 times in one reply.
+      The same call now runs once per reply (`repeated_calls` in `grove/agent/runner.py`).
 
 ## Not now
 

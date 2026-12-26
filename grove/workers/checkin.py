@@ -227,9 +227,10 @@ class CheckIn:
         self, findings: Findings, new_ids: set[str], recent_chat: list[Message], now: datetime
     ) -> list[ChatTurn]:
         """Grove's persona and the rules, then everything it found as data."""
+        profile = await self._user_file.load()
         instructions = CHECK_IN_INSTRUCTIONS.format(
             now=now.strftime(NOW_FORMAT),
-            about_owner=about_me_for_prompt(await self._user_file.load()) or "",
+            about_owner=about_me_for_prompt(profile) or "",
         )
         identity = await load_identity(self._settings.identity_path)
         chat_lines = [
@@ -239,6 +240,8 @@ class CheckIn:
             *findings.blocks,
             format_block("ids_not_mentioned_yet", sorted(new_ids)),
             format_block("recent_chat", chat_lines),
+            # So an unasked message also sounds the way the owner likes it.
+            format_block("their_preferences", [f"- {p.key}: {p.value}" for p in profile.current]),
         ]
         return [
             ChatTurn(role=MessageRole.SYSTEM, content=f"{identity}\n\n{instructions}"),

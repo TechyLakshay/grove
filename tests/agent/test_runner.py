@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 import structlog
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -14,9 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.agent.approvals import AlwaysAllowedFile
 from grove.agent.runner import (
+    CHECK_PROMISE,
     MAX_AGENT_STEPS,
+    REPEATED_CALL_FEEDBACK,
     STEP_LIMIT_REPLY,
     AgentRunner,
+    next_step,
     open_checkpointer,
 )
 from grove.api.app import build_tool_registry
@@ -368,9 +371,22 @@ async def test_an_announced_action_without_a_tool_call_gets_one_reminder(
     reply = await run_agent(runner)
 
     assert reply == "Let me check the time.\n\nIt's 9 PM."
-    assert "you called no tool" in model.calls[1][-1].content
+    assert "called no tool with it" in model.calls[1][-1].content
     usage = await runner.run_usage("test-run")
     assert usage.model_calls == len(model.calls)
+
+
+@pytest.mark.parametrize(("tool_ran", "is_empty"), [(None, True), ("schedule_action", False)])
+def test_a_promise_to_check_in_is_kept_only_by_scheduling_it(
+    tool_ran: str | None, is_empty: bool
+) -> None:
+    """A promise to check in is true if the job was set in this reply, else it's empty."""
+    ran = [tool_call(tool_ran, {}), ToolMessage(content="ok", tool_call_id="1")] if tool_ran else []
+    promise = AIMessage(content="You've got this! I'll also check in Thursday evening.")
+
+    step = next_step({"messages": [HumanMessage(content="Interview on Thursday"), *ran, promise]})
+
+    assert (step == CHECK_PROMISE) == is_empty
 
 
 @pytest.mark.parametrize(
@@ -437,6 +453,32 @@ async def test_postgres_checkpointer_saves_each_step(
 
     saved_messages = saved.checkpoint["channel_values"]["messages"]
     assert [message.type for message in saved_messages] == ["human", "ai", "tool", "ai"]
+
+
+async def test_a_call_that_worked_is_not_run_again_in_the_same_reply(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A model stuck repeating itself must not send the same email twice; another one is fine."""
+    setup = EmailSetup(database_session_factory)
+    always_allowed = AlwaysAllowedFile(tmp_path)
+    await always_allowed.allow("send_email")
+    model = ScriptedChatModel(
+        replies=[
+            tool_call("send_email", {"to": "boss@example.com"}, "call-1"),
+            tool_call("send_email", {"to": "Boss@example.com"}, "call-2"),
+            tool_call("send_email", {"to": "mom@example.com"}, "call-3"),
+            AIMessage(content="Sent!"),
+        ]
+    )
+    router = make_router(model, monkeypatch)
+    runner = AgentRunner(router, setup.registry, InMemorySaver(), always_allowed=always_allowed)
+
+    assert await run_agent(runner) == "Sent!"
+
+    assert setup.sent == ["boss@example.com", "mom@example.com"]
+    assert model.calls[2][-1].content == REPEATED_CALL_FEEDBACK
 
 
 class SearchInput(BaseModel):

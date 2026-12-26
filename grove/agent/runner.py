@@ -14,6 +14,7 @@ LangGraph's interrupt() for each one, which pauses the run and saves it. The cal
 owner the pending actions, and resume_reply() continues the run with the owner's decision.
 """
 
+import json
 import re
 import time
 import uuid
@@ -67,25 +68,36 @@ CHECK_PROMISE = "check_promise"
 # end the run with nothing done. Grove then reminds the model once to act or say it's done.
 # Only clear action phrases count: "Let me know if..." is a normal ending.
 PROMISE_PATTERN = re.compile(
-    r"\b(?:let me (?!know)\w+|i['’]ll (?:now |go ahead and |try |use |check |read |open |send "
+    r"\b(?:let me (?!know)\w+|i['’]ll (?:also )?"
+    r"(?:now |go ahead and |try |use |check |read |open |send "
     r"|create |add |look |search |fetch |get |write |update |do )|i will now|i['’]m going to"
     r"|i am going to|now i['’]ll"
     r"|(?:sending|creating|adding|reading|checking|opening|fetching|writing|updating|searching)"
     r"(?: \w+){0,3} (?:right )?now\b)|:\s*$",
     re.IGNORECASE,
 )
+# "I'll check in on Friday" is kept by scheduling it, not by doing something now.
+LATER_PATTERN = re.compile(r"check (?:in|back)\b", re.IGNORECASE)
+LATER_TOOLS = frozenset({"schedule_action", "set_reminder", "add_goal", "add_trigger"})
 # Only the end of a reply is checked: a promise made early and then kept is fine.
 PROMISE_TAIL_CHARACTERS = 160
 # The reminder's message ID starts with this, so it is never mistaken for the owner's request.
 PROMISE_CHECK_ID_PREFIX = "promise-check-"
 PROMISE_NUDGE = (
-    "[Check from Grove, not your owner] Your last message says you are about to do something, "
-    "but you called no tool, so nothing happened. Call the tool now. If it is already done, or "
-    "you can't do it, say so plainly in one short sentence."
+    "[Check from Grove, not your owner] Your last message says you will do something, but you "
+    "called no tool with it. If a tool result above shows it is already done, or you can't do it, "
+    "say so in one short sentence and call nothing. Otherwise call the tool now, one time."
 )
 # Each model call and each tool round is one step; this stops a model stuck in a loop.
 MAX_AGENT_STEPS = 50
 STEP_LIMIT_REPLY = "Sorry, that took me too many steps, so I stopped. Could you ask it another way?"
+# Nemotron sometimes repeats a call that worked, up to 12 times. Without this stop, an email that
+# needs no approval would go out each time.
+REPEATED_CALL_FEEDBACK = (
+    "Not run again: you already did exactly this in this reply, and the result is above. Don't "
+    "call it again; finish your answer now."
+)
+BROWSER_TOOL_PREFIX = "browser_"
 INVALID_CALL_FEEDBACK = "Error: your call to {name} was not valid JSON ({error}). Try again."
 PARAGRAPH_BREAK = "\n\n"
 MILLISECONDS_PER_SECOND = 1000
@@ -247,6 +259,30 @@ def messages_since_request(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
     return list(messages[last_request + 1 :])
 
 
+def call_text(call: ToolCall) -> str:
+    """A tool call as text, to see whether two calls ask for the same thing."""
+    return f"{call['name']} {json.dumps(call['args'], sort_keys=True)}".casefold()
+
+
+def repeated_calls(messages: Sequence[AnyMessage]) -> set[str]:
+    """IDs of the newest calls that already worked, with the same arguments, for this request."""
+    *earlier, last = messages_since_request(messages)
+    worked = {m.tool_call_id for m in earlier if isinstance(m, ToolMessage) and m.status != "error"}
+    done = {
+        call_text(call)
+        for message in earlier
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+        if call["id"] in worked
+    }
+    return {
+        call["id"]
+        for call in last.tool_calls
+        # The same click can be right twice: the page has changed since.
+        if call_text(call) in done and not call["name"].startswith(BROWSER_TOOL_PREFIX)
+    }
+
+
 def count_messages(messages: Sequence[AnyMessage], message_type: type[BaseMessage]) -> int:
     """How many messages of one type there are, e.g. model replies or tool results."""
     return sum(1 for message in messages if isinstance(message, message_type))
@@ -264,9 +300,17 @@ def next_step(state: AgentState) -> str:
         return END
     if last_message.tool_calls or last_message.invalid_tool_calls:
         return RUN_TOOLS
-    if not state.get("promise_checked") and ends_with_a_promise(last_message.text):
-        return CHECK_PROMISE
-    return END
+    if state.get("promise_checked") or not ends_with_a_promise(last_message.text):
+        return END
+    called = {
+        call["name"]
+        for message in messages_since_request(state["messages"])
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+    }
+    if LATER_PATTERN.search(last_message.text) and called & LATER_TOOLS:
+        return END
+    return CHECK_PROMISE
 
 
 def remind_of_promise(_state: AgentState) -> AgentState:
@@ -530,7 +574,9 @@ class AgentRunner:
         conversation_key = config["configurable"].get("conversation_key")
         # On resume LangGraph runs this node again from the top, so all approvals are asked
         # for before any tool runs; otherwise a tool could run twice.
-        decisions = self._ask_owner(last_message.tool_calls, state.get("auto_approved", []))
+        repeated = repeated_calls(state["messages"])
+        new_calls = [call for call in last_message.tool_calls if call["id"] not in repeated]
+        decisions = self._ask_owner(new_calls, state.get("auto_approved", []))
         results: list[AnyMessage] = [
             ToolMessage(
                 content=INVALID_CALL_FEEDBACK.format(name=call["name"], error=call["error"]),
@@ -539,7 +585,11 @@ class AgentRunner:
             )
             for call in last_message.invalid_tool_calls
         ]
-        for call in last_message.tool_calls:
+        results += [
+            ToolMessage(content=REPEATED_CALL_FEEDBACK, tool_call_id=call_id)
+            for call_id in sorted(repeated)
+        ]
+        for call in new_calls:
             approved = decisions.get(call["id"], True)
             result = await self._run_one_tool(run_id, conversation_key, call, approved)
             status = "success" if result.status == ToolCallStatus.OK else "error"

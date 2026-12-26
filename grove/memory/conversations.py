@@ -13,6 +13,7 @@ from grove.core.database import (
     Notification,
     User,
 )
+from grove.memory.schedules import SCHEDULED_ACTION_PREFIX
 
 # How many earlier messages the model sees. More gives better context but costs more tokens.
 HISTORY_MESSAGE_LIMIT = 20
@@ -176,6 +177,22 @@ class ConversationStore:
             deleted = (await session.execute(statement)).rowcount
             await session.commit()
         return deleted
+
+    async def owner_last_wrote_at(self, user_id: int, before_message_id: int) -> datetime | None:
+        """When the owner wrote their last message, in any chat, before the given one."""
+        statement = (
+            select(func.max(Message.created_at))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Conversation.user_id == user_id,
+                Message.id < before_message_id,
+                Message.role == MessageRole.USER,
+                # Due jobs are saved as the owner's messages, but they didn't write them.
+                ~Message.content.startswith(SCHEDULED_ACTION_PREFIX, autoescape=True),
+            )
+        )
+        async with self._session_factory() as session:
+            return await session.scalar(statement)
 
     async def recent_chat(self, user_id: int, since: datetime, limit: int) -> list[Message]:
         """The latest messages across all the owner's conversations, oldest first."""

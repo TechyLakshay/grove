@@ -25,7 +25,11 @@ from grove.core.database import (
 from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
 from grove.memory.extraction import MemoryExtractor, worth_extracting
-from grove.memory.schedules import ScheduleService, format_schedules_section
+from grove.memory.schedules import (
+    SCHEDULED_ACTION_PREFIX,
+    ScheduleService,
+    format_schedules_section,
+)
 from grove.memory.service import MemoryService
 from grove.memory.todos import TodoService, format_todos_section
 from grove.models.router import ChatTurn
@@ -59,6 +63,12 @@ CORE_RULES = """## Rules that always apply
   including the morning brief; pause_schedule holds one. add_goal is for something to keep
   working on until it is reached ("tell me when..."). Never pick a time or repeat they didn't
   say: ask first. When they correct one you just made, move it instead of adding another.
+- Follow up like a friend: when they tell you about something that matters to them on a known day
+  (an interview, exam, doctor, trip, hard talk), wish them well and call schedule_action in the
+  same reply, for that evening or the next morning: "ask how the Infosys interview went, in one
+  warm sentence". Saying "I'll check in" without that call is a broken promise. Pick the time
+  yourself. You may offer to put the event on the calendar, but don't add it unasked. Not for
+  everyday plans, and never if the schedules below already have it.
 - "When X happens, tell me / do Y" (an urgent email comes, CI fails, a web page changes, news on
   a topic, a file arrives, a Notion page is edited): add_trigger. It watches all the time, so
   never ask what time or how often, and never offer a timed check instead. "Let me know if
@@ -93,6 +103,12 @@ TODAY_LINE = (
     "adds this; never write it in your replies."
 )
 NOW_FORMAT = "%A, %Y-%m-%d, %H:%M %Z"
+# Being away for less than this is normal and not worth a word.
+AWAY_DAYS = 2
+AWAY_LINE = (
+    "Your owner last wrote to you {days} days ago. If it fits, notice it in a few warm words, "
+    "once. Never make them feel guilty about it."
+)
 # Grove's own recent actions, from the audit log, so it never guesses what it did before.
 # Each message is a new agent run, and history keeps only the words, not the tool calls.
 RECENT_ACTIONS_WINDOW = timedelta(hours=24)
@@ -212,6 +228,14 @@ def build_chat_turns(
     turns = [ChatTurn(role=MessageRole.SYSTEM, content="\n\n".join(sections))]
     turns += [history_turn(message, now) for message in history]
     return turns
+
+
+def away_section(last_wrote_at: datetime | None, now: datetime) -> str | None:
+    """A line saying how long the owner was away, or None if it was not long."""
+    if last_wrote_at is None:
+        return None
+    days = (now.date() - last_wrote_at.astimezone(now.tzinfo).date()).days
+    return AWAY_LINE.format(days=days) if days >= AWAY_DAYS else None
 
 
 def format_action(entry: AuditLogEntry, summary: str, now: datetime) -> str:
@@ -436,8 +460,16 @@ class ChatService:
         planner_sections = await self._planner_context.sections(user_id, self._clock)
         # Read on every message, so edits to the identity file apply without a restart.
         identity = await load_identity(self._identity_path)
-        context_sections = [about_owner, memory_context, *planner_sections]
+        away = await self._away_section(user_id, history[-1])
+        context_sections = [about_owner, memory_context, *planner_sections, away]
         return build_chat_turns(identity, context_sections, history, self._clock.now())
+
+    async def _away_section(self, user_id: int, message: Message) -> str | None:
+        """How long the owner was away; only when they write themselves, not for a due job."""
+        if message.id is None or message.content.startswith(SCHEDULED_ACTION_PREFIX):
+            return None
+        last_wrote_at = await self._conversation_store.owner_last_wrote_at(user_id, message.id)
+        return away_section(last_wrote_at, self._clock.now())
 
     async def work_in_background(
         self, run_id: str, conversation_id: int, request: str

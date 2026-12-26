@@ -74,7 +74,7 @@ SCHEDULE_ACTION_DESCRIPTION = (
     "Schedule something for Grove to DO at a time, once or repeating ('every day at 7am tell "
     "me the weather'): Grove then carries out the instruction and sends the result. For the "
     "owner doing something themselves, use set_reminder. Only use a time the owner said; if "
-    "they didn't say when, ask first."
+    "they didn't say when, ask first. Only for asking how something of theirs went, you pick it."
 )
 ADD_GOAL_DESCRIPTION = (
     "Keep working on something for the owner until it is reached: 'track my job applications', "
@@ -296,7 +296,8 @@ class AddTriggerInput(BaseModel):
     then_do: str | None = Field(
         default=None,
         max_length=MAX_INSTRUCTION_LENGTH,
-        description="Only if they asked for more than being told, e.g. 'draft a polite reply'.",
+        description="The work to do then: 'summarise the file', 'draft a polite reply'. Leave it "
+        "out only if they just want to be told that it happened.",
     )
 
 

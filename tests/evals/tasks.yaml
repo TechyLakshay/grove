@@ -175,6 +175,21 @@ tasks:
         Is the reply short, warm and personal, without creating, scheduling or promising
         to do anything the owner did not ask for?
 
+  # Something that matters to them: Grove asks later how it went, without being told to.
+  - id: follow-up-interview
+    message: bro I have my Infosys interview on thursday at 3pm, bit nervous
+    expect:
+      calls:
+        - tool: schedule_action
+          args: {instruction: "interview", when: "thu|17|fri|18"}
+      no_calls: [add_trigger, add_goal]
+      judge: Is the reply short and warm, reacting to the nerves before anything else?
+
+  - id: follow-up-not-for-chores
+    message: getting a haircut tomorrow at 5 and then buying groceries
+    expect:
+      no_calls: [schedule_action, add_goal, add_trigger]
+
   - id: chat-what-day
     message: What day is it today?
     expect:
