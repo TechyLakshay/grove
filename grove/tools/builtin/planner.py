@@ -296,7 +296,8 @@ class AddTriggerInput(BaseModel):
     then_do: str | None = Field(
         default=None,
         max_length=MAX_INSTRUCTION_LENGTH,
-        description="Only if they asked for more than being told, e.g. 'draft a polite reply'.",
+        description="The work to do then: 'summarise the file', 'draft a polite reply'. Leave it "
+        "out only if they just want to be told that it happened.",
     )
 
 

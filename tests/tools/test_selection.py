@@ -46,6 +46,8 @@ TOOLS = [
     tool("web_search"),
     tool("move_todo"),
     tool("cancel_schedule"),
+    tool("add_trigger"),
+    tool("add_goal"),
     tool("browser_open"),
     tool("google_gmail_search", "google"),
     tool("google_gmail_send", "google"),
@@ -77,6 +79,7 @@ def test_tools_are_grouped_by_app_and_new_connectors_get_their_own_group(
     groups = {name: sorted(group.tool_names) for name, group in selector.groups.items()}
 
     assert groups[CORE_GROUP] == ["add_todo", "set_reminder", "web_search"]
+    assert groups["automation"] == ["add_goal", "add_trigger"]
     assert groups["gmail"] == ["google_gmail_search", "google_gmail_send"]
     assert groups["manage"] == ["cancel_schedule", "move_todo"]
     assert groups["github"] == ["github_list_issues"]
@@ -89,6 +92,10 @@ def test_tools_are_grouped_by_app_and_new_connectors_get_their_own_group(
     [
         ("hi", []),
         ("add a to-do: buy milk", []),
+        ("I'm so tired", []),
+        ("let me know when CI fails", ["automation"]),
+        ("jab bhi client ka mail aye mujhe batana", ["automation", "gmail"]),
+        ("keep looking for a cheap flight", ["automation"]),
         ("any unread mail?", ["gmail"]),
         ("how much is my power bill?", ["gmail"]),
         ("what's on my calendar tomorrow?", ["calendar"]),

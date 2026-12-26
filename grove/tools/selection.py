@@ -3,7 +3,7 @@
 Every tool description is sent to the model on every call, and Groq's free tier allows about
 8,000 tokens a minute; with all tools that one call already used the minute up. So tools are
 put in groups: the core group (to-dos, reminders, notes, the time, web search) always goes,
-and an app's group (Gmail, Calendar, Docs, the browser, ...) only when the conversation is
+and another group (Gmail, Calendar, triggers and goals, ...) only when the conversation is
 about it. If a guess misses, the model calls `load_tools` to add a group itself, so no tool is
 ever out of reach.
 
@@ -126,6 +126,41 @@ GROUP_RULES = (
             "no longer",
             "hatao",
             "badlo",
+        ),
+    ),
+    GroupRule(
+        name="automation",
+        description="watch for something (triggers), work on a goal, pause a schedule",
+        prefixes=("add_trigger", "let_trigger_", "add_goal", "pause_schedule"),
+        # Broad on purpose: a missed trigger is worse than a few tools too many.
+        keywords=words(
+            r"when(?:ever)?",
+            "if",
+            "once",
+            "until",
+            "any news",
+            r"tell me",
+            r"let me know",
+            r"inform",
+            r"notif\w*",
+            r"alert\w*",
+            r"watch\w*",
+            r"track\w*",
+            r"monitor\w*",
+            r"trigger\w*",
+            r"goals?",
+            r"paus\w*",
+            r"resum(?:e|ing)",
+            r"keep (?:an eye|checking|looking|working)",
+            r"(?:without|don'?t|dont) ask\w*",
+            r"no draft",
+            r"just send",
+            r"on (?:my )?behalf",
+            r"a?sleep",
+            "jab",
+            "agar",
+            "bata",
+            r"batana",
         ),
     ),
     GroupRule(
