@@ -27,6 +27,7 @@ from grove.core.database import (
     ScheduleRun,
     Todo,
     TodoStatus,
+    Vote,
 )
 from grove.memory.dates import format_spoken_day, format_spoken_time
 from grove.memory.preferences import write_atomically
@@ -122,6 +123,8 @@ class MessageView(BaseModel):
     role: str
     content: str
     created_at: datetime
+    # The owner's 👍 or 👎 on it, if any.
+    vote: Vote | None = None
 
 
 class ApprovalView(BaseModel):
@@ -338,7 +341,7 @@ def conversation_view(conversation: Conversation, first_message: str | None) -> 
     )
 
 
-def message_view(message: Message) -> MessageView:
+def message_view(message: Message, vote: Vote | None = None) -> MessageView:
     """A chat message; a due scheduled action shows as role "scheduled" with its instruction."""
     instruction = (
         scheduled_instruction(message.content) if message.role == MessageRole.USER else None
@@ -347,6 +350,7 @@ def message_view(message: Message) -> MessageView:
         id=message.id,
         role=SCHEDULED_ROLE if instruction is not None else str(message.role),
         content=instruction if instruction is not None else message.content,
+        vote=vote,
         created_at=message.created_at,
     )
 

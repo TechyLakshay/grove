@@ -134,7 +134,7 @@ What it taught us:
 
 ## P5: Learning (5.1 to 5.5)
 
-- [ ] 👍/👎 on Telegram and web → `feedback` table.
+- [x] 👍/👎 on Telegram and web → `feedback` table.
 - [ ] Nightly job: downvoted and failed runs → short rules in `lessons.md`.
 - [ ] Relevant lessons in the prompt.
 - [ ] Skill library: a multi-step task that worked is saved as a recipe and found again.
@@ -162,9 +162,10 @@ learn and reason about the owner; 3 and 4 make what it knows richer and more acc
       one short line saying what changed and why it matters, plus a "quiet this topic" button
       next to 👍/👎. A quieted topic is remembered and skipped by later check-ins. Build it
       together with the 👍/👎 buttons in P5.
-- [ ] 2. Pattern noticing: Grove spots habits in the owner's history and asks before assuming,
-      e.g. "you've moved this task twice, want a bigger block for it?" or "the gym slipped three
-      Mondays in a row". At most one such remark a day, and never the same one twice.
+- [x] 2. Pattern noticing (`grove/workers/patterns.py`): once a day from 5 PM, the check-in reads
+      the owner's messages of the last two weeks and asks about one habit, e.g. "your resume keeps
+      moving, want a better time?". Code checks that at least 3 real messages from 3 different
+      days show it. At most one a day, and never twice from the same messages.
 - [ ] 3. Setup interview and a structured profile: Grove asks a few questions once (work,
       projects, people, routines, current pressures) and keeps the answers in sections of
       `user.md` the owner can edit.

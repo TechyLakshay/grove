@@ -1,10 +1,18 @@
 // What the chat shows, as a plain list, and how each streamed event changes it.
 // Kept free of React so it is easy to read and test.
-import type { ApprovalItem, ChatMessage, StreamEvent } from '../../api/types';
+import type { ApprovalItem, ChatMessage, StreamEvent, Vote } from '../../api/types';
 
 export type ChatItem =
   | { kind: 'user'; key: string; text: string }
-  | { kind: 'assistant'; key: string; text: string; attachments: string[] }
+  | {
+      kind: 'assistant';
+      key: string;
+      text: string;
+      attachments: string[];
+      // Known once the reply is saved; only then can it be voted on.
+      messageId?: number;
+      vote?: Vote | null;
+    }
   | {
       kind: 'approval';
       key: string;
@@ -33,7 +41,14 @@ export function itemsFromHistory(
     const key = `message-${message.id}`;
     if (message.role === 'user') return { kind: 'user', key, text: message.content };
     if (message.role === 'scheduled') return { kind: 'scheduled', key, text: message.content };
-    return { kind: 'assistant', key, text: message.content, attachments: [] };
+    return {
+      kind: 'assistant',
+      key,
+      text: message.content,
+      attachments: [],
+      messageId: message.id,
+      vote: message.vote,
+    };
   });
   const fromApprovals: ChatItem[] = pendingApprovals.map((approval) => ({
     kind: 'approval',
@@ -56,6 +71,8 @@ export function applyStreamEvent(items: ChatItem[], event: StreamEvent): ChatIte
         ...reply,
         attachments: [...reply.attachments, event.data.caption],
       }));
+    case 'saved':
+      return updateReply(items, (reply) => ({ ...reply, messageId: event.data.message_id }));
     case 'approval':
       if (
         items.some((item) => item.kind === 'approval' && item.approvalId === event.data.approval_id)

@@ -182,7 +182,7 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 
 **Goal:** measurable improvement from usage.
 
-- [ ] 5.1 Feedback: 👍/👎 buttons on Telegram replies → `feedback` table (also sent to Langfuse as scores)
+- [x] 5.1 Feedback: 👍/👎 buttons on Telegram and web replies → `feedback` table, one vote per message (not sent to Langfuse yet)
 - [ ] 5.2 Reflection: nightly Arq job reviews failed/downvoted tasks and writes short lessons to `grove_data/lessons.md`
 - [ ] 5.3 Prompt builder includes relevant lessons
 - [ ] 5.4 Skill library: save successful multi-step tool sequences as skills as one Markdown file each in `grove_data/skills/` (description + steps); embeddings kept in Postgres only as a search index

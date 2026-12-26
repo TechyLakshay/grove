@@ -9,7 +9,7 @@ Safety: the model gets no tools here, so text inside an email cannot make Grove 
 
 import re
 from collections.abc import Awaitable, Callable
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -22,11 +22,29 @@ from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationStore
 from grove.memory.extraction import format_block, format_turn
 from grove.memory.preferences import UserFile, about_me_for_prompt
-from grove.memory.schedules import SCHEDULED_ACTION_PREFIX
+from grove.memory.schedules import (
+    SCHEDULED_ACTION_PREFIX,
+    ScheduleService,
+    format_schedules_section,
+)
 from grove.memory.todos import TodoService, format_todo
 from grove.models.config import TaskType
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.registry import ToolRegistry
+from grove.workers.patterns import (
+    MESSAGE_LIMIT,
+    MIN_EVIDENCE_DAYS,
+    PATTERN_INSTRUCTIONS,
+    PATTERN_WINDOW,
+    TOLD_WINDOW,
+    PatternDecision,
+    days_covered,
+    is_pattern,
+    may_look_for_patterns,
+    owner_messages,
+    pattern_blocks,
+    pattern_source,
+)
 
 logger = get_logger(__name__)
 
@@ -107,6 +125,7 @@ class CheckIn:
         conversation_store: ConversationStore,
         model_router: ModelRouter,
         user_file: UserFile,
+        schedule_service: ScheduleService,
     ) -> None:
         """Use the worker's services; the settings hold the quiet hours and the daily limit."""
         self._settings = settings
@@ -117,7 +136,9 @@ class CheckIn:
         self._conversation_store = conversation_store
         self._model_router = model_router
         self._user_file = user_file
+        self._schedule_service = schedule_service
         self._last_check: datetime | None = None
+        self._looked_for_patterns_on: date | None = None
 
     async def run(self, send: Callable[[str], Awaitable[None]]) -> None:
         """Check once, and send the owner a message if something matters."""
@@ -126,7 +147,7 @@ class CheckIn:
         recent_chat = await self._conversation_store.recent_chat(
             owner.id, now - RECENT_CHAT_WINDOW, RECENT_CHAT_LIMIT
         )
-        nudges = await self._nudges_today(owner.id, now)
+        nudges = await self._nudges_since(owner.id, self._day_start(now))
         told_today = {nudge.source_id for nudge in nudges}
         # What a trigger told was asked for, so it doesn't use up the check-ins' daily limit.
         unasked_count = sum(nudge.schedule_id is None for nudge in nudges)
@@ -137,6 +158,8 @@ class CheckIn:
         findings = await self._look(owner.id, now)
         new_ids = findings.source_ids - told_today
         decision = await self._decide(findings, new_ids, recent_chat, now) if new_ids else None
+        if decision is None and may_look_for_patterns(now, nudges):
+            decision = await self._notice_pattern(owner.id, now)
         if decision is not None:
             await send(decision.message)
             await self._remember(owner.id, decision)
@@ -165,10 +188,44 @@ class CheckIn:
             return "owner is chatting"
         return None
 
-    async def _nudges_today(self, user_id: int, now: datetime) -> list[Nudge]:
-        """What Grove already brought up today, in check-ins and through triggers."""
-        day_start = datetime.combine(now.date(), time.min, tzinfo=now.tzinfo)
-        statement = select(Nudge).where(Nudge.user_id == user_id, Nudge.created_at >= day_start)
+    async def _notice_pattern(self, user_id: int, now: datetime) -> CheckInDecision | None:
+        """Once a day, look for a habit in the owner's messages; None when there is none."""
+        if self._looked_for_patterns_on == now.date():
+            return None
+        chat = await self._conversation_store.recent_chat(
+            user_id, now - PATTERN_WINDOW, MESSAGE_LIMIT
+        )
+        messages = owner_messages(chat)
+        if days_covered(messages, self._clock) < MIN_EVIDENCE_DAYS:
+            return None
+        told = [
+            nudge
+            for nudge in await self._nudges_since(user_id, now - TOLD_WINDOW)
+            if is_pattern(nudge)
+        ]
+        schedules = await self._schedule_service.active(user_id, include_paused=True)
+        scheduled = format_schedules_section(schedules, self._clock)
+        blocks = pattern_blocks(messages, told, scheduled, self._clock)
+        turns = await self._turns(PATTERN_INSTRUCTIONS, blocks, now)
+        found = await self._model_router.generate_structured(TaskType.CHAT, turns, PatternDecision)
+        # Only after the model answered, so a failed look is tried again at the next check.
+        self._looked_for_patterns_on = now.date()
+        if not found.tell_owner or not found.message:
+            return None
+        source = pattern_source(found, messages, told, self._clock)
+        if source is None or LINK.search(found.message):
+            logger.warning("pattern_refused", proven=source is not None)
+            return None
+        return CheckInDecision(tell_owner=True, source_id=source, message=found.message)
+
+    @staticmethod
+    def _day_start(now: datetime) -> datetime:
+        """Midnight at the start of the owner's day."""
+        return datetime.combine(now.date(), time.min, tzinfo=now.tzinfo)
+
+    async def _nudges_since(self, user_id: int, since: datetime) -> list[Nudge]:
+        """What Grove brought up since a time, in check-ins and through triggers."""
+        statement = select(Nudge).where(Nudge.user_id == user_id, Nudge.created_at >= since)
         async with self._session_factory() as session:
             return list((await session.scalars(statement)).all())
 
@@ -226,13 +283,7 @@ class CheckIn:
     async def _prompt(
         self, findings: Findings, new_ids: set[str], recent_chat: list[Message], now: datetime
     ) -> list[ChatTurn]:
-        """Grove's persona and the rules, then everything it found as data."""
-        profile = await self._user_file.load()
-        instructions = CHECK_IN_INSTRUCTIONS.format(
-            now=now.strftime(NOW_FORMAT),
-            about_owner=about_me_for_prompt(profile) or "",
-        )
-        identity = await load_identity(self._settings.identity_path)
+        """Everything the check found, and the chat it must fit into, as data."""
         chat_lines = [
             format_turn(ChatTurn(role=item.role, content=item.content)) for item in recent_chat
         ]
@@ -240,12 +291,21 @@ class CheckIn:
             *findings.blocks,
             format_block("ids_not_mentioned_yet", sorted(new_ids)),
             format_block("recent_chat", chat_lines),
-            # So an unasked message also sounds the way the owner likes it.
-            format_block("their_preferences", [f"- {p.key}: {p.value}" for p in profile.current]),
         ]
+        return await self._turns(CHECK_IN_INSTRUCTIONS, blocks, now)
+
+    async def _turns(self, instructions: str, blocks: list[str], now: datetime) -> list[ChatTurn]:
+        """Grove's persona and the rules, then the data and how the owner likes to be talked to."""
+        profile = await self._user_file.load()
+        identity = await load_identity(self._settings.identity_path)
+        rules = instructions.format(
+            now=now.strftime(NOW_FORMAT), about_owner=about_me_for_prompt(profile) or ""
+        )
+        likes = [f"- {preference.key}: {preference.value}" for preference in profile.current]
+        data = "\n\n".join([*blocks, format_block("their_preferences", likes)])
         return [
-            ChatTurn(role=MessageRole.SYSTEM, content=f"{identity}\n\n{instructions}"),
-            ChatTurn(role=MessageRole.USER, content="\n\n".join(blocks)),
+            ChatTurn(role=MessageRole.SYSTEM, content=f"{identity}\n\n{rules}"),
+            ChatTurn(role=MessageRole.USER, content=data),
         ]
 
     async def _remember(self, user_id: int, decision: CheckInDecision) -> None:

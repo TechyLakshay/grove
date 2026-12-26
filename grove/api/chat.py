@@ -21,6 +21,7 @@ from grove.core.database import (
     Message,
     MessageRole,
     ToolCallStatus,
+    Vote,
 )
 from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
@@ -152,15 +153,23 @@ class ApprovalRequest(BaseModel):
     can_always_allow: bool = True
 
 
-# A reply streams as text pieces, then any pictures tools made for the owner (e.g. a
-# screenshot), then any approval requests.
-ReplyPiece = str | Attachment | ApprovalRequest
+class SavedReply(BaseModel):
+    """Says which saved message the streamed text became, so the owner can vote on it."""
+
+    message_id: int
+
+
+# A reply streams as text pieces, then the message it was saved as, then any pictures tools
+# made for the owner (e.g. a screenshot), then any approval requests.
+ReplyPiece = str | SavedReply | Attachment | ApprovalRequest
 
 
 class ChatReply(BaseModel):
     """A whole reply: its text, pictures for the owner, and actions waiting for approval."""
 
     text: str
+    # The saved message, for the 👍/👎 buttons; None if nothing was saved.
+    message_id: int | None = None
     attachments: list[Attachment] = Field(default_factory=list)
     approvals: list[ApprovalRequest] = Field(default_factory=list)
 
@@ -174,6 +183,8 @@ async def collect_reply(pieces: AsyncIterator[ReplyPiece]) -> ChatReply:
             reply.approvals.append(piece)
         elif isinstance(piece, Attachment):
             reply.attachments.append(piece)
+        elif isinstance(piece, SavedReply):
+            reply.message_id = piece.message_id
         else:
             text_parts.append(piece)
     reply.text = "".join(text_parts)
@@ -403,7 +414,8 @@ class ChatService:
         async for text in resumed:
             reply_parts.append(text)
             yield text
-        await self._save_reply(approval.conversation_id, "".join(reply_parts))
+        for saved in await self._save_reply(approval.conversation_id, "".join(reply_parts)):
+            yield saved
         for attachment in self._tool_outbox.take(approval.run_id):
             yield attachment
         # The model may want another write action after this one.
@@ -436,7 +448,7 @@ class ChatService:
             yield text
         # Only a complete reply is saved; if the stream breaks, the history stays clean.
         reply = "".join(reply_parts)
-        await self._save_reply(conversation_id, reply)
+        saved_replies = await self._save_reply(conversation_id, reply)
         # history = [...earlier messages..., this message]; the extractor needs the earlier
         # ones to understand what "that series" or "both" refer to. Plain text, no time stamps.
         earlier_turns = [
@@ -446,6 +458,8 @@ class ChatService:
             self._learn_in_background(
                 conversation.user_id, user_message, reply, earlier_turns, saved_message.id
             )
+        for saved in saved_replies:
+            yield saved
         for attachment in self._tool_outbox.take(run_id):
             yield attachment
         for request in await self._request_approvals(run_id, conversation_id):
@@ -494,12 +508,19 @@ class ChatService:
         """Delete the saved state of a finished background run."""
         await self._agent_runner.forget_runs([run_id])
 
-    async def _save_reply(self, conversation_id: int, reply: str) -> None:
+    async def save_vote(self, message_id: int, vote: Vote) -> bool:
+        """Save the owner's 👍 or 👎 on a reply; False if there is no such reply."""
+        owner_id = await self.get_owner_id()
+        return await self._conversation_store.save_vote(owner_id, message_id, vote)
+
+    async def _save_reply(self, conversation_id: int, reply: str) -> list[SavedReply]:
         """Save Grove's reply; a run that paused before writing anything leaves no message."""
-        if reply:
-            await self._conversation_store.add_message(
-                conversation_id, MessageRole.ASSISTANT, reply
-            )
+        if not reply:
+            return []
+        message = await self._conversation_store.add_message(
+            conversation_id, MessageRole.ASSISTANT, reply
+        )
+        return [SavedReply(message_id=message.id)]
 
     async def _request_approvals(self, run_id: str, conversation_id: int) -> list[ApprovalRequest]:
         """Turn a paused run's pending write actions into saved approval requests."""
@@ -605,6 +626,8 @@ def reply_event(piece: ReplyPiece) -> ServerSentEvent:
     if isinstance(piece, Attachment):
         # The picture itself is only sent on Telegram for now; the API says one was made.
         return ServerSentEvent(event="attachment", data={"caption": piece.caption})
+    if isinstance(piece, SavedReply):
+        return ServerSentEvent(event="saved", data=piece.model_dump())
     return ServerSentEvent(event="token", data=piece)
 
 

@@ -6,6 +6,7 @@ describe('applyStreamEvent', () => {
     let items: ChatItem[] = addItem([], 'user', 'Reply to HR');
     items = applyStreamEvent(items, { event: 'token', data: 'Here is ' });
     items = applyStreamEvent(items, { event: 'token', data: 'a draft.' });
+    items = applyStreamEvent(items, { event: 'saved', data: { message_id: 4 } });
     items = applyStreamEvent(items, { event: 'attachment', data: { caption: 'draft.txt' } });
     items = applyStreamEvent(items, {
       event: 'approval',
@@ -14,7 +15,11 @@ describe('applyStreamEvent', () => {
     items = applyStreamEvent(items, { event: 'token', data: 'Waiting.' });
 
     expect(items.map((item) => item.kind)).toEqual(['user', 'assistant', 'approval', 'assistant']);
-    expect(items[1]).toMatchObject({ text: 'Here is a draft.', attachments: ['draft.txt'] });
+    expect(items[1]).toMatchObject({
+      text: 'Here is a draft.',
+      attachments: ['draft.txt'],
+      messageId: 4,
+    });
     expect(items[3]).toMatchObject({ text: 'Waiting.' });
   });
 
@@ -37,6 +42,7 @@ describe('scheduled runs in history', () => {
           role: 'scheduled',
           content: 'Send the best thought of the day.',
           created_at: '2026-12-18T13:01:00+05:30',
+          vote: null,
         },
       ],
       [],

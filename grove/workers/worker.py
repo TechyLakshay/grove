@@ -211,6 +211,7 @@ async def build_services(
             conversation_store,
             model_router,
             user_file,
+            grove.schedules,
         )
     return WorkerServices(
         clock=clock,

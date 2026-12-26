@@ -22,7 +22,7 @@ from grove.bots.telegram import (
     markdown_to_telegram_html,
     split_message,
 )
-from grove.core.database import Channel, Schedule, ScheduleKind, Todo
+from grove.core.database import Channel, Schedule, ScheduleKind, Todo, Vote
 from grove.memory.preferences import Preference, PreferenceProfile
 from grove.tools.registry import Attachment
 from tests.fakes import TEST_CLOCK, TEST_NOW
@@ -43,6 +43,7 @@ class FakeChatService:
         self.decisions: list[tuple[int, ...]] = []
         self.decide_error: Exception | None = None
         self.received_messages: list[str] = []
+        self.votes: list[tuple[int, Vote]] = []
         self.new_conversation_channels: list[Channel] = []
 
     async def continue_latest_conversation(self, channel: Channel) -> int:
@@ -57,7 +58,12 @@ class FakeChatService:
     async def reply(self, conversation_id: int, user_message: str) -> ChatReply:
         """Record the message and return the fixed reply."""
         self.received_messages.append(user_message)
-        return ChatReply(text=self.reply_text, approvals=self.approvals)
+        return ChatReply(text=self.reply_text, message_id=12, approvals=self.approvals)
+
+    async def save_vote(self, message_id: int, vote: Vote) -> bool:
+        """Record the vote."""
+        self.votes.append((message_id, vote))
+        return True
 
     async def get_owner_id(self) -> int:
         """Pretend the owner is user 1."""
@@ -517,6 +523,7 @@ def make_button_tap(user_id: int, data: str, with_photo: bool = False) -> Simple
         data=data,
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
+        edit_message_reply_markup=AsyncMock(),
         edit_message_caption=AsyncMock(),
         message=message,
     )
@@ -551,6 +558,35 @@ async def test_owner_tap_records_the_decision_and_continues() -> None:
         "🔐 Save a note: buy milk\n\n✅ Approved"
     )
     assert "Saved it." in tap.callback_query.message.reply_text.call_args.args[0]
+
+
+async def test_a_long_reply_has_vote_buttons_once_and_a_tap_is_saved() -> None:
+    """Only the last piece has 👍/👎; a tap saves the vote and ticks it, even when repeated."""
+    chat_service = FakeChatService(reply="word\n" * 1500)
+    update = make_update(OWNER_ID)
+    bot = make_bot(chat_service)
+    await bot.handle_message(update, None)
+    markups = [call.kwargs["reply_markup"] for call in update.message.reply_text.call_args_list]
+    [[_, down]] = markups[-1].inline_keyboard
+    tap = make_button_tap(OWNER_ID, down.callback_data)
+    await bot.handle_vote_button(tap, None)
+    tap.callback_query.edit_message_reply_markup.side_effect = BadRequest("not modified")
+    await bot.handle_vote_button(tap, None)
+
+    assert len(markups) > 1 and markups[:-1] == [None] * (len(markups) - 1)
+    assert chat_service.votes == [(12, Vote.DOWN)] * 2
+    [[up, down]] = tap.callback_query.edit_message_reply_markup.call_args.args[0].inline_keyboard
+    assert (up.text, down.text) == ("👍", "👎 ✓")
+
+
+async def test_strangers_cannot_vote() -> None:
+    """Someone else's tap saves nothing."""
+    chat_service = FakeChatService()
+    await make_bot(chat_service).handle_vote_button(
+        make_button_tap(STRANGER_ID, "vote:12:up"), None
+    )
+
+    assert chat_service.votes == []
 
 
 async def test_always_allow_tap_approves_and_says_it_will_not_ask_again() -> None:

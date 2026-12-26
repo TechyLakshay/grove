@@ -1,6 +1,7 @@
-import { AlarmClock, Paperclip } from 'lucide-react';
-import { useEffect, useRef } from 'react';
-import type { StreamEvent } from '../../api/types';
+import { AlarmClock, Paperclip, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { saveVote } from '../../api/client';
+import type { StreamEvent, Vote } from '../../api/types';
 import { Markdown } from '../../components/Markdown';
 import { Skeleton } from '../../components/ui';
 import { ApprovalCard } from '../approvals/ApprovalCard';
@@ -109,6 +110,9 @@ function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewPr
               ))}
             </div>
           )}
+          {item.messageId !== undefined && (
+            <VoteButtons messageId={item.messageId} savedVote={item.vote ?? null} />
+          )}
         </div>
       );
     case 'approval':
@@ -139,4 +143,36 @@ function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewPr
         </p>
       );
   }
+}
+
+/** 👍 and 👎 under a reply; Grove learns from them. */
+function VoteButtons({ messageId, savedVote }: { messageId: number; savedVote: Vote | null }) {
+  const [vote, setVote] = useState(savedVote);
+
+  const choose = (chosen: Vote) => {
+    setVote(chosen);
+    // Not saved: show the old vote again, so the button never claims something untrue.
+    saveVote(messageId, chosen).catch(() => setVote(vote));
+  };
+
+  return (
+    <div className="votes">
+      <button
+        type="button"
+        aria-label="Good reply"
+        aria-pressed={vote === 'up'}
+        onClick={() => choose('up')}
+      >
+        <ThumbsUp size={14} strokeWidth={2} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        aria-label="Bad reply"
+        aria-pressed={vote === 'down'}
+        onClick={() => choose('down')}
+      >
+        <ThumbsDown size={14} strokeWidth={2} aria-hidden="true" />
+      </button>
+    </div>
+  );
 }

@@ -87,11 +87,6 @@ class FakeDocsService:
         """The journal doc."""
         return FakeRequest(JOURNAL)
 
-    def create(self, body: dict[str, Any]) -> FakeRequest:
-        """Record a new doc."""
-        self.edits.append(("create", body))
-        return FakeRequest({"documentId": "doc-new"})
-
     def batchUpdate(self, documentId: str, body: dict[str, Any]) -> FakeRequest:  # noqa: N802, N803
         """Record edits to a doc."""
         self.edits.append((documentId, body))
@@ -106,6 +101,7 @@ class FakeDriveService:
         """Start with no queries or changes."""
         self.queries: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []
+        self.created: list[dict[str, Any]] = []
 
     def files(self) -> "FakeDriveService":
         """The files part of the API."""
@@ -123,6 +119,11 @@ class FakeDriveService:
     def get(self, fileId: str, fields: str) -> FakeRequest:  # noqa: N803
         """A file's name, type and whether it is in the trash."""
         return FakeRequest(FILES[fileId])
+
+    def create(self, **request: Any) -> FakeRequest:  # noqa: ANN401
+        """Record a new file."""
+        self.created.append(request)
+        return FakeRequest({"id": "doc-new"})
 
     def update(self, **request: Any) -> FakeRequest:  # noqa: ANN401
         """Record a change to a file."""
@@ -169,31 +170,44 @@ def test_a_doc_is_read_with_headings_and_table_text() -> None:
     assert content_text([]) == ""
 
 
-def test_a_new_doc_gets_its_text() -> None:
-    """Create, then insert the text at the start of the new doc."""
+def test_a_new_doc_is_made_from_its_markdown() -> None:
+    """Google converts the Markdown; a repeated title and ruler lines are dropped."""
+    drive = FakeDriveService()
+
+    result = Docs(FakeDocsService(), drive).create(
+        "Diet", "# Diet\n\n## Meals\n---\n| A |\n|---|\n| b |"
+    )
+
+    [request] = drive.created
+    assert request["body"] == {"name": "Diet", "mimeType": DOC_MIME_TYPE}
+    media = request["media_body"]
+    assert media.mimetype() == "text/markdown"
+    assert media.getbytes(0, media.size()) == b"## Meals\n| A |\n|---|\n| b |"
+    assert result.startswith("Created the doc Diet: https://docs.google.com/document/d/doc-new")
+
+
+def test_text_is_added_at_the_end_with_real_formatting() -> None:
+    """On a new line before the doc's last line break, with no Markdown symbols left."""
     docs_service = FakeDocsService()
 
-    result = Docs(docs_service, FakeDriveService()).create("Grove ideas", "Voice notes")
-
-    assert docs_service.edits == [
-        ("create", {"title": "Grove ideas"}),
-        (
-            "doc-new",
-            {"requests": [{"insertText": {"location": {"index": 1}, "text": "Voice notes"}}]},
-        ),
-    ]
-    assert result.startswith("Created the doc Grove ideas: https://docs.google.com/document/d/")
-
-
-def test_text_is_added_as_a_new_paragraph_at_the_end() -> None:
-    """Inserted just before the doc's last line break, on a new line."""
-    docs_service = FakeDocsService()
-
-    result = Docs(docs_service, FakeDriveService()).add_text(JOURNAL_ID, "journal", "\nGym done\n")
+    result = Docs(docs_service, FakeDriveService()).add_text(
+        JOURNAL_ID, "journal", "\n## Gym 💪\n---\n- **Bench** 60 kg\n1. Rest\n"
+    )
 
     [(doc_id, body)] = docs_service.edits
+    insert, normal, _no_bullets, _not_bold, *formatting = body["requests"]
     assert doc_id == JOURNAL_ID
-    assert body["requests"] == [{"insertText": {"location": {"index": 50}, "text": "\nGym done"}}]
+    assert insert == {
+        "insertText": {"location": {"index": 50}, "text": "\nGym 💪\nBench 60 kg\nRest"}
+    }
+    assert normal["updateParagraphStyle"]["range"] == {"startIndex": 51, "endIndex": 74}
+    # The emoji counts as two characters in Google Docs, so the bullet starts at 58.
+    assert [(name, part["range"]) for request in formatting for name, part in request.items()] == [
+        ("updateParagraphStyle", {"startIndex": 51, "endIndex": 58}),
+        ("createParagraphBullets", {"startIndex": 58, "endIndex": 70}),
+        ("updateTextStyle", {"startIndex": 58, "endIndex": 63}),
+        ("createParagraphBullets", {"startIndex": 70, "endIndex": 75}),
+    ]
     assert result == "Added the text to the end of Journal."
 
 
