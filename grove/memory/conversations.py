@@ -3,15 +3,18 @@
 from datetime import datetime
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.database import (
     Channel,
     Conversation,
+    Feedback,
     Message,
     MessageRole,
     Notification,
     User,
+    Vote,
 )
 from grove.memory.schedules import SCHEDULED_ACTION_PREFIX
 
@@ -89,6 +92,40 @@ class ConversationStore:
             session.add(message)
             await session.commit()
             return message
+
+    async def save_vote(self, user_id: int, message_id: int, vote: Vote) -> bool:
+        """Save the owner's vote on one of Grove's replies; False if there is no such reply."""
+        is_reply = (
+            select(Message.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Message.id == message_id,
+                Message.role == MessageRole.ASSISTANT,
+                Conversation.user_id == user_id,
+            )
+        )
+        values = {"vote": vote, "created_at": func.now()}
+        save = (
+            insert(Feedback)
+            .values(message_id=message_id, **values)
+            .on_conflict_do_update(index_elements=[Feedback.message_id], set_=values)
+        )
+        async with self._session_factory() as session:
+            if await session.scalar(is_reply) is None:
+                return False
+            await session.execute(save)
+            await session.commit()
+        return True
+
+    async def votes(self, conversation_id: int) -> dict[int, Vote]:
+        """The owner's votes in one conversation, by message ID."""
+        statement = (
+            select(Feedback.message_id, Feedback.vote)
+            .join(Message, Message.id == Feedback.message_id)
+            .where(Message.conversation_id == conversation_id)
+        )
+        async with self._session_factory() as session:
+            return {row.message_id: row.vote for row in await session.execute(statement)}
 
     async def add_notification(self, conversation_id: int, text: str) -> None:
         """Put something Grove said unasked behind the bell of the web app."""

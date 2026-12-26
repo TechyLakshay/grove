@@ -54,7 +54,13 @@ from grove.tools.registry import (
     ToolResult,
     always_asks,
 )
-from grove.tools.selection import FIND_TOOLS_NAME, LOAD_TOOLS_NAME, ToolSelector
+from grove.tools.selection import (
+    DOC_GUIDE,
+    DOC_WRITE_TOOL,
+    FIND_TOOLS_NAME,
+    LOAD_TOOLS_NAME,
+    ToolSelector,
+)
 
 logger = get_logger(__name__)
 
@@ -79,6 +85,8 @@ PROMISE_PATTERN = re.compile(
 # "I'll check in on Friday" is kept by scheduling it, not by doing something now.
 LATER_PATTERN = re.compile(r"check (?:in|back)\b", re.IGNORECASE)
 LATER_TOOLS = frozenset({"schedule_action", "set_reminder", "add_goal", "add_trigger"})
+# "Once you tell me, I'll write it" waits for the owner, so there is nothing to do yet.
+WAITING_PATTERN = re.compile(r"\b(?:once|when|after|as soon as) you\b|\btell me\b", re.IGNORECASE)
 # Only the end of a reply is checked: a promise made early and then kept is fine.
 PROMISE_TAIL_CHARACTERS = 160
 # The reminder's message ID starts with this, so it is never mistaken for the owner's request.
@@ -116,6 +124,15 @@ LANGCHAIN_MESSAGE_TYPES: dict[MessageRole, type[BaseMessage]] = {
 def add_names(current: list[str] | None, new: list[str] | None) -> list[str]:
     """Merge the single tools a step added into the run's list."""
     return sorted({*(current or []), *(new or [])})
+
+
+def with_doc_guide(messages: Sequence[AnyMessage], tools: Sequence[Tool]) -> list[AnyMessage]:
+    """The messages, with how to write a good doc added when the model can write one."""
+    first, *rest = messages
+    can_write = any(tool.name == DOC_WRITE_TOOL for tool in tools)
+    if not can_write or not isinstance(first, SystemMessage):
+        return [first, *rest]
+    return [SystemMessage(f"{first.content}\n\n{DOC_GUIDE}"), *rest]
 
 
 def add_groups(current: list[str] | None, new: list[str] | None) -> list[str] | None:
@@ -290,7 +307,8 @@ def count_messages(messages: Sequence[AnyMessage], message_type: type[BaseMessag
 
 def ends_with_a_promise(text: str) -> bool:
     """Whether a reply ends by announcing an action ("Let me check the file.")."""
-    return PROMISE_PATTERN.search(text.strip()[-PROMISE_TAIL_CHARACTERS:]) is not None
+    tail = text.strip()[-PROMISE_TAIL_CHARACTERS:]
+    return PROMISE_PATTERN.search(tail) is not None and WAITING_PATTERN.search(tail) is None
 
 
 def next_step(state: AgentState) -> str:
@@ -526,7 +544,8 @@ class AgentRunner:
         """Ask the model for its next move: an answer, or tools to call."""
         started = time.perf_counter()
         tools = self._selector.tools_for(state.get("tool_groups"), state.get("tool_names", []))
-        reply = await self._model_with(tools).ainvoke(state["messages"])
+        messages = with_doc_guide(state["messages"], tools)
+        reply = await self._model_with(tools).ainvoke(messages)
         # Token counts are logged now, so cost tracking can later be added from them.
         usage = reply.usage_metadata or {}
         logger.info(

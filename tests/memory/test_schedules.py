@@ -175,6 +175,22 @@ async def test_morning_brief_is_created_once_and_never_revived(
     assert await schedules.active(owner_id) == []
 
 
+async def test_evening_wrapup_is_a_daily_schedule_created_once(
+    schedules: ScheduleService, owner_id: int
+) -> None:
+    """The wrap-up sits next to the brief, daily at its hour, and is only added once."""
+    await schedules.ensure_brief(owner_id, hour=8)
+    await schedules.ensure_wrapup(owner_id, hour=21)
+    await schedules.ensure_wrapup(owner_id, hour=21)
+
+    kinds = {schedule.kind: schedule for schedule in await schedules.active(owner_id)}
+
+    assert set(kinds) == {ScheduleKind.BRIEF, ScheduleKind.WRAPUP}
+    wrapup = kinds[ScheduleKind.WRAPUP]
+    assert (wrapup.title, wrapup.repeat) == ("Evening wrap-up", "daily")
+    assert schedules.clock.local(wrapup.next_run_at).hour == 21
+
+
 async def test_a_paused_schedule_does_not_fire_and_skips_what_it_missed(
     database_session_factory: async_sessionmaker[AsyncSession],
     schedules: ScheduleService,

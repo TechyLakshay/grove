@@ -87,6 +87,7 @@ PROTECTED_ROUTES = [
     ("PUT", "/api/profile"),
     ("GET", "/api/connectors"),
     ("GET", "/api/health"),
+    ("PUT", "/api/messages/1/vote"),
     ("POST", "/api/logout"),
     ("POST", "/api/logout-all"),
 ]
@@ -324,6 +325,28 @@ async def test_chatting_on_the_web_streams_and_lists_the_conversation(
     assert listed[0]["title"] == "hello from the web"
     assert [message["role"] for message in messages] == ["user", "assistant"]
     assert (await web_client.get("/api/conversations/999999/messages")).status_code == 404
+
+
+async def test_a_reply_can_be_voted_on_and_the_vote_changed(web_client: httpx.AsyncClient) -> None:
+    """The stream names the saved reply; the last vote counts, and only replies take votes."""
+    await sign_in(web_client)
+    answer = await web_client.post("/api/chat", json={"message": "hello"}, headers=SAME_SITE)
+    events = dict(stream_events(answer.text))
+    reply_id = events["saved"]["message_id"]
+    path = f"/api/conversations/{events['done']['conversation_id']}/messages"
+
+    for vote in ("up", "down"):
+        saved = await web_client.put(
+            f"/api/messages/{reply_id}/vote", json={"vote": vote}, headers=SAME_SITE
+        )
+        assert saved.status_code == 204
+    question, reply = (await web_client.get(path)).json()
+    on_question = await web_client.put(
+        f"/api/messages/{question['id']}/vote", json={"vote": "up"}, headers=SAME_SITE
+    )
+
+    assert (reply["id"], reply["vote"], question["vote"]) == (reply_id, "down", None)
+    assert on_question.status_code == 404
 
 
 async def test_chats_can_be_deleted_one_by_one_or_all_at_once(

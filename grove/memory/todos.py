@@ -7,7 +7,7 @@ reminders are schedules (see schedules.py).
 
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.config import Clock
@@ -146,7 +146,7 @@ class TodoService:
             update(Todo)
             # Only open to-dos can be closed, so one is never "done" twice.
             .where(Todo.id == todo_id, Todo.user_id == user_id, Todo.status == TodoStatus.OPEN)
-            .values(status=status, closed_at=func.now())
+            .values(status=status, closed_at=self.clock.now())
             .returning(Todo)
         )
         cancel_reminders = (

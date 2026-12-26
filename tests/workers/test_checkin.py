@@ -14,6 +14,7 @@ from grove.core.config import Clock
 from grove.core.database import Channel, Message, MessageRole, Nudge, ToolAccess
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
+from grove.memory.schedules import ScheduleService
 from grove.memory.todos import TodoService
 from grove.models import router as router_module
 from grove.models.config import ModelChoice, ModelsConfig, TaskType
@@ -65,6 +66,7 @@ class CheckInSetup:
         self.clock = Clock(TEST_TIMEZONE, fixed_now=FRIDAY_3PM)
         self.store = ConversationStore(session_factory)
         self.todos = TodoService(session_factory, self.clock)
+        self.schedules = ScheduleService(session_factory, self.clock)
         chat = ModelChoice(provider="groq", model="fake-chat")
         models = {task: chat for task in TaskType if task != TaskType.EMBEDDING}
         models[TaskType.EMBEDDING] = ModelChoice(provider="openai", model="fake-embedding")
@@ -77,6 +79,7 @@ class CheckInSetup:
             self.store,
             ModelRouter(ModelsConfig(tasks=models), build_default_registry(), FAKE_ENVIRONMENT),
             UserFile(folder),
+            self.schedules,
         )
 
     def _registry(self) -> ToolRegistry:
@@ -120,8 +123,8 @@ class CheckInSetup:
         """Check once."""
         await self.check_in.run(self.send)
 
-    async def owner_wrote(self, text: str, at: datetime) -> None:
-        """Add a chat message from the owner at a given time."""
+    async def owner_wrote(self, text: str, at: datetime) -> int:
+        """Add a chat message from the owner at a given time, and return its number."""
         owner = await self.store.get_or_create_owner()
         chat = await self.store.start_conversation(owner.id, Channel.WEB)
         message = await self.store.add_message(chat.id, MessageRole.USER, text)
@@ -130,6 +133,14 @@ class CheckInSetup:
                 update(Message).where(Message.id == message.id).values(created_at=at)
             )
             await session.commit()
+        return message.id
+
+    async def asked_for_weather_on(self, days_ago: list[int]) -> list[int]:
+        """The owner asked for the weather on these mornings; returns the message numbers."""
+        return [
+            await self.owner_wrote("weather today?", FRIDAY_3PM - timedelta(days=days, hours=7))
+            for days in days_ago
+        ]
 
 
 async def test_something_that_matters_is_told_once_a_day(
@@ -275,3 +286,67 @@ async def test_the_model_sees_due_to_dos_and_the_mood_of_the_chat(
 def test_quiet_hours_may_run_past_midnight(hour: int, start: int, end: int, quiet: bool) -> None:
     """22 to 8 covers the night; the same start and end means no quiet hours."""
     assert is_quiet_hour(hour, start, end) == quiet
+
+
+WEATHER_REMARK = "You've asked for the weather three mornings now. Want me to send it at 8?"
+
+
+def habit(evidence: list[int], message: str = WEATHER_REMARK) -> AIMessage:
+    """The model's answer: this habit, shown by these messages."""
+    answer = {"tell_owner": True, "evidence": evidence, "message": message}
+    return AIMessage(content=json.dumps(answer))
+
+
+async def test_a_habit_is_asked_about_once_and_not_again_from_the_same_messages(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only from 5 PM, once a day; the next day the same three messages prove nothing new."""
+    setup = CheckInSetup(database_session_factory, tmp_path, monkeypatch, [])
+    setup.emails = "No emails."
+    evidence = await setup.asked_for_weather_on([3, 2, 1])
+    setup.model.replies = [habit(evidence), habit(evidence)]
+
+    await setup.run()
+    assert setup.model.calls == []
+    for later in (timedelta(hours=2), timedelta(hours=3), timedelta(days=1, hours=2)):
+        setup.move_clock(FRIDAY_3PM + later)
+        await setup.run()
+
+    assert setup.sent == [WEATHER_REMARK]
+    assert len(setup.model.calls) == 2
+    next_day_prompt = setup.model.calls[1][-1].content
+    assert f"<already_told>\n- {WEATHER_REMARK}" in next_day_prompt
+    assert f"{evidence[0]} | Tue 10 Nov 08:00 | weather today?" in next_day_prompt
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "made_up", "message"),
+    [
+        ([3, 2, 1], [9991, 9992, 9993], WEATHER_REMARK),
+        ([2, 1, 1, 1, 0], [], WEATHER_REMARK),
+        ([3, 2, 1], [], "See https://example.com"),
+    ],
+)
+async def test_a_habit_the_messages_do_not_show_is_never_mentioned(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    days_ago: list[int],
+    made_up: list[int],
+    message: str,
+) -> None:
+    """Made-up messages, too few different days, or a link: Grove stays silent."""
+    setup = CheckInSetup(database_session_factory, tmp_path, monkeypatch, [])
+    setup.emails = "No emails."
+    evidence = await setup.asked_for_weather_on(days_ago)
+    # The last case above leaves out today's message, so only two days are shown.
+    shown = made_up or evidence[: 3 if len(days_ago) == 3 else 4]
+    setup.model.replies = [habit(shown, message)]
+    setup.move_clock(FRIDAY_3PM + timedelta(hours=2))
+
+    await setup.run()
+
+    assert setup.sent == []
+    assert len(setup.model.calls) == 1

@@ -205,6 +205,31 @@
   }
 }
 
+.votes {
+  display: flex;
+  gap: 2px;
+  margin: 6px 0 -4px -6px;
+}
+
+.votes button {
+  display: flex;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.votes button:hover,
+.votes button[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+.votes button[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
 .attachments {
   display: flex;
   flex-wrap: wrap;

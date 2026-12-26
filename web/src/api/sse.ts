@@ -5,7 +5,14 @@ import type { StreamEvent } from './types';
 /** One event as it appears on the wire, before its data is parsed. */
 export type RawEvent = { event: string; data: string };
 
-const STREAM_EVENT_NAMES = new Set(['conversation', 'token', 'attachment', 'approval', 'done']);
+const STREAM_EVENT_NAMES = new Set([
+  'conversation',
+  'token',
+  'attachment',
+  'saved',
+  'approval',
+  'done',
+]);
 
 /** Turns pieces of text into whole events; keeps an unfinished event until the rest arrives. */
 export class SseParser {

@@ -154,6 +154,25 @@ class Message(Base):
     created_at: Mapped[CreatedAt]
 
 
+class Vote(StrEnum):
+    """What the owner thought of one of Grove's replies."""
+
+    UP = "up"
+    DOWN = "down"
+
+
+class Feedback(Base):
+    """The owner's 👍 or 👎 on a reply; one per message, a new vote replaces the old one."""
+
+    __tablename__ = "feedback"
+
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    vote: Mapped[Vote] = mapped_column(enum_column(Vote))
+    created_at: Mapped[CreatedAt]
+
+
 class Memory(Base):
     """Something Grove learned about its owner, stored with an embedding for search."""
 
@@ -227,6 +246,8 @@ class ScheduleKind(StrEnum):
     ACTION = "action"
     # The morning brief: what is due today.
     BRIEF = "brief"
+    # The evening wrap-up: what got done, what slips to tomorrow, one question.
+    WRAPUP = "wrapup"
     # A standing goal Grove works on again and again; it speaks up only when there is news.
     GOAL = "goal"
     # "Tell me when X happens" in an app: no clock time, the worker watches for changes.

@@ -28,7 +28,7 @@ from telegram.ext import (
 
 from grove.agent.approvals import ApprovalNotPendingError
 from grove.api.chat import ApprovalRequest, ChatReply, ChatService
-from grove.core.database import Channel, Memory, ScheduleKind
+from grove.core.database import Channel, Memory, ScheduleKind, Vote
 from grove.core.logging import get_logger
 from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
 from grove.memory.schedules import ScheduleService, format_schedule
@@ -65,6 +65,7 @@ REMINDER_KINDS = {ScheduleKind.REMINDER}
 JOB_KINDS = {
     ScheduleKind.ACTION,
     ScheduleKind.BRIEF,
+    ScheduleKind.WRAPUP,
     ScheduleKind.GOAL,
     ScheduleKind.TRIGGER,
 }
@@ -119,6 +120,12 @@ DECISION_LABELS = {
     ALWAYS_ANSWER: ALWAYS_LABEL,
     REJECT_ANSWER: REJECTED_LABEL,
 }
+# Vote buttons look like "vote:12:up" (12 is the message in Grove's own database).
+VOTE_BUTTON_PREFIX = "vote"
+VOTE_BUTTON_PATTERN = rf"^{VOTE_BUTTON_PREFIX}:\d+:({Vote.UP}|{Vote.DOWN})$"
+VOTE_LABELS = {Vote.UP: "👍", Vote.DOWN: "👎"}
+VOTE_SAVED_REPLY = "Thanks, noted."
+VOTE_NOT_SAVED_REPLY = "That reply was deleted."
 DECIDED_TEMPLATE = "🔐 {summary}\n\n{outcome}"
 
 
@@ -181,6 +188,32 @@ def approval_buttons(request: ApprovalRequest) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+def vote_buttons(message_id: int | None, chosen: Vote | None = None) -> InlineKeyboardMarkup | None:
+    """👍 and 👎 for a saved reply, with a tick on the chosen one."""
+    if message_id is None:
+        return None
+    buttons = [
+        InlineKeyboardButton(
+            f"{label} ✓" if vote == chosen else label,
+            callback_data=f"{VOTE_BUTTON_PREFIX}:{message_id}:{vote}",
+        )
+        for vote, label in VOTE_LABELS.items()
+    ]
+    return InlineKeyboardMarkup([buttons])
+
+
+def pieces_with_buttons(
+    reply: ChatReply, empty_text: str = ""
+) -> list[tuple[str, InlineKeyboardMarkup | None]]:
+    """The reply's text in pieces Telegram accepts; the last one carries the vote buttons."""
+    pieces = split_message(reply.text or empty_text, TELEGRAM_PIECE_LENGTH)
+    last = len(pieces) - 1
+    return [
+        (piece, vote_buttons(reply.message_id) if index == last else None)
+        for index, piece in enumerate(pieces)
+    ]
+
+
 class TelegramNotifier:
     """Sends the owner a message Grove starts itself (reminders, morning brief).
 
@@ -213,8 +246,8 @@ class TelegramNotifier:
         the run from its saved checkpoint.
         """
         async with self._bot:
-            for piece in split_message(reply.text, TELEGRAM_PIECE_LENGTH):
-                await self._send_piece(piece)
+            for piece, buttons in pieces_with_buttons(reply):
+                await self._send_piece(piece, buttons)
             for attachment in reply.attachments:
                 await self._bot.send_photo(
                     self._owner_id, attachment.image, caption=attachment.caption
@@ -233,15 +266,18 @@ class TelegramNotifier:
             self._owner_id, request.preview, caption=prompt, reply_markup=buttons
         )
 
-    async def _send_piece(self, piece: str) -> None:
+    async def _send_piece(self, piece: str, buttons: InlineKeyboardMarkup | None = None) -> None:
         """Send one piece, as formatted HTML if Telegram accepts it."""
         try:
             await self._bot.send_message(
-                self._owner_id, markdown_to_telegram_html(piece), parse_mode=ParseMode.HTML
+                self._owner_id,
+                markdown_to_telegram_html(piece),
+                parse_mode=ParseMode.HTML,
+                reply_markup=buttons,
             )
         except BadRequest:
             logger.warning("telegram_formatting_rejected")
-            await self._bot.send_message(self._owner_id, piece)
+            await self._bot.send_message(self._owner_id, piece, reply_markup=buttons)
 
 
 class TelegramBot:
@@ -281,6 +317,9 @@ class TelegramBot:
         self._application.add_handler(MessageHandler(text_messages, self.handle_message))
         self._application.add_handler(
             CallbackQueryHandler(self.handle_approval_button, pattern=APPROVAL_BUTTON_PATTERN)
+        )
+        self._application.add_handler(
+            CallbackQueryHandler(self.handle_vote_button, pattern=VOTE_BUTTON_PATTERN)
         )
         self._application.add_error_handler(self.handle_error)
 
@@ -484,6 +523,25 @@ class TelegramBot:
         await query.message.chat.send_action(ChatAction.TYPING)
         await self._send_reply(query.message, await self._chat_service.continue_after(approval))
 
+    async def handle_vote_button(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """Save the owner's 👍 or 👎 on a reply and tick the button."""
+        query = update.callback_query
+        if query.from_user.id != self._owner_id:
+            logger.warning("telegram_vote_from_stranger", user_id=query.from_user.id)
+            await query.answer(PRIVATE_BOT_REPLY)
+            return
+        _, message_id, answer = query.data.split(":")
+        vote = Vote(answer)
+        saved = await self._chat_service.save_vote(int(message_id), vote)
+        await query.answer(VOTE_SAVED_REPLY if saved else VOTE_NOT_SAVED_REPLY)
+        if not saved:
+            return
+        try:
+            await query.edit_message_reply_markup(vote_buttons(int(message_id), vote))
+        except BadRequest:
+            # The same button was tapped twice: Telegram refuses an edit that changes nothing.
+            logger.info("telegram_vote_unchanged")
+
     async def _replace_prompt(self, query: CallbackQuery, text: str) -> None:
         """Replace an approval prompt's words (and drop its buttons); photos have a caption."""
         if query.message.photo:
@@ -494,8 +552,8 @@ class TelegramBot:
     async def _send_reply(self, message: Message, reply: ChatReply) -> None:
         """Send Grove's text, then one Approve/Reject prompt per action it wants to take."""
         if reply.text or not (reply.approvals or reply.attachments):
-            for piece in split_message(reply.text, TELEGRAM_PIECE_LENGTH) or [EMPTY_REPLY]:
-                await self._send_formatted(message, piece)
+            for piece, buttons in pieces_with_buttons(reply, EMPTY_REPLY):
+                await self._send_formatted(message, piece, buttons)
         for attachment in reply.attachments:
             await message.reply_photo(attachment.image, caption=attachment.caption)
         for request in reply.approvals:
@@ -511,14 +569,18 @@ class TelegramBot:
         # The screenshot shows exactly what will be clicked or typed into, marked in red.
         await message.reply_photo(request.preview, caption=prompt, reply_markup=buttons)
 
-    async def _send_formatted(self, message: Message, text: str) -> None:
+    async def _send_formatted(
+        self, message: Message, text: str, buttons: InlineKeyboardMarkup | None
+    ) -> None:
         """Send text with bold, code, and bullets shown properly; plain text if that fails."""
         try:
-            await message.reply_text(markdown_to_telegram_html(text), parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                markdown_to_telegram_html(text), parse_mode=ParseMode.HTML, reply_markup=buttons
+            )
         except BadRequest:
             # Telegram rejects badly nested formatting; the words matter more than the bold.
             logger.warning("telegram_formatting_rejected")
-            await message.reply_text(text)
+            await message.reply_text(text, reply_markup=buttons)
 
     async def handle_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Log any error from a handler and tell the owner something went wrong."""

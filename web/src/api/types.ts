@@ -34,12 +34,15 @@ export type Conversation = {
   updated_at: string;
 };
 
+export type Vote = 'up' | 'down';
+
 export type ChatMessage = {
   id: number;
   // 'scheduled': a job the owner set up earlier that Grove ran (content = its instruction).
   role: 'user' | 'assistant' | 'scheduled';
   content: string; // plain text / Markdown from the model: render without raw HTML
   created_at: string;
+  vote: Vote | null; // the owner's 👍 or 👎 on it
 };
 
 export type ApprovalItem = {
@@ -75,7 +78,7 @@ export type Todo = {
 
 export type ScheduleItem = {
   id: number;
-  kind: 'reminder' | 'action' | 'brief' | 'goal' | 'trigger';
+  kind: 'reminder' | 'action' | 'brief' | 'wrapup' | 'goal' | 'trigger';
   title: string;
   when_text: string; // as the owner said it, e.g. "every day at 8"
   repeat: string | null;
@@ -152,6 +155,7 @@ export type StreamEvent =
   | { event: 'conversation'; data: { conversation_id: number } }
   | { event: 'token'; data: string }
   | { event: 'attachment'; data: { caption: string } }
+  | { event: 'saved'; data: { message_id: number } }
   | { event: 'approval'; data: { approval_id: number; summary: string; can_always_allow: boolean } }
   | { event: 'done'; data: { conversation_id: number } };
 

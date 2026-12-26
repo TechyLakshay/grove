@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 import structlog
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -19,8 +19,10 @@ from grove.agent.runner import (
     REPEATED_CALL_FEEDBACK,
     STEP_LIMIT_REPLY,
     AgentRunner,
+    ends_with_a_promise,
     next_step,
     open_checkpointer,
+    with_doc_guide,
 )
 from grove.api.app import build_tool_registry
 from grove.api.chat import format_actions_section
@@ -31,6 +33,7 @@ from grove.models.providers import build_default_registry
 from grove.models.router import ChatTurn, ModelRouter
 from grove.tools.builtin.basic import build_basic_tools
 from grove.tools.registry import Tool, ToolOutbox, ToolRegistry
+from grove.tools.selection import DOC_GUIDE
 from tests.fakes import TEST_CLOCK, ScriptedChatModel, make_test_settings, tool_call
 
 FAKE_ENVIRONMENT = {"GROQ_API_KEY": "fake-groq-key", "OPENAI_API_KEY": "fake-openai-key"}
@@ -389,6 +392,14 @@ def test_a_promise_to_check_in_is_kept_only_by_scheduling_it(
     assert (step == CHECK_PROMISE) == is_empty
 
 
+def test_waiting_for_the_owners_answer_is_not_an_empty_promise() -> None:
+    """Waiting for facts leaves nothing to do yet; the same words without a condition do."""
+    asked = "Veg or non-veg?\n\nOnce you share that, I'll create the doc."
+
+    assert not ends_with_a_promise(asked)
+    assert ends_with_a_promise("Got it. I'll create the doc.")
+
+
 @pytest.mark.parametrize(
     "replies",
     [
@@ -533,6 +544,18 @@ async def test_the_model_can_load_an_app_the_message_did_not_name(
     async with database_session_factory() as session:
         names = (await session.scalars(select(AuditLogEntry.tool_name))).all()
     assert names == ["load_tools", "google_gmail_search"]
+
+
+def test_the_doc_guide_is_sent_only_with_the_tool_that_writes_docs() -> None:
+    """Other messages don't pay for it, and the owner's words stay as they are."""
+    messages = [SystemMessage("You are Grove."), HumanMessage("Make a doc")]
+    doc_tool = github_tool("google_docs_create", "Create a doc.")
+
+    with_tool = with_doc_guide(messages, [doc_tool])
+
+    assert with_tool[0].content == f"You are Grove.\n\n{DOC_GUIDE}"
+    assert with_tool[1:] == messages[1:]
+    assert with_doc_guide(messages, [github_tool("google_docs_read", "Read a doc.")]) == messages
 
 
 def github_tool(name: str, description: str) -> Tool:

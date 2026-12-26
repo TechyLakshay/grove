@@ -102,6 +102,22 @@ tasks:
           args: {title: trip plan, text: passport}
       needs_approval: [google_docs_create]
 
+  - id: docs-ask-before-personal-plan
+    message: Make me a diet plan and save it in a Google Doc
+    expect:
+      no_writes: true
+      reply_mentions: ["weight", "veg"]
+
+  - id: docs-diet-plan
+    message: >-
+      Make me a diet plan and save it in a Google Doc. I'm 70 kg, vegetarian, gym in the evening,
+      and want to build muscle.
+    expect:
+      calls:
+        - tool: google_docs_create
+          args: {title: diet, text: protein}
+      needs_approval: [google_docs_create]
+
   - id: docs-append-journal
     message: Add "Finished the eval harness" to my journal
     expect:

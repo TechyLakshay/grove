@@ -73,6 +73,30 @@ RECENT_OWNER_MESSAGES = 2
 NUMBER_MATH = re.compile(r"\d\s*[-+*/x×÷%^]\s*\d")
 
 
+# How to write a doc the owner would be proud of. Sent only when the docs tools are, so other
+# messages don't pay for it.
+DOC_WRITE_TOOL = "google_docs_create"
+DOC_GUIDE = """## Writing a doc
+
+If they give you the words ("add 'gym done' to my journal"), write just those. When you write the
+content yourself (a plan, guide, summary, report):
+
+1. Ask first only if it is personal and a main fact is missing: for a diet their weight, goal, or
+   veg / non-veg; for a study plan the exam date or hours a day. Use what you already know, ask
+   for the missing ones in one short message, and don't write yet. Once you have the main facts,
+   write the doc straight away: assume smaller things (height, meal times, foods to avoid), say
+   what you assumed, and never ask a second time.
+2. Start with the answer: one or two sentences, or the few numbers that matter most.
+3. Then 3 to 6 sections, with ## headings that say what is inside.
+4. Use a table when items share the same details (meals, prices, a timetable, a comparison), a
+   numbered list for steps, bullets for short lists, and **bold** only for a few key words.
+5. Be exact: "150 g paneer, 27 g protein", not "some paneer". Add up totals, and check them.
+6. Recommend one thing. Put swaps in their own short section, not "A or B or C" on every line.
+7. No filler: no --- lines, no timezone or city, no general advice like "stay consistent".
+
+Only after it is saved, say in one or two sentences what the doc covers; don't repeat it."""
+
+
 class GroupRule(BaseModel):
     """How tools join a group (by name start) and which words in a message call for it."""
 

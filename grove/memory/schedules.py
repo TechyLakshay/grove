@@ -49,6 +49,7 @@ ACTIVE_SCHEDULE_LIMIT = 30
 # How a due scheduled action is put to the agent; the web app shows such messages as a label.
 SCHEDULED_ACTION_PREFIX = "[Scheduled action, set up by me earlier, due now] "
 BRIEF_TITLE = "Morning brief"
+WRAPUP_TITLE = "Evening wrap-up"
 SCHEDULES_INTRO = (
     "Reminders and jobs that will fire at a set time (🔁 = repeating). To change one, use "
     "move_schedule or cancel_schedule with its number."
@@ -57,6 +58,7 @@ KIND_LABELS = {
     ScheduleKind.REMINDER: "reminder",
     ScheduleKind.ACTION: "you do",
     ScheduleKind.BRIEF: "morning brief",
+    ScheduleKind.WRAPUP: "evening wrap-up",
     ScheduleKind.GOAL: "goal you work on",
     ScheduleKind.TRIGGER: "trigger, fires when it happens",
 }
@@ -515,9 +517,15 @@ class ScheduleService:
 
     async def ensure_brief(self, user_id: int, hour: int) -> None:
         """Create the daily morning brief once; a cancelled one is never brought back."""
-        exists = select(Schedule.id).where(
-            Schedule.user_id == user_id, Schedule.kind == ScheduleKind.BRIEF
-        )
+        await self.ensure_daily(user_id, ScheduleKind.BRIEF, BRIEF_TITLE, hour)
+
+    async def ensure_wrapup(self, user_id: int, hour: int) -> None:
+        """Create the daily evening wrap-up once; a cancelled one is never brought back."""
+        await self.ensure_daily(user_id, ScheduleKind.WRAPUP, WRAPUP_TITLE, hour)
+
+    async def ensure_daily(self, user_id: int, kind: ScheduleKind, title: str, hour: int) -> None:
+        """Create a daily schedule of this kind once; after that the owner manages it."""
+        exists = select(Schedule.id).where(Schedule.user_id == user_id, Schedule.kind == kind)
         async with self._session_factory() as session:
             if (await session.scalars(exists)).first() is not None:
                 return
@@ -527,8 +535,8 @@ class ScheduleService:
             session.add(
                 Schedule(
                     user_id=user_id,
-                    kind=ScheduleKind.BRIEF,
-                    title=BRIEF_TITLE,
+                    kind=kind,
+                    title=title,
                     when_text=f"every day at {hour}:00",
                     repeat=DAILY,
                     next_run_at=first_occurrence(DAILY, candidate, now),

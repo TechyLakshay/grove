@@ -335,6 +335,39 @@ async def test_morning_brief_lists_to_dos_and_today(
     assert notifier.sent == [brief]
 
 
+async def test_evening_wrapup_says_what_got_done_and_what_slipped(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wrap-up's prompt has today's done to-dos, the open ones and tomorrow; it is sent."""
+    wrapup = "Nice work on the bank call, Sir. The mirrors moved to Saturday. Gym first tomorrow?"
+    friday_9pm = datetime(2026, 11, 13, 21, tzinfo=TEST_TIMEZONE)
+    owner = await ConversationStore(database_session_factory).get_or_create_owner()
+    todos = TodoService(database_session_factory, Clock(TEST_TIMEZONE, fixed_now=TEST_NOW))
+    await todos.add(owner.id, "Buy dome mirrors", "Saturday")
+    done_today = await todos.add(owner.id, "Call the bank", None)
+    friday_10am = Clock(TEST_TIMEZONE, fixed_now=datetime(2026, 11, 13, 10, tzinfo=TEST_TIMEZONE))
+    await TodoService(database_session_factory, friday_10am).complete(owner.id, done_today.id)
+    await ScheduleService(
+        database_session_factory, Clock(TEST_TIMEZONE, fixed_now=TEST_NOW)
+    ).ensure_wrapup(owner.id, hour=21)
+    services, notifier = make_services(
+        database_session_factory, tmp_path, monkeypatch, [AIMessage(content=wrapup)], friday_9pm
+    )
+    model = router_module.init_chat_model()
+
+    await run_due_schedules({SERVICES_KEY: services})
+
+    prompt = model.calls[0][0].content
+    done_part, open_part = prompt.split("Still open")
+    assert "- Call the bank" in done_part.split("Done today:")[1]
+    assert "Buy dome mirrors (due: Saturday = Sat 14 Nov)" in open_part
+    assert "Call the bank" not in open_part
+    assert "Calendar tomorrow:\n(calendar not connected)" in prompt
+    assert notifier.sent == [wrapup]
+
+
 async def test_morning_brief_includes_today_on_the_calendar(
     database_session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,

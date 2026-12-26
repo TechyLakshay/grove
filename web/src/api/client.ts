@@ -20,6 +20,7 @@ import {
   type StreamEvent,
   type Today,
   type Todo,
+  type Vote,
 } from './types';
 
 const UNAUTHORIZED = 401;
@@ -155,6 +156,10 @@ export const deleteAllConversations = () =>
   sendJson<{ deleted: number }>('DELETE', '/api/conversations');
 export const getMessages = (conversationId: number, signal?: AbortSignal) =>
   getJson<ChatMessage[]>(`/api/conversations/${conversationId}/messages`, signal);
+
+/** Saves the owner's 👍 or 👎 on one of Grove's replies. */
+export const saveVote = (messageId: number, vote: Vote) =>
+  sendEmpty('PUT', `/api/messages/${messageId}/vote`, { vote });
 
 /**
  * Sends a chat message and streams Grove's reply into onEvent.

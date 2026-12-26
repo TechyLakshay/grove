@@ -57,7 +57,7 @@ from grove.api.web_views import (
     todo_view,
 )
 from grove.core.config import Clock
-from grove.core.database import Approval, Channel, ToolAccess
+from grove.core.database import Approval, Channel, ToolAccess, Vote
 from grove.core.health import HealthChecker
 from grove.core.logging import get_logger
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
@@ -120,6 +120,12 @@ class TodoRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=MAX_TODO_TITLE_LENGTH)
     due_text: str | None = Field(default=None, max_length=100)
+
+
+class VoteRequest(BaseModel):
+    """The owner's 👍 or 👎."""
+
+    vote: Vote
 
 
 class ProfileRequest(BaseModel):
@@ -283,7 +289,15 @@ async def conversation_messages(conversation_id: int, services: Services) -> lis
     if conversation.user_id != owner_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, CONVERSATION_NOT_FOUND)
     messages = await services.conversations.recent_messages(conversation_id, MESSAGE_PAGE_LIMIT)
-    return [message_view(message) for message in messages]
+    votes = await services.conversations.votes(conversation_id)
+    return [message_view(message, votes.get(message.id)) for message in messages]
+
+
+@router.put("/messages/{message_id}/vote", status_code=status.HTTP_204_NO_CONTENT)
+async def vote_on_message(message_id: int, request: VoteRequest, services: Services) -> None:
+    """Save the owner's 👍 or 👎 on one of Grove's replies."""
+    if not await services.chat.save_vote(message_id, request.vote):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No reply with that number.")
 
 
 async def web_conversation_id(chat_request: ChatRequest, services: Services) -> int:
@@ -300,7 +314,10 @@ async def chat(
     conversation_id: Annotated[int, Depends(web_conversation_id)],
     services: Services,
 ) -> AsyncIterable[ServerSentEvent]:
-    """Stream Grove's reply: `conversation`, `token`s, `attachment`s, `approval`s, `done`."""
+    """Stream Grove's reply.
+
+    Events: `conversation`, `token`s, `saved`, `attachment`s, `approval`s, `done`.
+    """
     yield ServerSentEvent(event="conversation", data={"conversation_id": conversation_id})
     pieces = services.chat.stream_reply(
         conversation_id, chat_request.message, chat_request.auto_approve
