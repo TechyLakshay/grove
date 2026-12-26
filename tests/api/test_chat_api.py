@@ -19,7 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from grove.agent.approvals import ApprovalStore
 from grove.agent.runner import AgentRunner
 from grove.api.app import build_tool_registry, create_app
-from grove.api.chat import ChatService, IdentityFileError, build_chat_turns, load_identity
+from grove.api.chat import (
+    ChatService,
+    IdentityFileError,
+    away_section,
+    build_chat_turns,
+    load_identity,
+)
 from grove.core.database import Channel, MessageRole
 from grove.core.health import HealthChecker, WorkerHeartbeat
 from grove.memory.conversations import ConversationStore
@@ -343,6 +349,13 @@ def test_owner_messages_show_when_they_were_sent() -> None:
         "hello",
         "[sent 21:00] what time is it?",
     ]
+
+
+def test_only_a_long_time_away_is_mentioned() -> None:
+    """Yesterday is normal; five days is worth a warm word; the first message ever is neither."""
+    assert away_section(None, TEST_NOW) is None
+    assert away_section(TEST_NOW - timedelta(days=1), TEST_NOW) is None
+    assert "5 days ago" in (away_section(TEST_NOW - timedelta(days=5), TEST_NOW) or "")
 
 
 async def test_identity_edits_apply_without_restart(tmp_path: Path) -> None:

@@ -209,6 +209,11 @@ def format_schedules_section(schedules: list[Schedule], clock: Clock) -> str | N
     return "\n".join(lines)
 
 
+def same_text(first: str, second: str) -> bool:
+    """Whether two texts are the same apart from capitals and the end punctuation."""
+    return first.casefold().rstrip(" .!") == second.casefold().rstrip(" .!")
+
+
 class ScheduleService:
     """Adds, lists, changes, and fires the owner's schedules."""
 
@@ -235,6 +240,21 @@ class ScheduleService:
         """
         next_run_at, rule = first_run(when_text, repeat, self.clock.now())
         async with self._session_factory() as session:
+            # The model sometimes repeats a call; the owner must not be told the same thing twice.
+            at_that_time = await session.scalars(
+                select(Schedule).where(
+                    Schedule.user_id == user_id,
+                    Schedule.kind == kind,
+                    Schedule.status == ScheduleStatus.ACTIVE,
+                    Schedule.next_run_at == next_run_at,
+                )
+            )
+            for existing in at_that_time:
+                is_same_task = same_text(
+                    existing.instruction or existing.title, instruction or title
+                )
+                if is_same_task and existing.repeat == rule and existing.todo_id == todo_id:
+                    return existing
             schedule = Schedule(
                 user_id=user_id,
                 kind=kind,

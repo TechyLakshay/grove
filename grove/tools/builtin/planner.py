@@ -74,7 +74,7 @@ SCHEDULE_ACTION_DESCRIPTION = (
     "Schedule something for Grove to DO at a time, once or repeating ('every day at 7am tell "
     "me the weather'): Grove then carries out the instruction and sends the result. For the "
     "owner doing something themselves, use set_reminder. Only use a time the owner said; if "
-    "they didn't say when, ask first."
+    "they didn't say when, ask first. Only for asking how something of theirs went, you pick it."
 )
 ADD_GOAL_DESCRIPTION = (
     "Keep working on something for the owner until it is reached: 'track my job applications', "
