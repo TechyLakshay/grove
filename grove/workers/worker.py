@@ -4,6 +4,7 @@ Every minute it claims the schedules that are due (see ScheduleService.claim_due
 - reminder: sends "⏰ Reminder: ...".
 - action: Grove's agent carries out the instruction ("send me a joke") and the result is sent.
 - brief: the morning brief, a short message with what is due today.
+- wrapup: the evening wrap-up, what got done, what slips to tomorrow, one question.
 - goal: Grove works on it and speaks up only when there is news (see grove/workers/goals.py).
 
 Every minute it also watches the apps the owner set triggers for (see grove/workers/triggers.py),
@@ -17,6 +18,7 @@ conversation, so a reply like "done" or "move it to tomorrow" has the context.
 import asyncio
 import sys
 from collections.abc import Sequence
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -40,6 +42,7 @@ from grove.core.database import (
     RunStatus,
     Schedule,
     ScheduleKind,
+    TodoStatus,
     ToolCallStatus,
     check_database_connection,
     create_database_engine,
@@ -92,6 +95,26 @@ Open to-dos:
 Reminders and Grove's jobs today:
 {today}"""
 BRIEF_REQUEST = "Write my morning brief."
+WRAPUP_INSTRUCTIONS = """Write your owner's evening wrap-up, as Grove, their personal
+assistant. Close the day like someone who knows them: say what got done today (be glad about
+it, briefly), name what slipped and suggest when it could happen instead, mention what
+tomorrow starts with, then ask one short question about tomorrow or how today went. Say things
+in your own words. Use only what is below; if nothing got done, don't scold, just help plan
+tomorrow. At most 5 short lines, warm, plain sentences, no headings.
+
+It is now {now}.
+
+{about_owner}
+
+Done today:
+{done}
+
+Still open (due today or overdue first):
+{open}
+
+Calendar tomorrow:
+{calendar}"""
+WRAPUP_REQUEST = "Write my evening wrap-up."
 # Saved in the chat as the owner's message, so the history shows why Grove spoke up.
 REMINDER_TEXT = "⏰ Reminder: {title}"
 TODO_HINT = '\n\nReply "done" when it\'s finished, or /done {todo_id}.'
@@ -99,12 +122,12 @@ REPEAT_HINT = "\n🔁 {repeat}. /drop s{schedule_id} to stop it."
 RUN_FAILED_TEXT = "⚠️ I couldn't do a scheduled job: {title}. Please ask me again."
 NEEDS_OK_TEXT = "Something I'm doing for you needs your OK."
 EMPTY_LIST = "(none)"
-# The brief itself, and triggers: they have no time of day.
-NOT_IN_BRIEF = {ScheduleKind.BRIEF, ScheduleKind.TRIGGER}
+# The daily messages themselves, and triggers (they have no time of day).
+NOT_IN_BRIEF = {ScheduleKind.BRIEF, ScheduleKind.WRAPUP, ScheduleKind.TRIGGER}
 # The Google connector's tool (config/connectors.yaml); the brief reads today's events with it.
 CALENDAR_TOOL = "google_calendar_events"
 CALENDAR_NOT_CONNECTED = "(calendar not connected)"
-BRIEF_RUN_ID = "brief-{day}"
+CALENDAR_RUN_ID = "{kind}-{day}"
 # Not on the hour, so a check-in never lands together with the morning brief.
 CHECK_IN_MINUTES = {5, 35}
 TRIGGER_SECOND = 20
@@ -293,6 +316,8 @@ async def fire(services: WorkerServices, run: ClaimedRun) -> RunStatus:
         await run_scheduled_action(services, schedule)
     elif schedule.kind == ScheduleKind.BRIEF:
         await send_morning_brief(services)
+    elif schedule.kind == ScheduleKind.WRAPUP:
+        await send_evening_wrapup(services)
     elif schedule.kind == ScheduleKind.GOAL:
         return await work_on_goal(services, run)
     else:
@@ -399,7 +424,7 @@ async def brief_turns(services: WorkerServices) -> list[ChatTurn]:
     instructions = BRIEF_INSTRUCTIONS.format(
         now=clock.now().strftime(NOW_FORMAT),
         about_owner=about_me_for_prompt(await services.user_file.load()) or "",
-        calendar=await calendar_today(services),
+        calendar=await calendar_on(services, clock.today(), ScheduleKind.BRIEF),
         todos="\n".join(f"- {format_todo(todo, clock)}" for todo in todos) or EMPTY_LIST,
         today="\n".join(f"- {format_schedule(item, clock)}" for item in today) or EMPTY_LIST,
     )
@@ -410,27 +435,62 @@ async def brief_turns(services: WorkerServices) -> list[ChatTurn]:
     ]
 
 
-async def calendar_today(services: WorkerServices) -> str:
-    """Today's calendar events for the brief, or a note when the calendar is not connected."""
+async def calendar_on(services: WorkerServices, day: date, kind: ScheduleKind) -> str:
+    """One day's calendar events, or a note when the calendar is not connected."""
     registry = services.tool_registry
     if registry is None or registry.find(CALENDAR_TOOL) is None:
         return CALENDAR_NOT_CONNECTED
-    today = services.clock.today()
     result = await registry.call(
-        BRIEF_RUN_ID.format(day=today.isoformat()),
+        CALENDAR_RUN_ID.format(kind=kind.value, day=day.isoformat()),
         CALENDAR_TOOL,
-        {"start_date": today.isoformat(), "days": 1},
+        {"start_date": day.isoformat(), "days": 1},
     )
-    # A failed read (e.g. the Google login expired) is shown as-is, so the brief can say so.
+    # A failed read (e.g. the Google login expired) is shown as-is, so the message can say so.
     return result.output
 
 
-async def set_up_morning_brief(settings: Settings, services: WorkerServices) -> None:
-    """Add the daily brief as a schedule the first time; after that the owner manages it."""
-    if not settings.morning_brief_enabled:
-        return
+async def send_evening_wrapup(services: WorkerServices) -> None:
+    """Send the owner a short end-of-day message: done, slipped, tomorrow, one question."""
+    turns = await wrapup_turns(services)
+    pieces = [text async for text in services.model_router.stream_reply(TaskType.CHAT, turns)]
+    await deliver(services, "".join(pieces))
+
+
+async def wrapup_turns(services: WorkerServices) -> list[ChatTurn]:
+    """The prompt for the evening wrap-up: the owner, today's done to-dos, open ones, tomorrow."""
     owner = await services.conversation_store.get_or_create_owner()
-    await services.schedule_service.ensure_brief(owner.id, settings.morning_brief_hour)
+    clock = services.clock
+    today = clock.today()
+    closed = await services.todo_service.closed_todos(owner.id)
+    done = [
+        todo
+        for todo in closed
+        if todo.status == TodoStatus.DONE
+        and todo.closed_at is not None
+        and clock.local(todo.closed_at).date() == today
+    ]
+    still_open = await services.todo_service.open_todos(owner.id)
+    instructions = WRAPUP_INSTRUCTIONS.format(
+        now=clock.now().strftime(NOW_FORMAT),
+        about_owner=about_me_for_prompt(await services.user_file.load()) or "",
+        done="\n".join(f"- {todo.title}" for todo in done) or EMPTY_LIST,
+        open="\n".join(f"- {format_todo(todo, clock)}" for todo in still_open) or EMPTY_LIST,
+        calendar=await calendar_on(services, today + timedelta(days=1), ScheduleKind.WRAPUP),
+    )
+    identity = await load_identity(services.identity_path)
+    return [
+        ChatTurn(role=MessageRole.SYSTEM, content=f"{identity}\n\n{instructions}"),
+        ChatTurn(role=MessageRole.USER, content=WRAPUP_REQUEST),
+    ]
+
+
+async def set_up_daily_messages(settings: Settings, services: WorkerServices) -> None:
+    """Add the morning brief and evening wrap-up the first time; then the owner manages them."""
+    owner = await services.conversation_store.get_or_create_owner()
+    if settings.morning_brief_enabled:
+        await services.schedule_service.ensure_brief(owner.id, settings.morning_brief_hour)
+    if settings.evening_wrapup_enabled:
+        await services.schedule_service.ensure_wrapup(owner.id, settings.evening_wrapup_hour)
 
 
 async def run_worker() -> None:
@@ -452,7 +512,7 @@ async def run_worker() -> None:
             services = await build_services(
                 settings, session_factory, checkpointer, heartbeat, connector_hub.tools()
             )
-            await set_up_morning_brief(settings, services)
+            await set_up_daily_messages(settings, services)
             await run_jobs(settings, services)
     finally:
         await redis.aclose()

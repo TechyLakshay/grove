@@ -65,6 +65,7 @@ REMINDER_KINDS = {ScheduleKind.REMINDER}
 JOB_KINDS = {
     ScheduleKind.ACTION,
     ScheduleKind.BRIEF,
+    ScheduleKind.WRAPUP,
     ScheduleKind.GOAL,
     ScheduleKind.TRIGGER,
 }

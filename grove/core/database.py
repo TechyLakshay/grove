@@ -227,6 +227,8 @@ class ScheduleKind(StrEnum):
     ACTION = "action"
     # The morning brief: what is due today.
     BRIEF = "brief"
+    # The evening wrap-up: what got done, what slips to tomorrow, one question.
+    WRAPUP = "wrapup"
     # A standing goal Grove works on again and again; it speaks up only when there is news.
     GOAL = "goal"
     # "Tell me when X happens" in an app: no clock time, the worker watches for changes.

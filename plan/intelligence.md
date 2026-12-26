@@ -46,7 +46,8 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 - [x] Safe by design: the check-in only reads. The model gets no tools here, so a malicious
       email cannot make it act, and messages with links are dropped.
 - [ ] GitHub as a source: failing checks and review requests on the owner's pull requests.
-- [ ] Evening wrap-up: what got done, what slips to tomorrow, one question.
+- [x] Evening wrap-up: what got done, what slips to tomorrow, one question. Daily at 9 PM
+      (`EVENING_WRAPUP_HOUR`), a schedule the owner can move or stop like the morning brief.
 - [ ] 👍/👎 under a check-in message, so the owner can teach it what matters (with P5).
 
 ## P1b: Triggers, "when X happens" (4.9)
@@ -146,10 +147,30 @@ This needs real use to pay off: the code takes a day, the improvement takes week
 - [x] Style memory: remarks like "too long" or "talk in Hinglish" were already learned into
       `user.md`; check-ins now use them too.
 - [x] Time awareness: Grove knows when the owner was away for 2 days or more.
-- [ ] Time awareness: late nights and a packed day, if real chats show it is missed.
+- [x] Time awareness: late nights and a packed day. Checked on 26 Dec with the real model: it
+      already notices both from the time and the calendar, so no code was needed.
 - [x] Open threads: "the interview is on Thursday" → Grove schedules asking how it went, once.
 - [x] Found on the way: the model could repeat a call that worked, up to 12 times in one reply.
       The same call now runs once per reply (`repeated_calls` in `grove/agent/runner.py`).
+
+## P7: Knowing the owner (added 26 Dec)
+
+From a review against Dots. Ordered by how much smarter each makes Grove: 1 and 2 make it
+learn and reason about the owner; 3 and 4 make what it knows richer and more accurate.
+
+- [ ] 1. "Why I'm telling you" and "quiet this topic": every check-in or trigger message gets
+      one short line saying what changed and why it matters, plus a "quiet this topic" button
+      next to 👍/👎. A quieted topic is remembered and skipped by later check-ins. Build it
+      together with the 👍/👎 buttons in P5.
+- [ ] 2. Pattern noticing: Grove spots habits in the owner's history and asks before assuming,
+      e.g. "you've moved this task twice, want a bigger block for it?" or "the gym slipped three
+      Mondays in a row". At most one such remark a day, and never the same one twice.
+- [ ] 3. Setup interview and a structured profile: Grove asks a few questions once (work,
+      projects, people, routines, current pressures) and keeps the answers in sections of
+      `user.md` the owner can edit.
+- [ ] 4. Memory editing: on the Memories page, edit and pin a memory, and see where it was
+      learned (which chat, when). A correction in chat updates the memory instead of adding a
+      second one.
 
 ## Not now
 

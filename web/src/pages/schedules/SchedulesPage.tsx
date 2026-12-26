@@ -11,6 +11,7 @@ import './SchedulesPage.css';
 
 const KIND_CHIPS: Record<ScheduleItem['kind'], { tone: ChipTone; label: string }> = {
   brief: { tone: 'violet', label: 'Grove job' },
+  wrapup: { tone: 'violet', label: 'Grove job' },
   reminder: { tone: 'plain', label: 'Reminder' },
   action: { tone: 'warn', label: 'Action' },
   goal: { tone: 'ok', label: 'Goal' },

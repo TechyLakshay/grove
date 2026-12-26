@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     # The worker's morning message (tasks due today, one focus), sent at this hour, owner's time.
     morning_brief_enabled: bool = True
     morning_brief_hour: int = Field(default=8, ge=0, le=23)
+    # The evening wrap-up (what got done, what slips to tomorrow, one question), owner's time.
+    evening_wrapup_enabled: bool = True
+    evening_wrapup_hour: int = Field(default=21, ge=0, le=23)
     # Check-ins: every 30 minutes the worker looks at new email, today's calendar and due
     # to-dos, and messages the owner only when something matters.
     check_ins_enabled: bool = True
