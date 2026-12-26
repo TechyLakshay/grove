@@ -54,6 +54,12 @@ SCHEDULES_INTRO = (
     "Reminders and jobs that will fire at a set time (🔁 = repeating). To change one, use "
     "move_schedule or cancel_schedule with its number."
 )
+# Shown without their time, or the model calls them the owner's plans ("your wrap-up is at 9").
+DAILY_MESSAGES = {ScheduleKind.BRIEF, ScheduleKind.WRAPUP}
+DAILY_MESSAGES_LINE = (
+    "Messages you send them every day, not part of their day or plans; never bring them up "
+    "yourself: {messages}."
+)
 KIND_LABELS = {
     ScheduleKind.REMINDER: "reminder",
     ScheduleKind.ACTION: "you do",
@@ -202,13 +208,29 @@ def format_schedules_section(schedules: list[Schedule], clock: Clock) -> str | N
     """The active and paused schedules as a prompt section, or None if there are none."""
     if not schedules:
         return None
-    lines = [SCHEDULES_INTRO, "", "Scheduled:"]
+    others = [schedule for schedule in schedules if schedule.kind not in DAILY_MESSAGES]
+    daily = [
+        f"{KIND_LABELS[schedule.kind]} (#s{schedule.id})"
+        for schedule in schedules
+        if schedule.kind in DAILY_MESSAGES
+    ]
+    lines = [SCHEDULES_INTRO]
+    if others:
+        lines += ["", "Scheduled:", *schedule_lines(others, clock)]
+    if daily:
+        lines += ["", DAILY_MESSAGES_LINE.format(messages=", ".join(daily))]
+    return "\n".join(lines)
+
+
+def schedule_lines(schedules: list[Schedule], clock: Clock) -> list[str]:
+    """One line per schedule, with what a goal has found so far under it."""
+    lines = []
     for schedule in schedules:
         label = KIND_LABELS[schedule.kind]
         lines.append(f"- {format_schedule(schedule, clock)} [{label}]")
         if schedule.notes:
             lines.append(f"  Found so far (data): {schedule.notes[:MAX_NOTES_IN_PROMPT]}")
-    return "\n".join(lines)
+    return lines
 
 
 def same_text(first: str, second: str) -> bool:
