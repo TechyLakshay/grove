@@ -16,17 +16,18 @@
   border-bottom: 1px solid var(--border);
 }
 
-.approval-card__head > svg {
+.approval-card__heading {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--muted);
 }
 
-.approval-card__heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
+.approval-card__heading strong {
+  font-size: 14px;
   font-weight: 600;
+  color: var(--text);
 }
 
 .approval-card__meta {
@@ -39,14 +40,45 @@
   padding: 14px 18px;
 }
 
-/* The summary is plain text from the server, shown as text with its line breaks. */
-.approval-card__summary {
-  padding: 12px 14px;
+/* Everything here is plain text, never HTML, because Grove may be quoting a stranger. */
+.action-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.action-details > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.action-details > .action-details__long {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.action-details dt {
+  color: var(--muted);
+}
+
+.action-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.action-details__text,
+.action-details dd.action-details__text {
+  padding: 10px 14px;
   border-radius: 8px;
   background: var(--surface-2);
   font-size: 14px;
   line-height: 1.55;
-  white-space: pre-line;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -97,6 +129,11 @@
 }
 
 .approval-entry__summary {
-  white-space: pre-line;
   overflow-wrap: anywhere;
+}
+
+.approval-entry__summary span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--muted);
 }

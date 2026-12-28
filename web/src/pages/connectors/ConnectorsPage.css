@@ -1,11 +1,8 @@
 .security-banner {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 16px 20px;
-  border-radius: 10px;
-  background: var(--ok-bg);
-  color: var(--ok-text);
+  gap: 10px;
+  color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -17,83 +14,130 @@
 .connector-section {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .connector-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 14px;
-}
-
-.app-tile {
-  width: 42px;
-  height: 42px;
-  flex: none;
-  border-radius: 8px;
-  color: #ffffff;
-  font-size: 17px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+  gap: 12px;
 }
 
 .connector-card {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 18px;
-}
-
-.connector-card__top {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+  padding: 14px 16px;
+}
+
+/* An open card takes the whole row, so its details have room and its neighbours keep theirs. */
+.connector-card--open {
+  grid-column: 1 / -1;
+}
+
+.connector-card--soon {
+  opacity: 0.65;
+}
+
+.connector-card .app-icon {
+  width: 40px;
+  height: 40px;
+}
+
+.connector-card .app-icon svg {
+  width: 22px;
+  height: 22px;
 }
 
 .connector-card__text {
-  flex: 1;
+  flex: 1 1 120px;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
-.connector-card__name {
-  font-size: 15px;
+.connector-card__text strong {
+  font-size: 14px;
   font-weight: 600;
+  color: var(--text);
 }
 
-.connector-card__state {
-  margin-top: 4px;
-}
-
-.connector-card__description {
-  margin: 3px 0 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.connector-card__line {
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.connector-card__key {
-  color: var(--muted);
-}
-
-.connector-card__step {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.connector-soon {
+.connector-card__status {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 16px 18px;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ok-text);
+}
+
+.connector-card__status .status-dot {
+  background: var(--online);
+}
+
+/* On a phone the "Connected" heading already says it; the row keeps room for the button. */
+@media (max-width: 600px) {
+  .connector-card__status {
+    display: none;
+  }
+}
+
+.connector-card__more {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 13.5px;
+}
+
+.connector-card__more h3 {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.connector-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connector-tools li {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+}
+
+.connector-steps {
+  gap: 10px;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
+.connector-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.connector-command code {
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }

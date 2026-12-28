@@ -1,10 +1,12 @@
 import { CircleCheck } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { ApprovalItem, StreamEvent } from '../../api/types';
+import type { ActionCard, ApprovalItem, StreamEvent } from '../../api/types';
 import { useAppData } from '../../app/appData';
 import { AppIcon } from '../../components/AppIcon';
 import { Markdown } from '../../components/Markdown';
+import { ActionDetails } from '../approvals/ApprovalCard';
+import { cardNote } from '../approvals/approvalText';
 import { DECIDED_TEXT, useDecision } from '../approvals/useDecision';
 import { Tile } from './Tile';
 
@@ -42,12 +44,12 @@ export function PendingApprovals({ waiting }: { waiting: ApprovalItem[] }) {
 
 const SHORT_LINE = 60;
 
-/** Splits a summary into the two lines a row shows, and says if anything did not fit. */
-function shorten(summary: string) {
-  const lines = summary.split('\n').filter((line) => line.trim() !== '');
-  const [title = '', note = ''] = lines;
-  const fits = lines.length <= 2 && title.length <= SHORT_LINE && note.length <= SHORT_LINE;
-  return { title, note, fits };
+/** Whether the row already shows everything the owner would approve. */
+function fitsInRow(card: ActionCard): boolean {
+  const note = cardNote(card);
+  if (note.length > SHORT_LINE) return false;
+  if (card.text !== null) return card.text === note;
+  return card.fields.length <= 2 && card.fields.every((field) => !field.is_long);
 }
 
 type ApprovalRowProps = { approval: ApprovalItem; onDecided: () => void };
@@ -66,13 +68,12 @@ function ApprovalRow({ approval, onDecided }: ApprovalRowProps) {
       refresh();
     },
   });
-  const { title, note, fits } = shorten(approval.summary);
   const sending = phase.name === 'sending';
   const finished = phase.name === 'decided' || phase.name === 'closed';
 
   function approve() {
     // Safety: nothing is approved unseen. A longer action opens first; the next click approves.
-    if (!fits && !open) setOpen(true);
+    if (!fitsInRow(approval.card) && !open) setOpen(true);
     else void decide('approve');
   }
 
@@ -85,8 +86,8 @@ function ApprovalRow({ approval, onDecided }: ApprovalRowProps) {
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        <strong>{title}</strong>
-        <span>{note || approval.app}</span>
+        <strong>{approval.card.title}</strong>
+        <span>{cardNote(approval.card) || approval.app}</span>
       </button>
       {finished ? (
         <span className="approval-row__result" role="status">
@@ -115,7 +116,11 @@ function ApprovalRow({ approval, onDecided }: ApprovalRowProps) {
           </button>
         </span>
       )}
-      {open && <div className="approval-row__details">{approval.summary}</div>}
+      {open && (
+        <div className="approval-row__wide">
+          <ActionDetails card={approval.card} />
+        </div>
+      )}
       {error && (
         <p className="inline-error approval-row__wide" role="alert">
           {error}

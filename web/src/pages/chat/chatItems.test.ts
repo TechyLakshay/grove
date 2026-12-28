@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { StreamEvent } from '../../api/types';
 import { addItem, applyStreamEvent, itemsFromHistory, type ChatItem } from './chatItems';
 
 describe('applyStreamEvent', () => {
@@ -10,7 +11,11 @@ describe('applyStreamEvent', () => {
     items = applyStreamEvent(items, { event: 'attachment', data: { caption: 'draft.txt' } });
     items = applyStreamEvent(items, {
       event: 'approval',
-      data: { approval_id: 9, summary: 'Send email', can_always_allow: true },
+      data: {
+        approval_id: 9,
+        card: { title: 'Send email', app: 'Gmail', fields: [], text: null },
+        can_always_allow: true,
+      },
     });
     items = applyStreamEvent(items, { event: 'token', data: 'Waiting.' });
 
@@ -26,8 +31,12 @@ describe('applyStreamEvent', () => {
   it('does not add the same approval twice', () => {
     const approval = {
       event: 'approval',
-      data: { approval_id: 9, summary: 'Send', can_always_allow: true },
-    } as const;
+      data: {
+        approval_id: 9,
+        card: { title: 'Send', app: 'Gmail', fields: [], text: null },
+        can_always_allow: true,
+      },
+    } satisfies StreamEvent;
     const items = applyStreamEvent(applyStreamEvent([], approval), approval);
     expect(items).toHaveLength(1);
   });

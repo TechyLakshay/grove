@@ -14,7 +14,13 @@ const approval = {
   conversation_id: 3,
   app: 'Gmail',
   tool_name: 'gmail_send_email',
-  summary: 'Send email to hr@example.com',
+  summary: 'Google · gmail send · to: hr@example.com',
+  card: {
+    title: 'Send an email',
+    app: 'Gmail',
+    fields: [{ label: 'To', value: 'hr@example.com', is_long: false }],
+    text: null as string | null,
+  },
   can_always_allow: true,
   status: 'pending',
   created_at: now,
@@ -226,7 +232,9 @@ describe('every page renders with API data', () => {
   });
 
   it('approves from Home, but shows a longer action in full first', async () => {
-    const longer = { ...approval, summary: 'Send email to hr@example.com\nSubject: Hi\nBye' };
+    const message = { label: 'Message', value: 'Hi\nBye', is_long: true };
+    const fields = [...approval.card.fields, message];
+    const longer = { ...approval, card: { ...approval.card, fields } };
     ROUTES['/api/today'] = { ...today, pending_approvals: [longer] };
     const decisions = () =>
       vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/approvals/5');
@@ -241,6 +249,27 @@ describe('every page renders with API data', () => {
     await waitFor(() => expect(decisions()).toHaveLength(1));
     expect(decisions()[0][1]?.body).toBe('{"approved":true,"always":false}');
     ROUTES['/api/today'] = today;
+  });
+
+  it('shows a message, not a blank screen, when a page crashes', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // What a server from before approval cards sends.
+    ROUTES['/api/approvals?status=pending'] = [{ ...approval, card: undefined }];
+    renderAt('/approvals');
+
+    expect(await screen.findByText(/This page could not be shown/)).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Dashboard' })[0]).toBeInTheDocument();
+    ROUTES['/api/approvals?status=pending'] = [approval];
+    vi.restoreAllMocks();
+  });
+
+  it('lists each Google app on its own and shows how to connect it', async () => {
+    renderAt('/connectors');
+    expect(await screen.findByRole('button', { name: 'Connect Google Docs' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect Google Calendar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Gmail' }));
+    expect(screen.getByText('uv run grove-google-login')).toBeInTheDocument();
   });
 
   it('ticks off a to-do on Home', async () => {

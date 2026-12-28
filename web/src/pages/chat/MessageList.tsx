@@ -6,7 +6,6 @@ import { Markdown } from '../../components/Markdown';
 import { LeafLogo, Skeleton } from '../../components/ui';
 import { formatWhen } from '../../lib/format';
 import { ApprovalCard } from '../approvals/ApprovalCard';
-import { actionVerb } from '../approvals/approvalText';
 import { useAppData } from '../../app/appData';
 import { SUGGESTIONS, type ChatItem } from './chatItems';
 
@@ -150,10 +149,8 @@ function ChatItemView({ item, busy, name, onEvent, onApprovalSettled }: ChatItem
       return (
         <ApprovalCard
           approvalId={item.approvalId}
-          summary={item.summary}
+          card={item.card}
           canAlwaysAllow={item.canAlwaysAllow}
-          heading={`${name} wants to do this`}
-          verb={actionVerb(item.summary)}
           onEvent={onEvent}
           onSettled={(_approved, completed) => onApprovalSettled(item.approvalId, completed)}
         />

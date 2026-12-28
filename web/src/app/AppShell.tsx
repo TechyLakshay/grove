@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { LeafLogo } from '../components/ui';
+import { ErrorBoundary } from './ErrorBoundary';
 import { AppDataProvider, useAppData } from './appData';
 import { BellButton } from './BellButton';
 import { Sidebar } from './Sidebar';
@@ -53,7 +54,11 @@ export function AppShell() {
           />
         )}
         <main className="shell__main">
-          <Outlet />
+          {/* The key resets a crash when moving to another page, but keeps a chat alive when its
+              address changes from /chat to /chat/12 during a reply. */}
+          <ErrorBoundary key={pathname.split('/')[1]}>
+            <Outlet />
+          </ErrorBoundary>
         </main>
         <MobileTabs />
       </div>

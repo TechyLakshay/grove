@@ -46,12 +46,21 @@ export type ChatMessage = {
   quiet: boolean | null; // a check-in: is its topic silenced? null: not a check-in
 };
 
+/** An action as a title and rows. Grove's own tools have a sentence in `text` instead of rows. */
+export type ActionCard = {
+  title: string; // "Send an email"
+  app: string; // "Gmail"
+  fields: { label: string; value: string; is_long: boolean }[];
+  text: string | null;
+};
+
 export type ApprovalItem = {
   id: number;
   conversation_id: number;
   app: string; // "Gmail", "Google Calendar", "Browser", "Grove", ...
   tool_name: string;
   summary: string; // the same text as the Telegram ✅/❌ card
+  card: ActionCard;
   status: 'pending' | 'approved' | 'rejected' | 'expired' | string;
   created_at: string;
   decided_at: string | null;
@@ -154,7 +163,7 @@ export type Today = {
 //   event: conversation  data: {"conversation_id": 12}
 //   event: token         data: "text piece"            (JSON string)
 //   event: attachment    data: {"caption": "..."}
-//   event: approval      data: {"approval_id": 5, "summary": "..."}
+//   event: approval      data: {"approval_id": 5, "summary": "...", "card": {...}}
 //   event: done          data: {"conversation_id": 12}
 // A stream that ends without `done` failed part way.
 export type StreamEvent =
@@ -162,7 +171,10 @@ export type StreamEvent =
   | { event: 'token'; data: string }
   | { event: 'attachment'; data: { caption: string } }
   | { event: 'saved'; data: { message_id: number } }
-  | { event: 'approval'; data: { approval_id: number; summary: string; can_always_allow: boolean } }
+  | {
+      event: 'approval';
+      data: { approval_id: number; card: ActionCard; can_always_allow: boolean };
+    }
   | { event: 'done'; data: { conversation_id: number } };
 
 // Every request that changes something (POST, PUT, DELETE) must send this header; the server

@@ -3,43 +3,19 @@ import { useState } from 'react';
 import { getConnectors } from '../../api/client';
 import type { Connector } from '../../api/types';
 import { PageFrame } from '../../app/AppShell';
-import { Chip, EmptyState, ErrorNote, Skeleton, type ChipTone } from '../../components/ui';
-import { capitalize, readableName } from '../../lib/format';
+import { AppIcon } from '../../components/AppIcon';
+import { EmptyState, ErrorNote, Skeleton } from '../../components/ui';
 import { useLoad } from '../../lib/useLoad';
+import { appsFrom, type ConnectedApp } from './apps';
 import './ConnectorsPage.css';
 
-// A letter tile per app (never another company's logo).
-const TILES: Record<string, { letter: string; colour: string }> = {
-  google: { letter: 'G', colour: '#3A6FD8' },
-  slack: { letter: 'S', colour: '#B0346F' },
-  calculator: { letter: '=', colour: '#4E5A55' },
-  web_search: { letter: 'W', colour: '#14805E' },
-  browser: { letter: 'B', colour: '#6A55D8' },
-};
-const DEFAULT_TILE_COLOUR = '#4E5A55';
-
-const STATE_CHIPS: Record<Connector['state'], { tone: ChipTone; label: string }> = {
-  connected: { tone: 'ok', label: 'Connected' },
-  failed: { tone: 'bad', label: 'Not working' },
-  disabled: { tone: 'plain', label: 'Not connected' },
-};
-
-const COMING_SOON = [
-  {
-    letter: 'S',
-    colour: '#1F8A4C',
-    name: 'Google Sheets',
-    text: 'Log expenses, read your trackers',
-  },
-  { letter: 'G', colour: '#24292F', name: 'GitHub', text: 'Your repos, issues and pull requests' },
-  { letter: 'N', colour: '#3D3D3D', name: 'Notion', text: 'Pages and databases' },
-  { letter: 'S', colour: '#7B3FA0', name: 'Slack', text: 'Messages and channels' },
-];
+// Apps planned next; they have no connector yet.
+const COMING_SOON = [{ name: 'Google Sheets', about: 'Log expenses, read your trackers' }];
 
 const SECTIONS: { state: Connector['state']; title: string }[] = [
   { state: 'connected', title: 'Connected' },
   { state: 'failed', title: 'Needs attention' },
-  { state: 'disabled', title: 'Not connected' },
+  { state: 'disabled', title: 'Available' },
 ];
 
 /** The apps Grove can use, what each may read freely, and what needs approval. */
@@ -48,6 +24,7 @@ export function ConnectorsPage() {
   const [search, setSearch] = useState('');
   const needle = search.trim().toLowerCase();
   const matches = (text: string) => needle === '' || text.toLowerCase().includes(needle);
+  const soon = COMING_SOON.filter((app) => matches(`${app.name} ${app.about}`));
 
   return (
     <PageFrame>
@@ -70,10 +47,10 @@ export function ConnectorsPage() {
         />
       </div>
       <div className="security-banner">
-        <Lock size={22} strokeWidth={2} aria-hidden="true" />
+        <Lock size={16} strokeWidth={2} aria-hidden="true" />
         <span>
-          Logins are saved encrypted on your computer. Grove never shows or sends your passwords or
-          tokens, not even to this page. You can remove access any time.
+          Logins stay on the computer that runs Grove. Your passwords and tokens are never shown on
+          this page.
         </span>
       </div>
       {connectors.status === 'loading' && <Skeleton rows={3} label="Loading connectors" />}
@@ -85,9 +62,8 @@ export function ConnectorsPage() {
       )}
       {connectors.status === 'ready' &&
         SECTIONS.map(({ state, title }) => {
-          const list = connectors.data.filter(
-            (connector) =>
-              connector.state === state && matches(`${connector.name} ${connector.description}`),
+          const list = appsFrom(connectors.data).filter(
+            (app) => app.state === state && matches(`${app.name} ${app.about}`),
           );
           if (list.length === 0) return null;
           return (
@@ -96,86 +72,126 @@ export function ConnectorsPage() {
                 {title} · {list.length}
               </h2>
               <div className="connector-grid">
-                {list.map((connector) => (
-                  <ConnectorCard key={connector.name} connector={connector} />
+                {list.map((app) => (
+                  <AppCard key={app.name} app={app} />
                 ))}
               </div>
             </section>
           );
         })}
-      <section className="connector-section">
-        <h2 className="section-label">Coming soon</h2>
-        <div className="connector-grid">
-          {COMING_SOON.filter((app) => matches(`${app.name} ${app.text}`)).map((app) => (
-            <div key={app.name} className="card connector-soon">
-              <AppTile letter={app.letter} colour={app.colour} />
-              <div className="connector-card__text">
-                <div className="connector-card__name">{app.name}</div>
-                <div className="connector-card__description">{app.text}</div>
+      {soon.length > 0 && (
+        <section className="connector-section">
+          <h2 className="section-label">Coming soon</h2>
+          <div className="connector-grid">
+            {soon.map((app) => (
+              <div key={app.name} className="card connector-card connector-card--soon">
+                <AppHead name={app.name} about={app.about} />
               </div>
-              <button type="button" className="btn-small" disabled>
-                Soon
-              </button>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
+      )}
     </PageFrame>
   );
 }
 
-function AppTile({ letter, colour }: { letter: string; colour: string }) {
+/** An app's logo, name and what it is for. */
+function AppHead({ name, about }: { name: string; about: string }) {
   return (
-    <span className="app-tile" aria-hidden="true" style={{ background: colour }}>
-      {letter}
-    </span>
+    <>
+      <AppIcon app={name} />
+      <div className="connector-card__text">
+        <strong>{name}</strong>
+        <span>{about}</span>
+      </div>
+    </>
   );
 }
 
-function ConnectorCard({ connector }: { connector: Connector }) {
-  const tile = TILES[connector.name] ?? {
-    letter: connector.name.charAt(0).toUpperCase(),
-    colour: DEFAULT_TILE_COLOUR,
-  };
-  const chip = STATE_CHIPS[connector.state] ?? { tone: 'plain', label: connector.state };
-  const reads = connector.tools
-    .filter((tool) => tool.read_only)
-    .map((tool) => readableName(tool.name).toLowerCase());
-  const asks = connector.tools
-    .filter((tool) => !tool.read_only)
-    .map((tool) => readableName(tool.name).toLowerCase());
+/** One app: connected ones open to what Grove may do, the others to how to connect them. */
+function AppCard({ app }: { app: ConnectedApp }) {
+  const [open, setOpen] = useState(false);
+  const connected = app.state === 'connected';
+  const label = connected ? 'Permissions' : app.state === 'failed' ? 'Fix' : 'Connect';
   return (
-    <div className="card connector-card">
-      <div className="connector-card__top">
-        <AppTile letter={tile.letter} colour={tile.colour} />
-        <div className="connector-card__text">
-          <div className="connector-card__name">{readableName(connector.name)}</div>
-          <div className="connector-card__state">
-            <Chip tone={chip.tone}>{chip.label}</Chip>
-          </div>
-        </div>
-      </div>
-      {connector.description && (
-        <p className="connector-card__description">{capitalize(connector.description)}</p>
+    <div className={open ? 'card connector-card connector-card--open' : 'card connector-card'}>
+      <AppHead name={app.name} about={app.about} />
+      {connected && (
+        <span className="connector-card__status">
+          <i className="status-dot" aria-hidden="true" />
+          Connected
+        </span>
       )}
-      <div className="connector-card__line">
-        <span className="connector-card__key">Reads freely: </span>
-        {reads.length > 0 ? reads.join(', ') : 'nothing'}
-      </div>
-      <div className="connector-card__line">
-        <span className="connector-card__key">Asks you first: </span>
-        {asks.length > 0 ? asks.join(', ') : 'nothing: it only reads'}
-      </div>
-      {connector.name === 'google' && connector.state !== 'connected' && <GoogleSetupStep />}
+      <button
+        type="button"
+        className={connected ? 'btn-small' : 'btn-small btn-primary'}
+        aria-expanded={open}
+        aria-label={`${label} ${app.name}`}
+        onClick={() => setOpen(!open)}
+      >
+        {open ? 'Close' : label}
+      </button>
+      {open && (connected ? <Permissions app={app} /> : <SetupSteps app={app} />)}
     </div>
   );
 }
 
-function GoogleSetupStep() {
+function Permissions({ app }: { app: ConnectedApp }) {
   return (
-    <p className="connector-card__step">
-      To connect Google, run <code>uv run grove-google-login</code> in the Grove folder on this
-      computer, then restart Grove.
-    </p>
+    <div className="connector-card__more">
+      <ToolList title="Does freely (only reads)" tools={app.reads} />
+      <ToolList title="Asks you first" tools={app.asks} />
+    </div>
+  );
+}
+
+function ToolList({ title, tools }: { title: string; tools: string[] }) {
+  return (
+    <div>
+      <h3>
+        {title} · {tools.length}
+      </h3>
+      <ul className="connector-tools">
+        {tools.map((tool) => (
+          <li key={tool}>{tool}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function SetupSteps({ app }: { app: ConnectedApp }) {
+  return (
+    <ol className="connector-card__more connector-steps">
+      {app.setup.map((step) => (
+        <li key={step.text}>
+          {step.text}
+          {step.command && <CopyCommand command={step.command} />}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+    } catch {
+      // Copying can be blocked (plain http on a phone); the command can still be selected.
+      setCopied(false);
+    }
+  }
+
+  return (
+    <span className="connector-command">
+      <code>{command}</code>
+      <button type="button" className="btn-small" onClick={() => void copy()}>
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </span>
   );
 }

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from grove.agent.approvals import AlwaysAllowedFile, ApprovalNotPendingError, ApprovalStore
 from grove.agent.runner import AgentRunner
+from grove.api.tool_text import ActionCard, action_card
 from grove.core.config import Clock
 from grove.core.database import (
     Approval,
@@ -152,6 +153,8 @@ class ApprovalRequest(BaseModel):
 
     approval_id: int
     summary: str
+    # The same action as a title and rows, for the web app.
+    card: ActionCard | None = None
     # A screenshot showing what the action will use (browser actions); not sent over the API.
     preview: bytes | None = None
     # False when "Always allow" would change nothing, so it is not offered.
@@ -586,6 +589,7 @@ class ChatService:
                 ApprovalRequest(
                     approval_id=approval.id,
                     summary=approval.summary,
+                    card=action_card(approval),
                     preview=preview,
                     can_always_allow=not always_asks(run_id, action.tool_name),
                 )
