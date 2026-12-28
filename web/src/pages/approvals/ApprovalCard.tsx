@@ -1,19 +1,17 @@
-import { ShieldCheck } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { StreamEvent } from '../../api/types';
+import type { ActionCard, StreamEvent } from '../../api/types';
+import { AppIcon } from '../../components/AppIcon';
+import { actionVerb } from './approvalText';
 import { DECIDED_TEXT, useDecision, type Decision, type DecisionPhase } from './useDecision';
 import './ApprovalCard.css';
 
 type ApprovalCardProps = {
   approvalId: number;
-  summary: string;
+  card: ActionCard;
   // False when "Always allow" would change nothing, so the button is hidden.
   canAlwaysAllow: boolean;
-  // The top line: what kind of action this is.
-  heading: ReactNode;
   // Extra details on the right of the top line, e.g. "2 min ago".
   meta?: ReactNode;
-  verb: string;
   // Receives the rest of Grove's reply, streamed after the decision.
   onEvent?: (event: StreamEvent) => void;
   // Called when the decision went through; completed is false if the reply stopped part way.
@@ -22,23 +20,26 @@ type ApprovalCardProps = {
 
 /** One action waiting for the owner, with Approve & …, Always allow and Reject. */
 export function ApprovalCard(props: ApprovalCardProps) {
-  const { approvalId, summary, canAlwaysAllow, heading, meta, verb, onEvent, onSettled } = props;
+  const { approvalId, card, canAlwaysAllow, meta, onEvent, onSettled } = props;
   const { phase, error, decide } = useDecision({ approvalId, onEvent, onSettled });
 
   return (
     <section className="approval-card" aria-label="Waiting for your approval">
       <div className="approval-card__head">
-        <ShieldCheck size={16} strokeWidth={2} aria-hidden="true" />
-        <span className="approval-card__heading">{heading}</span>
+        <AppIcon app={card.app} />
+        <span className="approval-card__heading">
+          <strong>{card.title}</strong>
+          {card.app}
+        </span>
         {meta && <span className="approval-card__meta">{meta}</span>}
       </div>
       <div className="approval-card__body">
-        <div className="approval-card__summary">{summary}</div>
+        <ActionDetails card={card} />
       </div>
       <div className="approval-card__actions">
         <Actions
           phase={phase}
-          verb={verb}
+          verb={actionVerb(card.text ?? card.title)}
           canAlwaysAllow={canAlwaysAllow}
           onDecide={(decision) => void decide(decision)}
         />
@@ -49,6 +50,24 @@ export function ApprovalCard(props: ApprovalCardProps) {
         )}
       </div>
     </section>
+  );
+}
+
+/** What the action will do: short details as rows, written text in full below them. */
+export function ActionDetails({ card }: { card: ActionCard }) {
+  if (card.text !== null) return <div className="action-details__text">{card.text}</div>;
+  return (
+    <dl className="action-details">
+      {card.fields.map((field) => (
+        <div
+          key={`${field.label}: ${field.value}`}
+          className={field.is_long ? 'action-details__long' : undefined}
+        >
+          <dt>{field.label}</dt>
+          <dd className={field.is_long ? 'action-details__text' : undefined}>{field.value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

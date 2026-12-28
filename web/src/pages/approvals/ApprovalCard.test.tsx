@@ -14,9 +14,12 @@ function renderCard(onEvent = vi.fn(), onSettled = vi.fn()) {
   render(
     <ApprovalCard
       approvalId={5}
-      summary={'Send email to hr@example.com\nSubject: Re: Interview slot'}
-      heading="Grove wants to do this"
-      verb="send"
+      card={{
+        title: 'Send an email',
+        app: 'Gmail',
+        fields: [{ label: 'To', value: 'hr@example.com', is_long: false }],
+        text: null,
+      }}
       canAlwaysAllow
       onEvent={onEvent}
       onSettled={onSettled}
@@ -99,9 +102,12 @@ describe('ApprovalCard', () => {
     render(
       <ApprovalCard
         approvalId={1}
-        summary={'<img src=x onerror=alert(1)>'}
-        heading="Check"
-        verb="send"
+        card={{
+          title: 'Save note',
+          app: 'Grove',
+          fields: [],
+          text: '<img src=x onerror=alert(1)>',
+        }}
         canAlwaysAllow
       />,
     );
@@ -122,9 +128,7 @@ describe('actionVerb', () => {
     render(
       <ApprovalCard
         approvalId={1}
-        summary="Send"
-        heading="Check"
-        verb="send"
+        card={{ title: 'Save note', app: 'Grove', fields: [], text: 'Send' }}
         canAlwaysAllow={false}
       />,
     );

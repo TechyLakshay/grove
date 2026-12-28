@@ -6,10 +6,10 @@ import { PageFrame } from '../../app/AppShell';
 import { useAppData } from '../../app/appData';
 import { Markdown } from '../../components/Markdown';
 import { Chip, EmptyState, ErrorNote, Skeleton, type ChipTone } from '../../components/ui';
-import { formatRelative, formatWhen, readableName } from '../../lib/format';
+import { formatRelative, formatWhen } from '../../lib/format';
 import { useLoad } from '../../lib/useLoad';
 import { ApprovalCard } from './ApprovalCard';
-import { actionVerb } from './approvalText';
+import { cardNote } from './approvalText';
 
 const loadPending = (signal: AbortSignal) => getApprovals('pending', signal);
 const loadDecided = (signal: AbortSignal) => getApprovals('decided', signal);
@@ -86,16 +86,9 @@ function PendingApproval({
     <div className="approval-entry">
       <ApprovalCard
         approvalId={approval.id}
-        summary={approval.summary}
+        card={approval.card}
         canAlwaysAllow={approval.can_always_allow}
-        heading={
-          <>
-            <Chip tone="warn">{approval.app}</Chip>
-            <span>{readableName(approval.tool_name)}</span>
-          </>
-        }
         meta={formatRelative(approval.created_at)}
-        verb={actionVerb(`${approval.tool_name} ${approval.summary}`)}
         onEvent={onEvent}
         onSettled={(_approved, completed) => {
           setStoppedEarly(!completed);
@@ -146,7 +139,10 @@ function DecisionTable({ approvals }: { approvals: ApprovalItem[] }) {
                   {formatWhen(approval.decided_at ?? approval.created_at)}
                 </td>
                 <td>{approval.app}</td>
-                <td className="approval-entry__summary">{approval.summary}</td>
+                <td className="approval-entry__summary">
+                  {approval.card.title}
+                  <span>{cardNote(approval.card)}</span>
+                </td>
                 <td>
                   <Chip tone={chip.tone}>{chip.label}</Chip>
                 </td>

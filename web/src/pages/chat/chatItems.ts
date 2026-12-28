@@ -1,6 +1,6 @@
 // What the chat shows, as a plain list, and how each streamed event changes it.
 // Kept free of React so it is easy to read and test.
-import type { ApprovalItem, ChatMessage, StreamEvent, Vote } from '../../api/types';
+import type { ActionCard, ApprovalItem, ChatMessage, StreamEvent, Vote } from '../../api/types';
 
 export type ChatItem =
   | { kind: 'user'; key: string; text: string }
@@ -21,7 +21,7 @@ export type ChatItem =
       kind: 'approval';
       key: string;
       approvalId: number;
-      summary: string;
+      card: ActionCard;
       canAlwaysAllow: boolean;
       decided: boolean;
     }
@@ -60,7 +60,7 @@ export function itemsFromHistory(
     kind: 'approval',
     key: `approval-${approval.id}`,
     approvalId: approval.id,
-    summary: approval.summary,
+    card: approval.card,
     canAlwaysAllow: approval.can_always_allow,
     decided: false,
   }));
@@ -91,7 +91,7 @@ export function applyStreamEvent(items: ChatItem[], event: StreamEvent): ChatIte
           kind: 'approval',
           key: newKey('approval'),
           approvalId: event.data.approval_id,
-          summary: event.data.summary,
+          card: event.data.card,
           canAlwaysAllow: event.data.can_always_allow,
           decided: false,
         },

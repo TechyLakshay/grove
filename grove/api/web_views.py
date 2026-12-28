@@ -2,8 +2,9 @@
 
 Each answer is one Pydantic model listing exactly the fields that may leave the server.
 
-Nothing here reads settings, tokens, keys, tool arguments or tool output, so no secret and no
-email or page text can reach the browser through these answers by accident.
+Nothing here reads settings, tokens, keys or tool output, so no secret and no email or page text
+can reach the browser through these answers by accident. Tool arguments are read only for
+approval cards (see tool_text.py), because the owner must see what they are approving.
 """
 
 import asyncio
@@ -13,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from grove.api.tool_text import ActionCard, action_card, app_for_tool, readable_action
 from grove.core.config import Clock
 from grove.core.database import (
     Approval,
@@ -40,26 +42,6 @@ NEW_CHAT_TITLE = "New chat"
 SCHEDULED_TITLE = "Scheduled: "
 # How the web app is told a message was a scheduled action Grove ran, not something typed.
 SCHEDULED_ROLE = "scheduled"
-# Tool name starts → the app the owner knows. Checked in order; the first match wins.
-APP_NAMES = (
-    ("google_gmail_", "Gmail"),
-    ("google_calendar_", "Google Calendar"),
-    ("google_docs_", "Google Docs"),
-    ("slack_", "Slack"),
-    ("calculator_", "Calculator"),
-    ("browser_", "Browser"),
-    ("web_", "Web search"),
-    ("browse_", "Web search"),
-)
-TODO_TOOLS = {"add_todo", "complete_todo", "drop_todo", "move_todo"}
-SCHEDULE_TOOLS = {
-    "set_reminder",
-    "schedule_action",
-    "add_goal",
-    "pause_schedule",
-    "move_schedule",
-    "cancel_schedule",
-}
 MascotKind = Literal[
     "sprout", "acorn", "mushroom", "firefly", "cactus", "pebble", "fox", "owl", "frog", "bunny"
 ]
@@ -137,6 +119,7 @@ class ApprovalView(BaseModel):
     app: str
     tool_name: str
     summary: str
+    card: ActionCard
     status: str
     created_at: datetime
     decided_at: datetime | None
@@ -310,26 +293,6 @@ class TodayView(BaseModel):
     upcoming: list[ScheduleView]
 
 
-def app_for_tool(tool_name: str) -> str:
-    """The app a tool belongs to, as the owner calls it: "Gmail", "To-dos", "Grove"."""
-    for prefix, app in APP_NAMES:
-        if tool_name.startswith(prefix):
-            return app
-    if tool_name in TODO_TOOLS:
-        return "To-dos"
-    if tool_name in SCHEDULE_TOOLS:
-        return "Schedules"
-    return "Grove"
-
-
-def readable_action(tool_name: str) -> str:
-    """A tool name without its app part, in words: google_gmail_send → "send"."""
-    for prefix, _app in APP_NAMES:
-        if tool_name.startswith(prefix):
-            return tool_name.removeprefix(prefix).replace("_", " ") or tool_name
-    return tool_name.replace("_", " ")
-
-
 def scheduled_instruction(text: str) -> str | None:
     """The instruction of a due scheduled action, or None for an ordinary message."""
     if not text.startswith(SCHEDULED_ACTION_PREFIX):
@@ -373,13 +336,14 @@ def message_view(
 
 
 def approval_view(approval: Approval) -> ApprovalView:
-    """An approval request, without its raw tool arguments."""
+    """An approval request, with its action described for the owner."""
     return ApprovalView(
         id=approval.id,
         conversation_id=approval.conversation_id,
         app=app_for_tool(approval.tool_name),
         tool_name=approval.tool_name,
         summary=approval.summary,
+        card=action_card(approval),
         status=str(approval.status),
         created_at=approval.created_at,
         decided_at=approval.decided_at,

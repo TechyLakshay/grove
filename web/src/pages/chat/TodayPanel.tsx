@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { completeTodo, errorMessage, getMemories } from '../../api/client';
 import type { Today, Todo } from '../../api/types';
 import { useAppData } from '../../app/appData';
-import { capitalize, firstLine, formatWhen } from '../../lib/format';
+import { capitalize, formatWhen } from '../../lib/format';
 import { useLoad } from '../../lib/useLoad';
 
 const WAITING_LIMIT = 4;
@@ -46,7 +46,7 @@ function Waiting({ today }: { today: Today }) {
       <ul>
         {waiting.slice(0, WAITING_LIMIT).map((approval) => (
           <li key={approval.id}>
-            {approval.app} · {firstLine(approval.summary)}
+            {approval.app} · {approval.card.title}
           </li>
         ))}
       </ul>

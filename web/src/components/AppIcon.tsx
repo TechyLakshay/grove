@@ -1,9 +1,11 @@
 import {
   Calendar,
   FileText,
+  GitPullRequest,
   Globe,
   ListChecks,
   Mail,
+  MessageSquare,
   Sparkles,
   type LucideIcon,
 } from 'lucide-react';
@@ -13,6 +15,8 @@ const APP_ICONS: [RegExp, LucideIcon][] = [
   [/mail/i, Mail],
   [/calendar/i, Calendar],
   [/doc|drive/i, FileText],
+  [/github/i, GitPullRequest],
+  [/slack/i, MessageSquare],
   [/browser|web/i, Globe],
   [/to-?do/i, ListChecks],
 ];

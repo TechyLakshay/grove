@@ -26,10 +26,12 @@ from grove.api.auth import (
     WebSecurity,
 )
 from grove.api.chat import ChatService
+from grove.api.tool_text import action_card, app_for_tool
 from grove.api.web import WebServices
-from grove.api.web_views import AppearanceFile, app_for_tool
+from grove.api.web_views import AppearanceFile
 from grove.core.database import (
     EMBEDDING_DIMENSIONS,
+    Approval,
     AuditLogEntry,
     Channel,
     Memory,
@@ -594,3 +596,39 @@ async def test_skills_are_listed_and_deleted_but_no_other_file_can_be(
     ]
     assert (escaped.status_code, deleted.status_code) == (404, 204)
     assert (tmp_path / "user.md").exists() and list(folder.iterdir()) == []
+
+
+def approval_for(tool_name: str, arguments: dict[str, object], summary: str) -> Approval:
+    """An approval request that is not saved anywhere."""
+    return Approval(tool_name=tool_name, arguments=arguments, summary=summary)
+
+
+def test_a_connector_action_is_shown_as_a_title_and_rows() -> None:
+    """The owner reads "deploy → main", not GitHub's raw input; the text comes last, in full."""
+    arguments = {
+        "base": "main",
+        "body": "Merging changes.\nTitle: not a real row",
+        "head": "deploy",
+        "owner": "example",
+        "repo": "grove",
+        "title": "Merge deploy into main",
+        "project_id": "x1",
+    }
+    card = action_card(
+        approval_for("github_create_pull_request", arguments, "Github · create pull request")
+    )
+
+    assert (card.title, card.app, card.text) == ("Open a pull request", "GitHub", None)
+    assert [(field.label, field.value) for field in card.fields] == [
+        ("Title", "Merge deploy into main"),
+        ("Merge", "deploy → main"),
+        ("Repository", "example/grove"),
+        ("Description", "Merging changes.\nTitle: not a real row"),
+    ]
+
+
+def test_groves_own_action_shows_its_sentence_not_its_input() -> None:
+    """Its sentence may leave something out on purpose, so the raw input stays on the server."""
+    card = action_card(approval_for("save_note", {"text": "milk", "x": "y"}, "Save a note: milk"))
+
+    assert (card.title, card.fields, card.text) == ("Save note", [], "Save a note: milk")
