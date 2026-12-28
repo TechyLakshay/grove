@@ -180,3 +180,23 @@ async def test_about_owner_context_uses_their_own_words(
     context = await memory_service.about_owner_context()
     assert context.startswith("About your owner, in their own words.")
     assert context.endswith("- Call me: boss")
+
+
+async def test_a_pinned_memory_is_in_every_prompt_and_an_edit_is_found_by_its_new_words(
+    memory_service: MemoryService, owner_id: int
+) -> None:
+    """A pin beats relevance; changed text gets a new embedding; others' memories are safe."""
+    tea = await memory_service.add_memory(owner_id, "Owner drinks tea", MemoryKind.FACT)
+    await memory_service.add_memory(owner_id, "Owner writes python", MemoryKind.FACT)
+
+    await memory_service.update_memory(owner_id, tea.id, pinned=True)
+    changed = await memory_service.update_memory(owner_id, tea.id, content="Owner drinks coffee")
+
+    assert changed.pinned
+    context = await memory_service.build_context(owner_id, "python question")
+    assert "Owner drinks coffee" in context and "Owner writes python" in context
+    about_coffee = await memory_service.build_context(owner_id, "coffee?")
+    assert about_coffee.count("Owner drinks coffee") == 1
+    [closest, *_] = await memory_service.search_memories(owner_id, "coffee")
+    assert closest.id == tea.id
+    assert await memory_service.update_memory(owner_id + 1, tea.id, content="Changed") is None

@@ -15,6 +15,7 @@ from grove.agent.runner import AgentRunner
 from grove.api.app import build_tool_registry, create_app
 from grove.api.chat import ChatService, collect_reply
 from grove.core.database import ApprovalStatus, Channel
+from grove.learning.skills import SkillLibrary
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.service import MemoryService
@@ -75,7 +76,8 @@ def make_chat_service(
     """A ChatService on the test database whose model gives the scripted replies."""
     model = ScriptedChatModel(replies=replies)
     monkeypatch.setattr(router_module, "init_chat_model", lambda *_, **__: model)
-    monkeypatch.setattr(router_module, "init_embeddings", lambda *_, **__: KeywordEmbeddings([]))
+    embeddings = KeywordEmbeddings(["shopping"])
+    monkeypatch.setattr(router_module, "init_embeddings", lambda *_, **__: embeddings)
     chat_choice = ModelChoice(provider="groq", model="fake-chat")
     models_config = ModelsConfig(
         tasks={
@@ -103,6 +105,7 @@ def make_chat_service(
         PROJECT_IDENTITY_FILE,
         TEST_CLOCK,
         always_allowed,
+        SkillLibrary(tmp_path, router),
     )
 
 

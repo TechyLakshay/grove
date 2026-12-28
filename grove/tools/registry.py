@@ -215,6 +215,16 @@ class ToolRegistry:
         async with self._session_factory() as session:
             return list((await session.scalars(statement)).all())
 
+    async def finished_calls(self, run_id: str) -> list[AuditLogEntry]:
+        """The calls that worked in one run, oldest first."""
+        statement = (
+            select(AuditLogEntry)
+            .where(AuditLogEntry.run_id == run_id, AuditLogEntry.status == ToolCallStatus.OK)
+            .order_by(AuditLogEntry.id)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
     def register(self, tool: Tool) -> None:
         """Add a tool."""
         if tool.name in self._tools:

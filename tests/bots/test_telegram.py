@@ -19,11 +19,12 @@ from grove.bots.telegram import (
     PRIVATE_BOT_REPLY,
     TELEGRAM_PIECE_LENGTH,
     TelegramBot,
+    check_in_buttons,
     markdown_to_telegram_html,
     split_message,
 )
 from grove.core.database import Channel, Schedule, ScheduleKind, Todo, Vote
-from grove.memory.preferences import Preference, PreferenceProfile
+from grove.memory.preferences import SETUP_REQUEST, Preference, PreferenceProfile
 from grove.tools.registry import Attachment
 from tests.fakes import TEST_CLOCK, TEST_NOW
 
@@ -44,6 +45,7 @@ class FakeChatService:
         self.decide_error: Exception | None = None
         self.received_messages: list[str] = []
         self.votes: list[tuple[int, Vote]] = []
+        self.quiet: list[tuple[int, bool]] = []
         self.new_conversation_channels: list[Channel] = []
 
     async def continue_latest_conversation(self, channel: Channel) -> int:
@@ -63,6 +65,11 @@ class FakeChatService:
     async def save_vote(self, message_id: int, vote: Vote) -> bool:
         """Record the vote."""
         self.votes.append((message_id, vote))
+        return True
+
+    async def set_quiet(self, message_id: int, quiet: bool) -> bool:
+        """Record the choice."""
+        self.quiet.append((message_id, quiet))
         return True
 
     async def get_owner_id(self) -> int:
@@ -579,14 +586,54 @@ async def test_a_long_reply_has_vote_buttons_once_and_a_tap_is_saved() -> None:
     assert (up.text, down.text) == ("👍", "👎 ✓")
 
 
-async def test_strangers_cannot_vote() -> None:
+async def test_a_topic_can_be_silenced_and_allowed_again() -> None:
+    """Each tap flips the button; a vote keeps it, and the vote's tick stays too."""
+    chat_service = FakeChatService()
+    bot = make_bot(chat_service)
+    markup = check_in_buttons(12)
+    labels = []
+    for handler, row in (
+        (bot.handle_quiet_button, 1),
+        (bot.handle_vote_button, 0),
+        (bot.handle_quiet_button, 1),
+    ):
+        tap = make_button_tap(OWNER_ID, markup.inline_keyboard[row][0].callback_data)
+        tap.callback_query.message.reply_markup = markup
+        await handler(tap, None)
+        markup = tap.callback_query.edit_message_reply_markup.call_args.args[0]
+        labels.append([button.text for buttons in markup.inline_keyboard for button in buttons])
+
+    assert chat_service.quiet == [(12, True), (12, False)]
+    assert labels == [
+        ["👍", "👎", "🔕 Quiet · tap to undo"],
+        ["👍 ✓", "👎", "🔕 Quiet · tap to undo"],
+        ["👍 ✓", "👎", "🔕 Quiet this topic"],
+    ]
+
+
+async def test_setup_command_starts_the_interview_in_a_new_chat() -> None:
+    """/setup sends the fixed request, so the chat service knows the setup is on."""
+    chat_service = FakeChatService(reply="What do you do for work?")
+    update = make_update(OWNER_ID, "/setup")
+
+    await make_bot(chat_service).handle_setup(update, None)
+
+    assert chat_service.new_conversation_channels == [Channel.TELEGRAM]
+    assert chat_service.received_messages == [SETUP_REQUEST]
+    assert sent_replies(update) == ["What do you do for work?"]
+
+
+async def test_strangers_cannot_vote_or_silence() -> None:
     """Someone else's tap saves nothing."""
     chat_service = FakeChatService()
+    await make_bot(chat_service).handle_quiet_button(
+        make_button_tap(STRANGER_ID, "quiet:12:on"), None
+    )
     await make_bot(chat_service).handle_vote_button(
         make_button_tap(STRANGER_ID, "vote:12:up"), None
     )
 
-    assert chat_service.votes == []
+    assert chat_service.votes == [] and chat_service.quiet == []
 
 
 async def test_always_allow_tap_approves_and_says_it_will_not_ask_again() -> None:

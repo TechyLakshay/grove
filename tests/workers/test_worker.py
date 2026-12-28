@@ -39,6 +39,7 @@ from grove.workers.worker import (
     ApprovedActionError,
     WorkerServices,
     act_on_trigger,
+    deliver_check_in,
     run_due_schedules,
 )
 from tests.api.test_approvals_flow import make_chat_service
@@ -87,6 +88,10 @@ class FakeNotifier:
 
     async def send_reply(self, reply: ChatReply) -> None:
         """Record the whole reply."""
+        self.replies.append(reply)
+
+    async def send_check_in(self, reply: ChatReply) -> None:
+        """Record a check-in, which has its own buttons."""
         self.replies.append(reply)
 
 
@@ -563,3 +568,19 @@ async def test_without_telegram_everything_still_arrives_in_the_web_app(
     [news], unread = await services.conversation_store.latest_notifications(owner.id)
     assert (news.text, unread) == ("⏰ Reminder: Call mom", 1)
     assert await saved_messages(services) == ["⏰ Reminder: Call mom"]
+
+
+async def test_a_check_in_is_in_the_chat_and_its_buttons_know_the_message(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The message sent to Telegram carries the ID of the one saved in the chat."""
+    services, notifier = make_services(database_session_factory, tmp_path, monkeypatch, [])
+
+    message_id = await deliver_check_in(services, "Rahul is waiting.")
+
+    assert [(reply.text, reply.message_id) for reply in notifier.replies] == [
+        ("Rahul is waiting.", message_id)
+    ]
+    assert await saved_messages(services) == ["Rahul is waiting."]

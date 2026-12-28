@@ -168,6 +168,7 @@ async def test_a_correction_replaces_the_old_fact(
     old = await memory_service.add_memory(
         owner.id, "Owner's sister lives in Delhi.", MemoryKind.FACT
     )
+    await memory_service.update_memory(owner.id, old.id, pinned=True)
     extraction_reply = json.dumps(
         {
             "facts": [
@@ -189,6 +190,8 @@ async def test_a_correction_replaces_the_old_fact(
         "Owner drinks tea daily.",
         "Owner's sister lives in Pune.",
     ]
+    # The same memory with new words, so the owner's pin stays.
+    assert [memory.id for memory in memories if memory.pinned] == [old.id]
 
 
 def test_known_memories_are_numbered_and_plans_are_not_facts() -> None:

@@ -9,6 +9,7 @@ import httpx
 import pytest
 from argon2 import PasswordHasher
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from grove.agent.approvals import AlwaysAllowedFile, ApprovalStore
@@ -27,8 +28,19 @@ from grove.api.auth import (
 from grove.api.chat import ChatService
 from grove.api.web import WebServices
 from grove.api.web_views import AppearanceFile, app_for_tool
-from grove.core.database import AuditLogEntry, Channel, ToolAccess, ToolCallStatus
+from grove.core.database import (
+    EMBEDDING_DIMENSIONS,
+    AuditLogEntry,
+    Channel,
+    Memory,
+    MemoryKind,
+    Message,
+    ToolAccess,
+    ToolCallStatus,
+    User,
+)
 from grove.core.health import HealthChecker, WorkerHeartbeat
+from grove.learning.skills import SkillLibrary
 from grove.memory.conversations import ConversationStore
 from grove.memory.preferences import UserFile
 from grove.memory.schedules import ScheduleService
@@ -82,6 +94,10 @@ PROTECTED_ROUTES = [
     ("DELETE", "/api/schedules/1"),
     ("GET", "/api/activity"),
     ("GET", "/api/memories"),
+    ("PATCH", "/api/memories/1"),
+    ("GET", "/api/skills"),
+    ("DELETE", "/api/skills/weekly-email"),
+    ("PUT", "/api/messages/1/quiet"),
     ("DELETE", "/api/memories/1"),
     ("GET", "/api/profile"),
     ("PUT", "/api/profile"),
@@ -145,6 +161,7 @@ async def web_client(
         schedules=ScheduleService(factory, TEST_CLOCK),
         memory=MemoryService(factory, model_router, UserFile(tmp_path), TEST_CLOCK),
         user_file=UserFile(tmp_path),
+        skills=SkillLibrary(tmp_path, model_router),
         appearance=AppearanceFile(tmp_path),
         always_allowed=AlwaysAllowedFile(tmp_path),
         tool_registry=ToolRegistry(factory),
@@ -521,3 +538,59 @@ async def test_the_bell_counts_what_is_new_until_it_was_seen(
     ]
     # No worker beats in this test, and the page must say so.
     assert now["worker_running"] is False
+
+
+async def test_a_memory_can_be_corrected_and_pinned_and_says_where_it_is_from(
+    web_client: httpx.AsyncClient, database_session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """The page links to the chat a memory was learned in; unknown numbers are a 404."""
+    await sign_in(web_client)
+    answer = await web_client.post("/api/chat", json={"message": "hello"}, headers=SAME_SITE)
+    chat_id = dict(stream_events(answer.text))["done"]["conversation_id"]
+    async with database_session_factory() as session:
+        message = await session.scalar(select(Message).where(Message.conversation_id == chat_id))
+        owner_id = await session.scalar(select(User.id))
+        memory = Memory(
+            user_id=owner_id,
+            content="Owner drinks tea",
+            embedding=[1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1),
+            kind=MemoryKind.FACT,
+            source_message_id=message.id,
+        )
+        session.add(memory)
+        await session.commit()
+
+    path = f"/api/memories/{memory.id}"
+    change = {"content": "Owner drinks coffee", "pinned": True}
+    changed = await web_client.patch(path, json=change, headers=SAME_SITE)
+    unknown = await web_client.patch("/api/memories/9999", json=change, headers=SAME_SITE)
+
+    [shown] = (await web_client.get("/api/memories")).json()
+    assert shown == changed.json()
+    assert (shown["content"], shown["pinned"], shown["conversation_id"]) == (
+        "Owner drinks coffee",
+        True,
+        chat_id,
+    )
+    assert unknown.status_code == 404
+
+
+async def test_skills_are_listed_and_deleted_but_no_other_file_can_be(
+    web_client: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    """Only names that exist can be deleted, so a path out of the folder reaches nothing."""
+    await sign_in(web_client)
+    folder = tmp_path / "skills"
+    folder.mkdir()
+    (folder / "weekly-email.md").write_text("# Weekly email\n\nWhen: weekly\n\n1. Write it.\n")
+    (tmp_path / "user.md").write_text("private")
+
+    listed = (await web_client.get("/api/skills")).json()
+    escaped = await web_client.delete("/api/skills/..%5Cuser", headers=SAME_SITE)
+    deleted = await web_client.delete("/api/skills/weekly-email", headers=SAME_SITE)
+
+    assert listed == [
+        {"id": "weekly-email", "name": "Weekly email", "when": "weekly", "steps": ["Write it."]}
+    ]
+    assert (escaped.status_code, deleted.status_code) == (404, 204)
+    assert (tmp_path / "user.md").exists() and list(folder.iterdir()) == []

@@ -171,7 +171,8 @@ export function CustomizePage() {
           </div>
           <p className="customize__caption">
             {current.name.trim() || 'Your assistant'} the{' '}
-            {chosen ? chosen[1].toLowerCase() : 'sprout'} shows up in chat and on Home.
+            {chosen ? chosen[1].toLowerCase() : 'sprout'}. The name shows everywhere in the app; the
+            character shows only here.
           </p>
           {error && (
             <p className="inline-error" role="alert">

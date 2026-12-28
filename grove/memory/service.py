@@ -4,13 +4,14 @@ Facts and events live in Postgres with embeddings (found by meaning); the owner'
 and preferences live in `user.md` (small, always used, and editable by the owner).
 """
 
+from collections.abc import Sequence
 from datetime import timedelta
 
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from grove.core.config import Clock
-from grove.core.database import EMBEDDING_DIMENSIONS, Memory, MemoryKind
+from grove.core.database import EMBEDDING_DIMENSIONS, Memory, MemoryKind, Message
 from grove.memory.preferences import Preference, PreferenceProfile, UserFile, about_me_for_prompt
 from grove.models.router import ModelRouter
 
@@ -144,6 +145,53 @@ class MemoryService:
         async with self._session_factory() as session:
             return list((await session.scalars(newest_first)).all())
 
+    async def update_memory(
+        self,
+        user_id: int,
+        memory_id: int,
+        content: str | None = None,
+        pinned: bool | None = None,
+        source_message_id: int | None = None,
+    ) -> Memory | None:
+        """Change a memory's text or pin; None if the owner has no memory with that ID."""
+        # Embedded first, so no database session stays open while the model works.
+        embedding = None if content is None else await self._embed(content)
+        async with self._session_factory() as session:
+            memory = await session.get(Memory, memory_id)
+            if memory is None or memory.user_id != user_id:
+                return None
+            if content is not None:
+                memory.content = content
+                memory.embedding = embedding
+            if pinned is not None:
+                memory.pinned = pinned
+            if source_message_id is not None:
+                # Corrected in a chat, so "next Friday" in it now counts from today.
+                memory.source_message_id = source_message_id
+                memory.created_at = self.clock.now()
+            await session.commit()
+            return memory
+
+    async def pinned_memories(self, user_id: int) -> list[Memory]:
+        """The memories the owner pinned, oldest first."""
+        statement = (
+            select(Memory).where(Memory.user_id == user_id, Memory.pinned).order_by(Memory.id)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def source_conversations(self, memories: Sequence[Memory]) -> dict[int, int]:
+        """The chat each memory was learned in, by memory ID; deleted chats are left out."""
+        message_ids = {memory.source_message_id for memory in memories} - {None}
+        statement = select(Message.id, Message.conversation_id).where(Message.id.in_(message_ids))
+        async with self._session_factory() as session:
+            chats = {row.id: row.conversation_id for row in await session.execute(statement)}
+        return {
+            memory.id: chats[memory.source_message_id]
+            for memory in memories
+            if memory.source_message_id in chats
+        }
+
     async def forget_memory(self, user_id: int, memory_id: int) -> bool:
         """Delete one memory; return False if the owner has no memory with that ID."""
         statement = delete(Memory).where(Memory.id == memory_id, Memory.user_id == user_id)
@@ -153,10 +201,13 @@ class MemoryService:
         return result.rowcount > 0
 
     async def build_context(self, user_id: int, message: str) -> str | None:
-        """Return the preferences and the memories most relevant to a message, for the prompt."""
+        """Return preferences, pinned memories, and those relevant to a message, for the prompt."""
         profile = await self.get_profile()
-        memories = await self.relevant_memories(user_id, message)
-        return format_memory_context(profile, memories, self.clock)
+        pinned = await self.pinned_memories(user_id)
+        pinned_ids = {memory.id for memory in pinned}
+        relevant = await self.relevant_memories(user_id, message)
+        others = [memory for memory in relevant if memory.id not in pinned_ids]
+        return format_memory_context(profile, [*pinned, *others], self.clock)
 
     async def about_owner_context(self) -> str | None:
         """Return the owner's "About me" text as a prompt section, or None if it is empty."""

@@ -50,7 +50,7 @@ export function ConnectorsPage() {
   const matches = (text: string) => needle === '' || text.toLowerCase().includes(needle);
 
   return (
-    <PageFrame title="Connectors">
+    <PageFrame>
       <div className="page-intro">
         <div>
           <h1 className="page-title">Connectors</h1>

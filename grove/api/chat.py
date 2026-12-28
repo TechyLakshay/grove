@@ -1,7 +1,7 @@
 """The `/chat` endpoint: streams the model's reply, using and growing long-term memory."""
 
 import asyncio
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Coroutine
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
@@ -24,8 +24,10 @@ from grove.core.database import (
     Vote,
 )
 from grove.core.logging import get_logger
+from grove.learning.skills import SkillLibrary, skill_section
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
 from grove.memory.extraction import MemoryExtractor, worth_extracting
+from grove.memory.preferences import SAVE_ABOUT_ME_TOOL, setup_section
 from grove.memory.schedules import (
     SCHEDULED_ACTION_PREFIX,
     ScheduleService,
@@ -133,6 +135,9 @@ SENT_TODAY_FORMAT = "%H:%M"
 SENT_EARLIER_FORMAT = "%a %d %b %H:%M"
 MAX_MESSAGE_LENGTH = 8000
 CHAT_RUN_PREFIX = "chat-"
+SKILL_LEARNED_TEXT = (
+    "I saved how I did this as a skill: {name}. You can read or delete it on the Memories page."
+)
 # After this long without a message, the next one starts a fresh conversation, so requests
 # from days ago stop coming back. Memories, to-dos, and schedules still carry over.
 CONVERSATION_GAP = timedelta(hours=6)
@@ -322,6 +327,7 @@ class ChatService:
         identity_path: Path,
         clock: Clock,
         always_allowed: AlwaysAllowedFile | None = None,
+        skills: SkillLibrary | None = None,
     ) -> None:
         """Use the given store for history, the agent for replies, and services for memory."""
         self._conversation_store = conversation_store
@@ -334,7 +340,8 @@ class ChatService:
         self._identity_path = identity_path
         self._clock = clock
         self._always_allowed = always_allowed
-        # Running extractions; kept here so Python does not garbage-collect them mid-run.
+        self._skills = skills
+        # Running learning tasks; kept here so Python does not garbage-collect them mid-run.
         self._background_tasks: set[asyncio.Task[object]] = set()
 
     async def get_owner_id(self) -> int:
@@ -436,13 +443,15 @@ class ChatService:
             conversation_id, MessageRole.USER, user_message
         )
         history = await self._conversation_store.recent_messages(conversation_id)
-        turns = await self._build_prompt(conversation.user_id, user_message, history)
+        turns, extra_tools = await self._build_prompt(conversation.user_id, user_message, history)
 
         reply_parts: list[str] = []
         # One agent run per message; its ID ties together the run's checkpoints and audit rows.
         run_id = f"{CHAT_RUN_PREFIX}{saved_message.id}"
         key = conversation_key(conversation_id)
-        replied = self._agent_runner.stream_reply(run_id, turns, key, conversation.auto_approve)
+        replied = self._agent_runner.stream_reply(
+            run_id, turns, key, conversation.auto_approve, extra_tools
+        )
         async for text in replied:
             reply_parts.append(text)
             yield text
@@ -467,16 +476,25 @@ class ChatService:
 
     async def _build_prompt(
         self, user_id: int, request: str, history: list[Message]
-    ) -> list[ChatTurn]:
-        """Everything the agent is told: persona, rules, what Grove knows, and the messages."""
+    ) -> tuple[list[ChatTurn], list[str]]:
+        """Everything the agent is told, and the tools that go with it.
+
+        That is the persona, the rules, what Grove knows, how to do this task, and the messages.
+        """
         about_owner = await self._memory_service.about_owner_context()
         memory_context = await self._memory_service.build_context(user_id, request)
         planner_sections = await self._planner_context.sections(user_id, self._clock)
         # Read on every message, so edits to the identity file apply without a restart.
         identity = await load_identity(self._identity_path)
         away = await self._away_section(user_id, history[-1])
-        context_sections = [about_owner, memory_context, *planner_sections, away]
-        return build_chat_turns(identity, context_sections, history, self._clock.now())
+        owner_messages = [item.content for item in history if item.role == MessageRole.USER]
+        setup = setup_section(owner_messages, await self._memory_service.get_profile())
+        skill = None if self._skills is None else await self._skills.find(request)
+        recipe = None if skill is None else skill_section(skill)
+        tools = [SAVE_ABOUT_ME_TOOL] if setup is not None else []
+        tools += skill.tools if skill is not None else []
+        context_sections = [about_owner, memory_context, *planner_sections, away, setup, recipe]
+        return build_chat_turns(identity, context_sections, history, self._clock.now()), tools
 
     async def _away_section(self, user_id: int, message: Message) -> str | None:
         """How long the owner was away; only when they write themselves, not for a due job."""
@@ -495,9 +513,10 @@ class ChatService:
         """
         conversation = await self._conversation_store.get_conversation(conversation_id)
         message = Message(role=MessageRole.USER, content=request, created_at=self._clock.now())
-        turns = await self._build_prompt(conversation.user_id, request, [message])
+        turns, extra_tools = await self._build_prompt(conversation.user_id, request, [message])
         key = conversation_key(conversation_id)
-        pieces = [text async for text in self._agent_runner.stream_reply(run_id, turns, key)]
+        replied = self._agent_runner.stream_reply(run_id, turns, key, extra_tools=extra_tools)
+        pieces = [text async for text in replied]
         return ChatReply(
             text="".join(pieces),
             attachments=self._tool_outbox.take(run_id),
@@ -511,7 +530,27 @@ class ChatService:
     async def save_vote(self, message_id: int, vote: Vote) -> bool:
         """Save the owner's 👍 or 👎 on a reply; False if there is no such reply."""
         owner_id = await self.get_owner_id()
-        return await self._conversation_store.save_vote(owner_id, message_id, vote)
+        saved = await self._conversation_store.save_vote(owner_id, message_id, vote)
+        if saved and vote == Vote.UP and self._skills is not None:
+            self._run_in_background(self._learn_skill(message_id), "skill_learning_failed")
+        return saved
+
+    async def set_quiet(self, message_id: int, quiet: bool) -> bool:
+        """Silence a check-in's topic, or allow it again; False if it was no check-in."""
+        owner_id = await self.get_owner_id()
+        return await self._conversation_store.set_quiet(owner_id, message_id, quiet)
+
+    async def _learn_skill(self, reply_id: int) -> None:
+        """Write down how a liked task was done, and tell the owner behind the bell."""
+        request = await self._conversation_store.request_for(reply_id)
+        if request is None:
+            return
+        calls = await self._agent_runner.finished_calls(f"{CHAT_RUN_PREFIX}{request.id}")
+        skill = await self._skills.learn(request.content, calls)
+        if skill is not None:
+            await self._conversation_store.add_notification(
+                request.conversation_id, SKILL_LEARNED_TEXT.format(name=skill.name)
+            )
 
     async def _save_reply(self, conversation_id: int, reply: str) -> list[SavedReply]:
         """Save Grove's reply; a run that paused before writing anything leaves no message."""
@@ -567,20 +606,24 @@ class ChatService:
         source_message_id: int,
     ) -> None:
         """Start memory extraction without making the owner wait for it."""
-        task = asyncio.create_task(
-            self._memory_extractor.learn_from_exchange(
-                user_id, user_message, reply, earlier_turns, source_message_id
-            )
+        learning = self._memory_extractor.learn_from_exchange(
+            user_id, user_message, reply, earlier_turns, source_message_id
         )
-        self._background_tasks.add(task)
-        task.add_done_callback(self._finish_background_task)
+        self._run_in_background(learning, "memory_extraction_failed")
 
-    def _finish_background_task(self, task: asyncio.Task[object]) -> None:
-        """Forget a finished extraction and log it if it failed."""
-        self._background_tasks.discard(task)
-        # A failed extraction only means nothing was learned; the reply was already sent.
-        if not task.cancelled() and task.exception() is not None:
-            logger.error("memory_extraction_failed", error=repr(task.exception()))
+    def _run_in_background(self, work: Coroutine[object, object, object], failed: str) -> None:
+        """Do some learning without making the owner wait; `failed` is what to log if it fails."""
+        task = asyncio.create_task(work)
+        self._background_tasks.add(task)
+
+        def finish(task: asyncio.Task[object]) -> None:
+            """Forget the finished task and log it if it failed."""
+            self._background_tasks.discard(task)
+            # A failure only means nothing was learned; the reply was already sent.
+            if not task.cancelled() and task.exception() is not None:
+                logger.error(failed, error=repr(task.exception()))
+
+        task.add_done_callback(finish)
 
 
 def get_chat_service(request: Request) -> ChatService:

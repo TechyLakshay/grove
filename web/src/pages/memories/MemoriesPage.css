@@ -55,7 +55,7 @@
 .about-text {
   width: 100%;
   padding: 14px;
-  border-radius: 14px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
@@ -141,11 +141,11 @@
   color: var(--muted);
 }
 
-.memory-row__forget {
+.memory-row__button {
   width: 32px;
   height: 32px;
   flex: none;
-  border-radius: 16px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
@@ -153,4 +153,23 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+.memory-row__button[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+.memory-row__button[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+.memory-row summary {
+  cursor: pointer;
+}
+
+.skill-steps {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.6;
 }

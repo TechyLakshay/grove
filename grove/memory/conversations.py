@@ -13,6 +13,7 @@ from grove.core.database import (
     Message,
     MessageRole,
     Notification,
+    Nudge,
     User,
     Vote,
 )
@@ -116,6 +117,62 @@ class ConversationStore:
             await session.execute(save)
             await session.commit()
         return True
+
+    async def set_quiet(self, user_id: int, message_id: int, quiet: bool) -> bool:
+        """Stop (or allow again) check-ins on a message's topic; False if it was no check-in."""
+        statement = (
+            update(Nudge)
+            .where(Nudge.user_id == user_id, Nudge.message_id == message_id)
+            .values(quiet=quiet)
+        )
+        async with self._session_factory() as session:
+            changed = (await session.execute(statement)).rowcount
+            await session.commit()
+        return changed > 0
+
+    async def quiet_choices(self, conversation_id: int) -> dict[int, bool]:
+        """The check-ins in one conversation by message ID, and whether each topic is quiet."""
+        statement = (
+            select(Nudge.message_id, Nudge.quiet)
+            .join(Message, Message.id == Nudge.message_id)
+            .where(Message.conversation_id == conversation_id)
+        )
+        async with self._session_factory() as session:
+            return {row.message_id: row.quiet for row in await session.execute(statement)}
+
+    async def quiet_topics(self, user_id: int) -> list[str]:
+        """What the owner doesn't want to hear about unasked."""
+        statement = (
+            select(func.coalesce(Nudge.topic, Nudge.message))
+            .where(Nudge.user_id == user_id, Nudge.quiet)
+            .order_by(Nudge.id)
+        )
+        async with self._session_factory() as session:
+            return list((await session.scalars(statement)).all())
+
+    async def request_for(self, reply_id: int) -> Message | None:
+        """The owner's message that a reply answers; None if Grove wrote unasked."""
+        async with self._session_factory() as session:
+            reply = await session.get(Message, reply_id)
+            if reply is None:
+                return None
+            # What Grove sends unasked is always behind the bell too, with the same words.
+            unasked = select(Notification.id).where(
+                Notification.conversation_id == reply.conversation_id,
+                Notification.text == reply.content,
+            )
+            if await session.scalar(unasked.limit(1)) is not None:
+                return None
+            return await session.scalar(
+                select(Message)
+                .where(
+                    Message.conversation_id == reply.conversation_id,
+                    Message.role == MessageRole.USER,
+                    Message.id < reply_id,
+                )
+                .order_by(Message.id.desc())
+                .limit(1)
+            )
 
     async def votes(self, conversation_id: int) -> dict[int, Vote]:
         """The owner's votes in one conversation, by message ID."""

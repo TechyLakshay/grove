@@ -1,114 +1,196 @@
 /* Grove's colour tokens. Every component uses these through var(--...).
-   .g-light and .g-dark are set on <html> by the theme switch; before React starts, the OS
-   preference decides (the media query below), so the page never flashes the wrong theme. */
+   Warm near-black with ivory buttons is the default; copper marks
+   only small things that need attention; the theme switch puts .g-light on <html>. */
 
 :root,
-.g-light {
-  color-scheme: light;
-  --bg: #fbfbf9;
-  --surface: #ffffff;
-  --surface-2: #f4f3ef;
-  --border: #e6e4de;
-  --text: #1c1f1e;
-  --text-2: #3a403d;
-  --muted: #666c68;
-  --bubble: #f2f2ef;
-  --warn-bg: #fff6f1;
-  --warn-line: #f0d3c4;
-  --warn-text: #7e2f18;
-  --ok-bg: #e4f1eb;
-  --ok-text: #1f6b52;
-  --bad-bg: #fbe9e6;
-  --bad-text: #a3301f;
-  --violet-bg: #eceafb;
-  --violet-text: #4b3fa8;
-  --strong: #1c1f1e;
-  --on-strong: #ffffff;
-  --rail: #f1f0ec;
-  --panel: #fafaf8;
-  --glow-a: 0.55;
-  --shadow: rgba(28, 31, 30, 0.07);
-  --focus: #14805e;
-  --backdrop: #e9e8e3;
-}
-
 .g-dark {
   color-scheme: dark;
-  --bg: #0d1110;
-  --surface: #161c1a;
-  --surface-2: #1d2422;
-  --border: #29322f;
-  --text: #ecf2ef;
-  --text-2: #c7d1cd;
-  --muted: #94a19b;
-  --bubble: #1d2422;
-  --warn-bg: #2b1b15;
-  --warn-line: #4d2d21;
-  --warn-text: #f6b59b;
-  --ok-bg: #14302a;
-  --ok-text: #8fe0bc;
-  --bad-bg: #35181a;
-  --bad-text: #f2a3a0;
-  --violet-bg: #232042;
-  --violet-text: #c3bbfa;
-  --strong: #ecf2ef;
-  --on-strong: #0d1110;
-  --rail: #0a0e0d;
-  --panel: #111614;
-  --glow-a: 0.22;
-  --shadow: rgba(0, 0, 0, 0.45);
-  --focus: #8fe0bc;
-  --backdrop: #070a09;
+  --bg: #111110;
+  --surface: #1a1918;
+  --surface-2: #252422;
+  --card: #181716;
+  --sidebar: #141312;
+  --panel: #1a1918;
+  --column: #131211;
+  --border: rgba(255, 250, 240, 0.09);
+  --hover: rgba(255, 250, 240, 0.045);
+  --text: #f0eee9;
+  --text-2: #cbc8c1;
+  --muted: #9d9990;
+  --bubble: #2a2826;
+  --on-bubble: #f0eee9;
+  --strong: #ece9e2;
+  --strong-hover: #ffffff;
+  --on-strong: #191816;
+  --accent: #d4936c;
+  --accent-hover: #e0a683;
+  --accent-line: #d4936c;
+  --accent-text: #e3ab88;
+  --accent-soft: rgba(255, 250, 240, 0.08);
+  --warn-bg: rgba(226, 184, 92, 0.12);
+  --warn-text: #e3c07a;
+  --ok-bg: rgba(125, 186, 140, 0.13);
+  --ok-text: #93c9a1;
+  --bad-bg: rgba(222, 128, 116, 0.12);
+  --bad-text: #e5a399;
+  --violet-bg: #252422;
+  --violet-text: #cbc8c1;
+  --shadow: rgba(0, 0, 0, 0.3);
+  --on-accent: #1b120c;
+  --focus: #d4936c;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not(.g-light) {
-    color-scheme: dark;
-    --bg: #0d1110;
-    --surface: #161c1a;
-    --surface-2: #1d2422;
-    --border: #29322f;
-    --text: #ecf2ef;
-    --text-2: #c7d1cd;
-    --muted: #94a19b;
-    --bubble: #1d2422;
-    --warn-bg: #2b1b15;
-    --warn-line: #4d2d21;
-    --warn-text: #f6b59b;
-    --ok-bg: #14302a;
-    --ok-text: #8fe0bc;
-    --bad-bg: #35181a;
-    --bad-text: #f2a3a0;
-    --violet-bg: #232042;
-    --violet-text: #c3bbfa;
-    --strong: #ecf2ef;
-    --on-strong: #0d1110;
-    --rail: #0a0e0d;
-    --panel: #111614;
-    --glow-a: 0.22;
-    --shadow: rgba(0, 0, 0, 0.45);
-    --focus: #8fe0bc;
-    --backdrop: #070a09;
-  }
-}
-
-/* Colours that are the same in both themes. */
-:root {
-  --accent: #14805e;
+.g-light {
+  color-scheme: light;
+  --bg: #faf9f7;
+  --surface: #ffffff;
+  --surface-2: #efede8;
+  --card: #ffffff;
+  --sidebar: #f4f2ee;
+  --panel: #ffffff;
+  --column: #f7f5f2;
+  --border: #e3e0d9;
+  --hover: rgba(50, 40, 20, 0.045);
+  --text: #1d1c1a;
+  --text-2: #403d38;
+  --muted: #69655d;
+  --bubble: #ebe8e2;
+  --on-bubble: #1d1c1a;
+  --strong: #262421;
+  --strong-hover: #3d3a35;
+  --on-strong: #ffffff;
+  --accent: #a65a30;
+  --accent-hover: #8d4a25;
+  --accent-line: #b0663b;
+  --accent-text: #8d4a25;
+  --accent-soft: rgba(50, 40, 20, 0.08);
+  --warn-bg: #f8efd9;
+  --warn-text: #72530f;
+  --ok-bg: #e5f0e7;
+  --ok-text: #2f6540;
+  --bad-bg: #f8e8e5;
+  --bad-text: #98382a;
+  --violet-bg: #efede8;
+  --violet-text: #403d38;
+  --shadow: rgba(40, 30, 10, 0.05);
   --on-accent: #ffffff;
-  --online: #2e9e6b;
-  --alert: #c8462c;
-  --orb: radial-gradient(circle at 30% 30%, #b8f5d8 0%, #3cc48f 35%, #1d7f8c 70%, #5b4fcf 100%);
-  --orb-shadow: rgba(46, 160, 120, 0.35);
-  --glow: #9be7c4;
-  --font-body: 'Inter', system-ui, sans-serif;
-  --font-display: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  --focus: #a65a30;
+}
 
-  /* The Chat page's "Today" panel is always dark (aurora and stars). */
-  --night: #0b1513;
-  --night-text: #eef5f2;
-  --night-muted: #a9bdb5;
-  --night-soft: #cfe0d9;
-  --night-mint: #9be7c4;
-  --night-orange: #f4a27f;
+/* The other colour themes from Settings. Each one only picks its accent;
+   the greys around it are mixed from that accent, so they always match. */
+
+.g-dark[data-color='graphite'] {
+  --accent: #dcdce0;
+}
+
+.g-light[data-color='graphite'] {
+  --accent: #3a3a3f;
+}
+
+.g-dark[data-color='blue'] {
+  --accent: #7aa7ee;
+}
+
+.g-light[data-color='blue'] {
+  --accent: #2f62b5;
+}
+
+.g-dark[data-color='teal'] {
+  --accent: #62bdb8;
+}
+
+.g-light[data-color='teal'] {
+  --accent: #1c6c6b;
+}
+
+.g-dark[data-color='green'] {
+  --accent: #7dbb8c;
+}
+
+.g-light[data-color='green'] {
+  --accent: #2f7046;
+}
+
+.g-dark[data-color='amber'] {
+  --accent: #dfb055;
+}
+
+.g-light[data-color='amber'] {
+  --accent: #855600;
+}
+
+.g-dark[data-color='rose'] {
+  --accent: #e58fa5;
+}
+
+.g-light[data-color='rose'] {
+  --accent: #ab3757;
+}
+
+.g-dark[data-color='violet'] {
+  --accent: #ab98ea;
+}
+
+.g-light[data-color='violet'] {
+  --accent: #6a4bb5;
+}
+
+.g-dark[data-color]:not([data-color='copper']) {
+  --bg: color-mix(in srgb, var(--accent) 4%, #0f0f10);
+  --surface: color-mix(in srgb, var(--accent) 5%, #18181a);
+  --surface-2: color-mix(in srgb, var(--accent) 7%, #232325);
+  --card: color-mix(in srgb, var(--accent) 5%, #161618);
+  --sidebar: color-mix(in srgb, var(--accent) 5%, #121213);
+  --panel: color-mix(in srgb, var(--accent) 5%, #18181a);
+  --column: color-mix(in srgb, var(--accent) 4%, #111112);
+  --border: color-mix(in srgb, var(--accent) 16%, #242426);
+  --hover: color-mix(in srgb, var(--accent) 6%, transparent);
+  --text: color-mix(in srgb, var(--accent) 4%, #eeeeef);
+  --text-2: color-mix(in srgb, var(--accent) 8%, #c6c6c9);
+  --muted: color-mix(in srgb, var(--accent) 12%, #9a9a9e);
+  --bubble: color-mix(in srgb, var(--accent) 14%, #232325);
+  --on-bubble: color-mix(in srgb, var(--accent) 4%, #eeeeef);
+  --strong-hover: color-mix(in srgb, var(--accent) 80%, white);
+  --accent-hover: color-mix(in srgb, var(--accent) 80%, white);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --violet-bg: color-mix(in srgb, var(--accent) 7%, #232325);
+  --violet-text: color-mix(in srgb, var(--accent) 8%, #c6c6c9);
+  --accent-line: var(--accent);
+  --accent-text: var(--accent);
+  --focus: var(--accent);
+  --strong: var(--accent);
+  --on-strong: #141416;
+  --on-accent: #141416;
+}
+
+.g-light[data-color]:not([data-color='copper']) {
+  --bg: color-mix(in srgb, var(--accent) 3%, #fafafa);
+  --surface-2: color-mix(in srgb, var(--accent) 7%, #f1f1f2);
+  --sidebar: color-mix(in srgb, var(--accent) 5%, #f5f5f6);
+  --column: color-mix(in srgb, var(--accent) 4%, #f8f8f9);
+  --border: color-mix(in srgb, var(--accent) 10%, #e4e4e6);
+  --hover: color-mix(in srgb, var(--accent) 5%, transparent);
+  --text: color-mix(in srgb, var(--accent) 6%, #1b1b1d);
+  --text-2: color-mix(in srgb, var(--accent) 8%, #3e3e41);
+  --muted: color-mix(in srgb, var(--accent) 12%, #626266);
+  --bubble: color-mix(in srgb, var(--accent) 11%, #eeeeef);
+  --on-bubble: color-mix(in srgb, var(--accent) 6%, #1b1b1d);
+  --strong-hover: color-mix(in srgb, var(--accent) 85%, black);
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, black);
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --violet-bg: color-mix(in srgb, var(--accent) 7%, #f1f1f2);
+  --violet-text: color-mix(in srgb, var(--accent) 8%, #3e3e41);
+  --accent-line: var(--accent);
+  --accent-text: var(--accent);
+  --focus: var(--accent);
+  --strong: var(--accent);
+}
+
+/* Colours and fonts that are the same in both themes. */
+:root {
+  --online: #7dba8c;
+  --alert: var(--accent);
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-display: 'Inter', system-ui, sans-serif;
 }

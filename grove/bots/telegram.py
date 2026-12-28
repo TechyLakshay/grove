@@ -6,6 +6,7 @@ so Grove needs no public URL.
 
 import html
 import re
+from collections.abc import Sequence
 
 from telegram import (
     Bot,
@@ -30,7 +31,7 @@ from grove.agent.approvals import ApprovalNotPendingError
 from grove.api.chat import ApprovalRequest, ChatReply, ChatService
 from grove.core.database import Channel, Memory, ScheduleKind, Vote
 from grove.core.logging import get_logger
-from grove.memory.preferences import PreferenceProfile, about_me_for_prompt
+from grove.memory.preferences import SETUP_REQUEST, PreferenceProfile, about_me_for_prompt
 from grove.memory.schedules import ScheduleService, format_schedule
 from grove.memory.service import MemoryService
 from grove.memory.todos import TodoService, format_todo
@@ -41,6 +42,7 @@ logger = get_logger(__name__)
 
 WELCOME_REPLY = (
     "Hi, I'm Grove. Send me a message to chat.\n"
+    "/setup lets me get to know you with a few questions, "
     "/new starts a fresh conversation, /memory shows what I remember, "
     "/forget removes something, /todos lists your to-dos, "
     "/reminders shows your reminders, /schedules shows jobs I do at set times, "
@@ -125,6 +127,13 @@ VOTE_BUTTON_PREFIX = "vote"
 VOTE_BUTTON_PATTERN = rf"^{VOTE_BUTTON_PREFIX}:\d+:({Vote.UP}|{Vote.DOWN})$"
 VOTE_LABELS = {Vote.UP: "👍", Vote.DOWN: "👎"}
 VOTE_SAVED_REPLY = "Thanks, noted."
+# Quiet buttons look like "quiet:12:on".
+QUIET_BUTTON_PREFIX = "quiet"
+QUIET_BUTTON_PATTERN = rf"^{QUIET_BUTTON_PREFIX}:\d+:(on|off)$"
+QUIET_LABEL = "🔕 Quiet this topic"
+UNQUIET_LABEL = "🔕 Quiet · tap to undo"
+QUIET_REPLY = "Okay, I won't bring this up again."
+UNQUIET_REPLY = "Okay, I may bring this up again."
 VOTE_NOT_SAVED_REPLY = "That reply was deleted."
 DECIDED_TEMPLATE = "🔐 {summary}\n\n{outcome}"
 
@@ -188,6 +197,20 @@ def approval_buttons(request: ApprovalRequest) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+def check_in_buttons(message_id: int, quiet: bool = False) -> InlineKeyboardMarkup:
+    """👍 and 👎 for a check-in, and a button that silences its topic (or allows it again)."""
+    [votes] = vote_buttons(message_id).inline_keyboard
+    data = f"{QUIET_BUTTON_PREFIX}:{message_id}:{'off' if quiet else 'on'}"
+    label = UNQUIET_LABEL if quiet else QUIET_LABEL
+    return InlineKeyboardMarkup([votes, [InlineKeyboardButton(label, callback_data=data)]])
+
+
+def button_rows(query: CallbackQuery) -> Sequence[Sequence[InlineKeyboardButton]]:
+    """The buttons under the tapped message; empty when it is too old for Telegram to say."""
+    markup = getattr(query.message, "reply_markup", None)
+    return markup.inline_keyboard if markup is not None else ()
+
+
 def vote_buttons(message_id: int | None, chosen: Vote | None = None) -> InlineKeyboardMarkup | None:
     """👍 and 👎 for a saved reply, with a tick on the chosen one."""
     if message_id is None:
@@ -238,6 +261,14 @@ class TelegramNotifier:
             await self.send(text)
         except TelegramError as error:
             logger.error("telegram_alert_failed", error=repr(error))
+
+    async def send_check_in(self, reply: ChatReply) -> None:
+        """Send something Grove noticed; if Telegram can't be reached, only log it."""
+        try:
+            async with self._bot:
+                await self._send_piece(reply.text, check_in_buttons(reply.message_id))
+        except TelegramError as error:
+            logger.error("telegram_check_in_failed", error=repr(error))
 
     async def send_reply(self, reply: ChatReply) -> None:
         """Send a whole Grove reply: its text, pictures, and Approve/Reject prompts.
@@ -305,6 +336,7 @@ class TelegramBot:
         self._application = Application.builder().token(token).build()
         self._application.add_handler(CommandHandler("start", self.handle_start))
         self._application.add_handler(CommandHandler("new", self.handle_new))
+        self._application.add_handler(CommandHandler("setup", self.handle_setup))
         self._application.add_handler(CommandHandler("memory", self.handle_memory))
         self._application.add_handler(CommandHandler("forget", self.handle_forget))
         self._application.add_handler(CommandHandler(["todos", "tasks"], self.handle_todos))
@@ -320,6 +352,9 @@ class TelegramBot:
         )
         self._application.add_handler(
             CallbackQueryHandler(self.handle_vote_button, pattern=VOTE_BUTTON_PATTERN)
+        )
+        self._application.add_handler(
+            CallbackQueryHandler(self.handle_quiet_button, pattern=QUIET_BUTTON_PATTERN)
         )
         self._application.add_error_handler(self.handle_error)
 
@@ -348,6 +383,15 @@ class TelegramBot:
             return
         await self._chat_service.start_new_conversation(Channel.TELEGRAM)
         await update.message.reply_text(NEW_CONVERSATION_REPLY)
+
+    async def handle_setup(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """Start the setup interview in a fresh conversation."""
+        if await self._reject_if_not_owner(update):
+            return
+        await update.effective_chat.send_chat_action(ChatAction.TYPING)
+        conversation_id = await self._chat_service.start_new_conversation(Channel.TELEGRAM)
+        reply = await self._chat_service.reply(conversation_id, SETUP_REQUEST)
+        await self._send_reply(update.message, reply)
 
     async def handle_memory(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Show the owner's preferences and recent memories."""
@@ -500,9 +544,7 @@ class TelegramBot:
     async def handle_approval_button(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Record the owner's ✅, ♾️ or ❌ on an action, then continue Grove's reply."""
         query = update.callback_query
-        if query.from_user.id != self._owner_id:
-            logger.warning("telegram_approval_from_stranger", user_id=query.from_user.id)
-            await query.answer(PRIVATE_BOT_REPLY)
+        if await self._reject_tap_if_not_owner(query):
             return
         # Stops the button's loading spinner straight away.
         await query.answer()
@@ -526,9 +568,7 @@ class TelegramBot:
     async def handle_vote_button(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Save the owner's 👍 or 👎 on a reply and tick the button."""
         query = update.callback_query
-        if query.from_user.id != self._owner_id:
-            logger.warning("telegram_vote_from_stranger", user_id=query.from_user.id)
-            await query.answer(PRIVATE_BOT_REPLY)
+        if await self._reject_tap_if_not_owner(query):
             return
         _, message_id, answer = query.data.split(":")
         vote = Vote(answer)
@@ -536,11 +576,42 @@ class TelegramBot:
         await query.answer(VOTE_SAVED_REPLY if saved else VOTE_NOT_SAVED_REPLY)
         if not saved:
             return
+        [votes] = vote_buttons(int(message_id), vote).inline_keyboard
+        # A check-in has a second row with its quiet button, which must stay.
+        await self._replace_buttons(query, [votes, *button_rows(query)[1:]])
+
+    async def handle_quiet_button(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        """Silence a check-in's topic, or allow it again."""
+        query = update.callback_query
+        if await self._reject_tap_if_not_owner(query):
+            return
+        _, message_id, answer = query.data.split(":")
+        quiet = answer == "on"
+        if not await self._chat_service.set_quiet(int(message_id), quiet):
+            await query.answer(VOTE_NOT_SAVED_REPLY)
+            return
+        await query.answer(QUIET_REPLY if quiet else UNQUIET_REPLY)
+        [votes, quiet_row] = check_in_buttons(int(message_id), quiet).inline_keyboard
+        shown = button_rows(query)
+        await self._replace_buttons(query, [shown[0] if shown else votes, quiet_row])
+
+    async def _replace_buttons(
+        self, query: CallbackQuery, rows: Sequence[Sequence[InlineKeyboardButton]]
+    ) -> None:
+        """Show new buttons under a message."""
         try:
-            await query.edit_message_reply_markup(vote_buttons(int(message_id), vote))
+            await query.edit_message_reply_markup(InlineKeyboardMarkup(rows))
         except BadRequest:
             # The same button was tapped twice: Telegram refuses an edit that changes nothing.
-            logger.info("telegram_vote_unchanged")
+            logger.info("telegram_buttons_unchanged")
+
+    async def _reject_tap_if_not_owner(self, query: CallbackQuery) -> bool:
+        """Answer a button tap by anyone else, and return True if it was rejected."""
+        if query.from_user.id == self._owner_id:
+            return False
+        logger.warning("telegram_tap_from_stranger", user_id=query.from_user.id)
+        await query.answer(PRIVATE_BOT_REPLY)
+        return True
 
     async def _replace_prompt(self, query: CallbackQuery, text: str) -> None:
         """Replace an approval prompt's words (and drop its buttons); photos have a caption."""

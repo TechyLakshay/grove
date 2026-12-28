@@ -185,8 +185,8 @@ Estimated total: 4–6 months part-time. A showable version exists after Phase 2
 - [x] 5.1 Feedback: 👍/👎 buttons on Telegram and web replies → `feedback` table, one vote per message (not sent to Langfuse yet)
 - [ ] 5.2 Reflection: nightly Arq job reviews failed/downvoted tasks and writes short lessons to `grove_data/lessons.md`
 - [ ] 5.3 Prompt builder includes relevant lessons
-- [ ] 5.4 Skill library: save successful multi-step tool sequences as skills as one Markdown file each in `grove_data/skills/` (description + steps); embeddings kept in Postgres only as a search index
-- [ ] 5.5 Retrieve matching skills for similar new tasks and include them in the agent prompt
+- [x] 5.4 Skill library (a 👍 saves it; embeddings kept in memory, not Postgres, while there are at most 50): save successful multi-step tool sequences as skills as one Markdown file each in `grove_data/skills/` (description + steps); embeddings kept in Postgres only as a search index
+- [x] 5.5 Retrieve matching skills for similar new tasks and include them in the agent prompt
 - [ ] 5.6 Eval tracking: store eval scores per run (`eval_runs` table); compare before/after every change
 - [ ] 5.7 Use eval results to tune `models.yaml` routing (quality vs cost)
 - [ ] 5.8 (Optional) DSPy prompt optimization against the eval set
@@ -238,6 +238,9 @@ and Grove comes back by itself after the server reboots.
   - [x] 7.2.3 FastAPI serves `web/dist` (unknown page paths get index.html; unknown /api paths stay 404); Docker builds the web app in a Node stage
   - [x] 7.2.4 Frontend (`web/`, React + Vite + TypeScript, strict): every page from the design wired to the API (Home, Chat with streaming + inline approvals + Stop, Approvals, To-dos, Schedules, Activity, Memories, Connectors, Settings, Customize, Login), light/dark, Grove's own mascots and pixel pets; one API client, tested SSE parser, safe Markdown (no raw HTML, no images), fonts bundled (no outside requests); 38 tests
   - [ ] 7.2.5 CI runs the web checks (lint, typecheck, tests, build, npm audit) — added to ci.yml; still to do: one end-to-end check in a real browser
+  - [x] 7.2.7 New look in `web/`: warm near-black with small controls, dashboard Home, chats list beside the chat, search in the sidebar; real data only
+  - [x] 7.2.9 Color themes: pick one of eight in Settings, each in dark and light
+  - [ ] 7.2.8 Parts of the design that need a backend first: owner's name, today's calendar events, approval priority, editing an action before approving, apps used per chat, focus timer, music
   - [ ] 7.2.6 Later: pause/resume schedules, one-click Connect (3.17c), the live browser viewer as a side panel, voice
 - [ ] 7.2b (Later) Canvas: let Grove draw live views (task boards, charts, forms) in the web app.
 - [ ] 7.3 Two-minute demo video or GIF

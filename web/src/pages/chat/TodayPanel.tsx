@@ -1,113 +1,104 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { completeTodo, errorMessage } from '../../api/client';
+import { completeTodo, errorMessage, getMemories } from '../../api/client';
 import type { Today, Todo } from '../../api/types';
 import { useAppData } from '../../app/appData';
-import {
-  formatClock,
-  formatLongDate,
-  formatRelative,
-  capitalize,
-  firstLine,
-  plural,
-} from '../../lib/format';
+import { capitalize, firstLine, formatWhen } from '../../lib/format';
+import { useLoad } from '../../lib/useLoad';
 
 const WAITING_LIMIT = 4;
+const COMING_UP_LIMIT = 4;
+const PINNED_LIMIT = 3;
 
-/** The dark "Today" panel next to the chat: up next, approvals waiting, to-dos due. */
+/** The panel next to the chat: what waits, what Grove remembers, and the day ahead. */
 export function TodayPanel() {
   const { today } = useAppData();
   return (
     <aside aria-label="Your day" className="today">
-      <div className="today__stars" aria-hidden="true" />
-      <div className="today__content">
-        {today.status === 'ready' && <TodayContent today={today.data} />}
-        {today.status === 'loading' && <p className="today__note">Loading your day…</p>}
-        {today.status === 'error' && (
-          <p className="today__note" role="alert">
-            Couldn't load today. {today.message}
-          </p>
-        )}
-      </div>
+      {today.status === 'ready' && <TodayContent today={today.data} />}
+      {today.status === 'loading' && <p className="today__note">Loading your day…</p>}
+      {today.status === 'error' && (
+        <p className="today__note" role="alert">
+          Couldn't load today. {today.message}
+        </p>
+      )}
     </aside>
   );
 }
 
 function TodayContent({ today }: { today: Today }) {
-  const now = new Date(today.now);
   return (
     <>
-      <div>
-        <div className="today__title">Today</div>
-        <div className="today__subtitle">
-          {formatLongDate(now)} · {plural(today.todos_due.length, 'to-do')} due ·{' '}
-          {today.pending_approvals.length} waiting
-        </div>
-      </div>
-      <UpNext today={today} now={now} />
       <Waiting today={today} />
-      <DueTodos todos={today.todos_due} openCount={today.open_todo_count} />
+      <Remembers />
+      <ComingUp today={today} />
+      <DueTodos todos={today.todos_due} />
     </>
-  );
-}
-
-function UpNext({ today, now }: { today: Today; now: Date }) {
-  const next = today.upcoming[0];
-  return (
-    <div className="today__next">
-      <div className="today__label">Up next</div>
-      {next === undefined || next.next_run_at === null ? (
-        <div className="today__next-title">Nothing scheduled</div>
-      ) : (
-        <>
-          <div className="today__next-title">
-            {next.title} at {formatClock(next.next_run_at)}
-          </div>
-          <div className="today__next-note">
-            {capitalize(formatRelative(next.next_run_at, now))} · {next.when_text}
-          </div>
-        </>
-      )}
-      <div className="today__open-count">
-        {plural(today.open_todo_count, 'open to-do')} in total
-      </div>
-    </div>
   );
 }
 
 function Waiting({ today }: { today: Today }) {
   const waiting = today.pending_approvals;
   return (
-    <div className="today__section">
-      <div className="today__section-head">
-        <span>Waiting for you</span>
-        <Link to="/approvals">See all</Link>
-      </div>
+    <section className="card today__card">
+      <h2>Waiting for you</h2>
       {waiting.length === 0 && <p className="today__note">Nothing needs your OK.</p>}
-      {waiting.slice(0, WAITING_LIMIT).map((approval) => (
-        <div key={approval.id} className="today__waiting">
-          <span className="today__dot" aria-hidden="true" />
-          <span className="today__waiting-text">
+      <ul>
+        {waiting.slice(0, WAITING_LIMIT).map((approval) => (
+          <li key={approval.id}>
             {approval.app} · {firstLine(approval.summary)}
-          </span>
-        </div>
-      ))}
-    </div>
+          </li>
+        ))}
+      </ul>
+      {waiting.length > 0 && <Link to="/approvals">See all</Link>}
+    </section>
   );
 }
 
-function DueTodos({ todos, openCount }: { todos: Todo[]; openCount: number }) {
+function Remembers() {
+  const memories = useLoad(getMemories);
+  const pinned = memories.status === 'ready' ? memories.data.filter((item) => item.pinned) : [];
   return (
-    <div className="today__section">
-      <div className="today__section-head">
-        <span>To-dos</span>
-        <span className="today__pill">Open {openCount}</span>
-      </div>
+    <section className="card today__card">
+      <h2>Grove remembers</h2>
+      {pinned.length === 0 && (
+        <p className="today__note">Pinned memories show here in every chat.</p>
+      )}
+      <ul>
+        {pinned.slice(0, PINNED_LIMIT).map((memory) => (
+          <li key={memory.id}>{memory.content}</li>
+        ))}
+      </ul>
+      <Link to="/memories">Manage memories</Link>
+    </section>
+  );
+}
+
+function ComingUp({ today }: { today: Today }) {
+  const planned = today.upcoming.filter((schedule) => schedule.next_run_at !== null);
+  return (
+    <section className="card today__card">
+      <h2>Coming up</h2>
+      {planned.length === 0 && <p className="today__note">Nothing is scheduled.</p>}
+      {planned.slice(0, COMING_UP_LIMIT).map((schedule) => (
+        <p key={schedule.id} className="today__event">
+          <span>{formatWhen(schedule.next_run_at as string, new Date(today.now))}</span>
+          {schedule.title}
+        </p>
+      ))}
+    </section>
+  );
+}
+
+function DueTodos({ todos }: { todos: Todo[] }) {
+  return (
+    <section className="card today__card">
+      <h2>Due today</h2>
       {todos.length === 0 && <p className="today__note">Nothing due today.</p>}
       {todos.map((todo) => (
         <DueTodo key={todo.id} todo={todo} />
       ))}
-    </div>
+    </section>
   );
 }
 

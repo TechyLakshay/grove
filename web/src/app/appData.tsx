@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
-import { getAppearance, getBell, getConversations, getToday } from '../api/client';
-import type { Appearance, Bell, Conversation, Today } from '../api/types';
+import { getAppearance, getBell, getConversations, getToday, getTodos } from '../api/client';
+import type { Appearance, Bell, Conversation, Today, Todo } from '../api/types';
 import { useLoad, type Loaded } from '../lib/useLoad';
 
 /** Shown until the server's appearance arrives, so the shell never jumps. */
@@ -13,6 +13,8 @@ type AppData = {
   setAppearance: (appearance: Appearance) => void;
   today: Loaded<Today>;
   conversations: Loaded<Conversation[]>;
+  // The latest finished and dropped to-dos, for the progress numbers.
+  closedTodos: Loaded<Todo[]>;
   // What Grove told the owner unasked; asked for again every few seconds.
   bell: Loaded<Bell>;
   // Changes whenever something new is behind the bell.
@@ -22,6 +24,8 @@ type AppData = {
 };
 
 const AppDataContext = createContext<AppData | null>(null);
+
+const loadClosedTodos = (signal: AbortSignal) => getTodos('closed', signal);
 
 const BELL_INTERVAL_MS = 15_000;
 
@@ -59,6 +63,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [savedAppearance, setAppearance] = useState<Appearance | null>(null);
   const today = useLoad(getToday, refreshKey);
   const conversations = useLoad(getConversations, refreshKey);
+  const closedTodos = useLoad(loadClosedTodos, refreshKey);
 
   const refresh = useCallback(() => setBump((value) => value + 1), []);
   let appearance = DEFAULT_APPEARANCE;
@@ -71,11 +76,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       setAppearance,
       today,
       conversations,
+      closedTodos,
       bell,
       newestBellId,
       refresh,
     }),
-    [appearance, setAppearance, today, conversations, bell, newestBellId, refresh],
+    [appearance, setAppearance, today, conversations, closedTodos, bell, newestBellId, refresh],
   );
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

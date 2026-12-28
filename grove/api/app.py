@@ -49,6 +49,7 @@ from grove.core.health import (
     create_redis_client,
 )
 from grove.core.logging import configure_logging, get_logger
+from grove.learning.skills import SkillLibrary
 from grove.memory.conversations import ConversationStore
 from grove.memory.extraction import MemoryExtractor
 from grove.memory.preferences import UserFile
@@ -59,7 +60,7 @@ from grove.models.config import load_models_config
 from grove.models.providers import build_default_registry
 from grove.models.router import ModelRouter
 from grove.models.tracing import Tracer, create_tracer
-from grove.tools.builtin.basic import build_basic_tools
+from grove.tools.builtin.basic import build_basic_tools, build_profile_tool
 from grove.tools.builtin.browser import BrowserClient, build_browser_tools
 from grove.tools.builtin.notes import NotesFile, build_notes_tools
 from grove.tools.builtin.planner import FirstLook, build_schedule_tools, build_todo_tools
@@ -150,6 +151,7 @@ class GroveServices(BaseModel):
     conversations: ConversationStore
     approvals: ApprovalStore
     user_file: UserFile
+    skills: SkillLibrary
     clock: Clock
     # Every tool Grove may use; the worker also reads the calendar through it for the brief.
     tool_registry: ToolRegistry
@@ -181,13 +183,14 @@ async def build_services(
     # Pictures tools make for the owner (screenshots), delivered with Grove's replies.
     tool_outbox = ToolOutbox()
     tool_registry = build_tool_registry(
-        session_factory, clock, settings, tool_outbox, connector_tools
+        session_factory, clock, settings, tool_outbox, connector_tools, user_file
     )
     tracer = create_tracer(settings)
     # Tools the owner chose "Always allow" for; they run without an approval card.
     always_allowed = AlwaysAllowedFile(settings.grove_data_path)
     agent_runner = AgentRunner(model_router, tool_registry, checkpointer, tracer, always_allowed)
     conversation_store = ConversationStore(session_factory)
+    skills = SkillLibrary(settings.grove_data_path, model_router)
     approval_store = ApprovalStore(session_factory, clock)
     chat_service = ChatService(
         conversation_store,
@@ -200,6 +203,7 @@ async def build_services(
         settings.identity_path,
         clock,
         always_allowed,
+        skills,
     )
     return GroveServices(
         chat=chat_service,
@@ -209,6 +213,7 @@ async def build_services(
         conversations=conversation_store,
         approvals=approval_store,
         user_file=user_file,
+        skills=skills,
         clock=clock,
         tool_registry=tool_registry,
         tracer=tracer,
@@ -222,6 +227,7 @@ def build_tool_registry(
     settings: Settings,
     tool_outbox: ToolOutbox,
     connector_tools: Sequence[Tool] = (),
+    user_file: UserFile | None = None,
 ) -> ToolRegistry:
     """Create the registry with every tool Grove's agent may use, connectors' tools too."""
     registry = ToolRegistry(session_factory)
@@ -233,6 +239,7 @@ def build_tool_registry(
 
     tools = [
         *build_basic_tools(clock),
+        build_profile_tool(user_file or UserFile(settings.grove_data_path)),
         *build_todo_tools(TodoService(session_factory, clock), owner_id),
         *build_schedule_tools(
             ScheduleService(session_factory, clock),
@@ -332,6 +339,7 @@ def build_web_services(
         schedules=services.schedules,
         memory=services.memory,
         user_file=services.user_file,
+        skills=services.skills,
         appearance=AppearanceFile(settings.grove_data_path),
         always_allowed=services.always_allowed,
         tool_registry=services.tool_registry,

@@ -9,9 +9,13 @@ export type ChatItem =
       key: string;
       text: string;
       attachments: string[];
+      // Known for saved messages; one written just now has none.
+      createdAt?: string;
       // Known once the reply is saved; only then can it be voted on.
       messageId?: number;
       vote?: Vote | null;
+      // Only for a check-in: whether its topic is silenced.
+      quiet?: boolean | null;
     }
   | {
       kind: 'approval';
@@ -46,8 +50,10 @@ export function itemsFromHistory(
       key,
       text: message.content,
       attachments: [],
+      createdAt: message.created_at,
       messageId: message.id,
       vote: message.vote,
+      quiet: message.quiet,
     };
   });
   const fromApprovals: ChatItem[] = pendingApprovals.map((approval) => ({
@@ -117,7 +123,7 @@ export function addItem(items: ChatItem[], kind: 'user' | 'notice', text: string
   return [...items, { kind, key: newKey(kind), text }];
 }
 
-/** Things to ask, offered on Home and in an empty chat. */
+/** Things to ask, offered in an empty chat. */
 export const SUGGESTIONS = [
   'Plan my day around my calendar',
   'Anything important in my email?',

@@ -15,8 +15,8 @@
   padding: 0 4px;
   box-sizing: border-box;
   border-radius: 8px;
-  background: #c8462c;
-  color: #ffffff;
+  background: var(--alert);
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 700;
   display: flex;
@@ -26,18 +26,18 @@
 
 .bell__panel {
   position: absolute;
-  top: 0;
-  left: calc(100% + 14px);
+  top: calc(100% + 8px);
+  right: 0;
   z-index: 50;
   width: 360px;
   max-height: min(560px, 80vh);
   overflow-y: auto;
   padding: 14px 8px 8px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 10px;
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 16px 48px var(--shadow);
 }
 
 .bell__title {
@@ -103,15 +103,11 @@ a.bell__row:hover {
   width: 7px;
   height: 7px;
   border-radius: 4px;
-  background: #c8462c;
+  background: var(--alert);
 }
 
 /* Phones: the bell is in the top bar, and its panel hangs below it across the screen. */
 @media (max-width: 899px) {
-  .rail .bell {
-    display: none;
-  }
-
   .mobile-bar .bell {
     position: static;
   }

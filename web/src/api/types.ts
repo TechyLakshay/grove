@@ -43,6 +43,7 @@ export type ChatMessage = {
   content: string; // plain text / Markdown from the model: render without raw HTML
   created_at: string;
   vote: Vote | null; // the owner's 👍 or 👎 on it
+  quiet: boolean | null; // a check-in: is its topic silenced? null: not a check-in
 };
 
 export type ApprovalItem = {
@@ -114,7 +115,12 @@ export type MemoryItem = {
   content: string;
   kind: string; // "semantic" (fact) | "episodic" (event) | ...
   created_at: string;
+  pinned: boolean; // Grove sees pinned memories in every chat
+  conversation_id: number | null; // the chat it was learned in, if it still exists
 };
+
+/** A recipe Grove wrote down for a task the owner liked. */
+export type Skill = { id: string; name: string; when: string; steps: string[] };
 
 export type Profile = {
   about: string; // the owner's own "About me" text from user.md

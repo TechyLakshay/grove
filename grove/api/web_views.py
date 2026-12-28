@@ -125,6 +125,8 @@ class MessageView(BaseModel):
     created_at: datetime
     # The owner's 👍 or 👎 on it, if any.
     vote: Vote | None = None
+    # For a check-in: whether the owner silenced its topic. None for every other message.
+    quiet: bool | None = None
 
 
 class ApprovalView(BaseModel):
@@ -222,6 +224,15 @@ class ActivityView(BaseModel):
     duration_ms: int
 
 
+class SkillView(BaseModel):
+    """One recipe in the skill library."""
+
+    id: str
+    name: str
+    when: str
+    steps: list[str]
+
+
 class MemoryView(BaseModel):
     """One thing Grove remembers."""
 
@@ -229,6 +240,9 @@ class MemoryView(BaseModel):
     content: str
     kind: str
     created_at: datetime
+    pinned: bool
+    # The chat it was learned in; None if that chat was deleted since.
+    conversation_id: int | None
 
 
 class PreferenceView(BaseModel):
@@ -341,7 +355,9 @@ def conversation_view(conversation: Conversation, first_message: str | None) -> 
     )
 
 
-def message_view(message: Message, vote: Vote | None = None) -> MessageView:
+def message_view(
+    message: Message, vote: Vote | None = None, quiet: bool | None = None
+) -> MessageView:
     """A chat message; a due scheduled action shows as role "scheduled" with its instruction."""
     instruction = (
         scheduled_instruction(message.content) if message.role == MessageRole.USER else None
@@ -351,6 +367,7 @@ def message_view(message: Message, vote: Vote | None = None) -> MessageView:
         role=SCHEDULED_ROLE if instruction is not None else str(message.role),
         content=instruction if instruction is not None else message.content,
         vote=vote,
+        quiet=quiet,
         created_at=message.created_at,
     )
 
@@ -439,11 +456,13 @@ def activity_view(entry: AuditLogEntry) -> ActivityView:
     )
 
 
-def memory_view(memory: Memory) -> MemoryView:
+def memory_view(memory: Memory, conversation_id: int | None = None) -> MemoryView:
     """A memory, without its embedding."""
     return MemoryView(
         id=memory.id,
         content=memory.content,
         kind=str(memory.kind),
         created_at=memory.created_at,
+        pinned=memory.pinned,
+        conversation_id=conversation_id,
     )

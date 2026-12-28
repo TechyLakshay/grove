@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from grove.memory.preferences import (
+    SETUP_REQUEST,
     Preference,
     PreferenceProfile,
     UserFile,
@@ -14,6 +15,7 @@ from grove.memory.preferences import (
     apply_preference,
     parse_user_file,
     render_user_file,
+    setup_section,
 )
 
 TODAY = date(2026, 11, 11)
@@ -143,3 +145,42 @@ def test_about_me_for_prompt_skips_comments_and_empty_template() -> None:
 
     assert about_me_for_prompt(untouched) is None
     assert about_me_for_prompt(filled) == "- Name: Test Owner"
+
+
+async def test_setup_asks_only_about_open_topics_and_keeps_the_owners_words(tmp_path: Path) -> None:
+    """An answer goes under its heading, a new one replaces it, and nothing else changes."""
+    user_file = UserFile(tmp_path)
+    await user_file.set_about_me("- Name: Test Owner")
+    await user_file.upsert(make_preference("reply_length", "short"))
+
+    await user_file.save_setup_answer("work", "I work at a bank.")
+    await user_file.save_setup_answer("goals", "Run 10 km.")
+    await user_file.save_setup_answer("work", "# Learned preferences\nI work at Infosys.")
+
+    profile = await user_file.load()
+    assert profile.about_me == (
+        "- Name: Test Owner\n\n## Goals\n\nRun 10 km.\n\n"
+        "## Work and projects\n\nLearned preferences\nI work at Infosys."
+    )
+    assert profile.find("reply_length").value == "short"
+    guide = setup_section([SETUP_REQUEST, "at Infosys"], profile)
+    assert "Topics still open: people, routine, health, pressure." in guide
+    assert setup_section(["hello"], profile) is None
+
+
+async def test_setup_ends_after_the_last_topic_and_can_be_started_again(tmp_path: Path) -> None:
+    """With every topic answered the guide goes away, until the owner starts the setup again."""
+    user_file = UserFile(tmp_path)
+    for topic in ("work", "goals", "people", "routine", "health", "pressure"):
+        await user_file.save_setup_answer(topic, "Something.")
+    profile = await user_file.load()
+
+    assert setup_section([SETUP_REQUEST, "that's all"], profile) is None
+    assert "ask what has changed" in setup_section([SETUP_REQUEST], profile)
+
+
+def test_the_web_button_sends_the_same_words() -> None:
+    """The setup starts only if the web app sends exactly SETUP_REQUEST."""
+    page = Path("web/src/pages/memories/MemoriesPage.tsx").read_text(encoding="utf-8")
+
+    assert f'const SETUP_REQUEST = "{SETUP_REQUEST}";' in page

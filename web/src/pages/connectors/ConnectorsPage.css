@@ -3,7 +3,7 @@
   align-items: center;
   gap: 14px;
   padding: 16px 20px;
-  border-radius: 18px;
+  border-radius: 10px;
   background: var(--ok-bg);
   color: var(--ok-text);
   font-size: 13px;
@@ -30,7 +30,7 @@
   width: 42px;
   height: 42px;
   flex: none;
-  border-radius: 12px;
+  border-radius: 8px;
   color: #ffffff;
   font-size: 17px;
   font-weight: 700;
@@ -84,7 +84,7 @@
 .connector-card__step {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--warn-bg);
   color: var(--warn-text);
   font-size: 13px;

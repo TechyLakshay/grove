@@ -48,7 +48,7 @@ An agent feels intelligent when it closes loops. Grove had only the first one.
 - [ ] GitHub as a source: failing checks and review requests on the owner's pull requests.
 - [x] Evening wrap-up: what got done, what slips to tomorrow, one question. Daily at 9 PM
       (`EVENING_WRAPUP_HOUR`), a schedule the owner can move or stop like the morning brief.
-- [ ] 👍/👎 under a check-in message, so the owner can teach it what matters (with P5).
+- [x] 👍/👎 and 🔕 under a check-in message (what it learns from 👎 comes with the lessons).
 
 ## P1b: Triggers, "when X happens" (4.9)
 
@@ -137,7 +137,9 @@ What it taught us:
 - [x] 👍/👎 on Telegram and web → `feedback` table.
 - [ ] Nightly job: downvoted and failed runs → short rules in `lessons.md`.
 - [ ] Relevant lessons in the prompt.
-- [ ] Skill library: a multi-step task that worked is saved as a recipe and found again.
+- [x] Skill library (`grove/learning/skills.py`): a 👍 on a task with 3 or more tool calls that
+      changed something saves how it was done in `grove_data/skills/<name>.md`. A request that
+      means the same gets the recipe in the prompt. Listed on the Memories page.
 
 This needs real use to pay off: the code takes a day, the improvement takes weeks of feedback.
 
@@ -158,7 +160,8 @@ This needs real use to pay off: the code takes a day, the improvement takes week
 From a review against Dots. Ordered by how much smarter each makes Grove: 1 and 2 make it
 learn and reason about the owner; 3 and 4 make what it knows richer and more accurate.
 
-- [ ] 1. "Why I'm telling you" and "quiet this topic": every check-in or trigger message gets
+- [x] 1. (Check-ins and habits; triggers were asked for, so they are cancelled instead.)
+      "Why I'm telling you" and "quiet this topic": every check-in or trigger message gets
       one short line saying what changed and why it matters, plus a "quiet this topic" button
       next to 👍/👎. A quieted topic is remembered and skipped by later check-ins. Build it
       together with the 👍/👎 buttons in P5.
@@ -166,10 +169,10 @@ learn and reason about the owner; 3 and 4 make what it knows richer and more acc
       the owner's messages of the last two weeks and asks about one habit, e.g. "your resume keeps
       moving, want a better time?". Code checks that at least 3 real messages from 3 different
       days show it. At most one a day, and never twice from the same messages.
-- [ ] 3. Setup interview and a structured profile: Grove asks a few questions once (work,
+- [x] 3. (`/setup`, or the button on the Memories page.) Setup interview and a structured profile: Grove asks a few questions once (work,
       projects, people, routines, current pressures) and keeps the answers in sections of
       `user.md` the owner can edit.
-- [ ] 4. Memory editing: on the Memories page, edit and pin a memory, and see where it was
+- [x] 4. Memory editing: on the Memories page, edit and pin a memory, and see where it was
       learned (which chat, when). A correction in chat updates the memory instead of adding a
       second one.
 

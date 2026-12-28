@@ -42,7 +42,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel
 
 from grove.agent.approvals import AlwaysAllowedFile
-from grove.core.database import MessageRole, ToolAccess, ToolCallStatus
+from grove.core.database import AuditLogEntry, MessageRole, ToolAccess, ToolCallStatus
 from grove.core.logging import get_logger
 from grove.models.config import TaskType
 from grove.models.router import ChatModel, ChatTurn, ModelRouter
@@ -76,8 +76,8 @@ CHECK_PROMISE = "check_promise"
 PROMISE_PATTERN = re.compile(
     r"\b(?:let me (?!know)\w+|i['’]ll (?:also )?"
     r"(?:now |go ahead and |try |use |check |read |open |send "
-    r"|create |add |look |search |fetch |get |write |update |do )|i will now|i['’]m going to"
-    r"|i am going to|now i['’]ll"
+    r"|create |add |look |search |fetch |get (?!to know)|write |update |do )"
+    r"|i will now|i['’]m going to|i am going to|now i['’]ll"
     r"|(?:sending|creating|adding|reading|checking|opening|fetching|writing|updating|searching)"
     r"(?: \w+){0,3} (?:right )?now\b)|:\s*$",
     re.IGNORECASE,
@@ -403,25 +403,28 @@ class AgentRunner:
         turns: Sequence[ChatTurn],
         conversation_key: str | None = None,
         auto_approve: bool = False,
+        extra_tools: Sequence[str] = (),
     ) -> AsyncIterator[str]:
         """Run the agent on a conversation and yield the reply text piece by piece.
 
         `conversation_key` lets tools keep state (e.g. a browser tab) across its messages;
-        `auto_approve` runs write tools without asking.
+        `auto_approve` runs write tools without asking; `extra_tools` are given to the model
+        besides the ones picked from the owner's words.
         """
         # Sizes and counts only: message text is the owner's personal data, so it is not logged.
         picked = self._selector.pick(turns)
+        tool_names = add_names(picked.tools, self._selector.known_tools(extra_tools))
         logger.info(
             "agent_run_started",
             run_id=run_id,
             prompt_messages=len(turns),
             tool_groups=picked.groups,
-            tools=picked.tools,
+            tools=tool_names,
         )
         start_state: AgentState = {
             "messages": [to_langchain_message(turn) for turn in turns],
             "tool_groups": picked.groups,
-            "tool_names": picked.tools,
+            "tool_names": tool_names,
             "promise_checked": False,
         }
         config = self._traced_config(run_id, conversation_key, auto_approve)
@@ -455,6 +458,10 @@ class AgentRunner:
         return [
             PendingAction(interrupt_id=pause.id, **pause.value) for pause in saved_state.interrupts
         ]
+
+    async def finished_calls(self, run_id: str) -> list[AuditLogEntry]:
+        """The tool calls that worked in a run, to learn from it."""
+        return await self._tool_registry.finished_calls(run_id)
 
     async def run_usage(self, run_id: str) -> RunUsage:
         """The model calls and tokens of a run's latest request, from its saved state."""
