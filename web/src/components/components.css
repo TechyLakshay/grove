@@ -301,3 +301,8 @@
   background: var(--surface-2);
   color: var(--text-2);
 }
+
+.app-icon svg {
+  width: 18px;
+  height: 18px;
+}

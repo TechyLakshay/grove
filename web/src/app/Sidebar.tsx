@@ -21,6 +21,7 @@ import { LeafLogo } from '../components/ui';
 import { plural } from '../lib/format';
 import { donePercent, donePerDay } from '../lib/progress';
 import { useLoad } from '../lib/useLoad';
+import { appsFrom } from '../pages/connectors/apps';
 import { useAppData } from './appData';
 import { SearchDialog } from './SearchDialog';
 import { useOnlineStatus } from './TopBar';
@@ -203,7 +204,8 @@ function ConnectorsTab() {
     const text = connectors.status === 'error' ? connectors.message : 'Loading…';
     return <p className="quick-panel__body quick-panel__note">{text}</p>;
   }
-  const connected = connectors.data.filter((connector) => connector.state === 'connected');
+  const apps = appsFrom(connectors.data);
+  const connected = apps.filter((app) => app.state === 'connected');
   const names = connected.map((connector) => connector.name).join(', ');
   return (
     <Link to="/connectors" className="quick-panel__body">
@@ -212,7 +214,7 @@ function ConnectorsTab() {
       </span>
       <span>
         <strong>
-          {connected.length} of {connectors.data.length} connected
+          {connected.length} of {apps.length} connected
         </strong>
         <span className="quick-panel__note quick-panel__names">{names || 'Set one up'}</span>
       </span>

@@ -263,6 +263,15 @@ describe('every page renders with API data', () => {
     vi.restoreAllMocks();
   });
 
+  it('lists each Google app on its own and shows how to connect it', async () => {
+    renderAt('/connectors');
+    expect(await screen.findByRole('button', { name: 'Connect Google Docs' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect Google Calendar' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Gmail' }));
+    expect(screen.getByText('uv run grove-google-login')).toBeInTheDocument();
+  });
+
   it('ticks off a to-do on Home', async () => {
     renderAt('/');
     fireEvent.click(await screen.findByRole('checkbox', { name: /Pay the electricity bill/ }));
