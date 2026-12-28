@@ -4,7 +4,7 @@ import { PageFrame } from '../app/AppShell';
 /** Shown for an address Grove doesn't know. */
 export function NotFoundPage() {
   return (
-    <PageFrame title="Not found">
+    <PageFrame>
       <div>
         <h1 className="page-title">Nothing here</h1>
         <p className="page-lead">

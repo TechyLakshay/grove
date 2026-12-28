@@ -1,4 +1,4 @@
-// Small shared pieces: chips, loading skeletons, empty and error notes, the orb.
+// Small shared pieces: chips, loading skeletons, empty and error notes, the logo.
 import type { ReactNode } from 'react';
 
 export type ChipTone = 'ok' | 'warn' | 'bad' | 'violet' | 'plain';
@@ -38,14 +38,20 @@ export function ErrorNote({ message, onRetry }: { message: string; onRetry?: () 
   );
 }
 
-/** Grove's round gradient logo. */
-export function Orb({ size, glow = false }: { size: number; glow?: boolean }) {
-  const shadow = glow ? `0 ${size / 6}px ${size / 2}px var(--orb-shadow)` : undefined;
+const LEAF_PATH =
+  'M21 2.5C9.5 2.8 3 7 3 14.2c0 2 .6 3.6 1.5 4.9C6.5 13.5 10.5 10 16 8 11 11.5 7.7 15.3 6 21.5c8.5.8 15-4.5 15-19z';
+
+/** Grove's leaf in a small square; it sways while Grove is busy. */
+export function LeafLogo({ size, busy = false }: { size: number; busy?: boolean }) {
   return (
     <span
-      className="orb"
+      className={busy ? 'leaf-logo leaf-logo--busy' : 'leaf-logo'}
       aria-hidden="true"
-      style={{ width: size, height: size, boxShadow: shadow }}
-    />
+      style={{ width: size, height: size, borderRadius: size / 4 }}
+    >
+      <svg width={size * 0.54} height={size * 0.54} viewBox="0 0 24 24">
+        <path d={LEAF_PATH} fill="currentColor" />
+      </svg>
+    </span>
   );
 }

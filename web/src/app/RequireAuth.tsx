@@ -1,6 +1,6 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { getSession } from '../api/client';
-import { ErrorNote, Orb } from '../components/ui';
+import { ErrorNote, LeafLogo } from '../components/ui';
 import { useLoad } from '../lib/useLoad';
 
 /** Where the login page sends the owner back to after signing in. */
@@ -15,7 +15,7 @@ export function RequireAuth() {
   if (session.status === 'loading') {
     return (
       <div className="auth-wait" role="status" aria-label="Checking your session">
-        <Orb size={48} glow />
+        <LeafLogo size={48} />
       </div>
     );
   }

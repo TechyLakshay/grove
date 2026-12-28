@@ -1,10 +1,11 @@
-import { PanelRight } from 'lucide-react';
+import { History, PanelRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAppData } from '../../app/appData';
-import { Mascot, type MascotMood } from '../../components/Mascot';
+import { TopBar } from '../../app/TopBar';
 import { ErrorNote } from '../../components/ui';
 import { ChatComposer } from './ChatComposer';
+import { ChatList } from './ChatList';
 import { MessageList } from './MessageList';
 import { TodayPanel } from './TodayPanel';
 import { useChat } from './useChat';
@@ -24,15 +25,18 @@ function parseConversationId(value: string | undefined): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-/** The chat screen: the conversation on the left, the dark "Today" panel on the right. */
+/** The chat screen: every chat on the left, the conversation, and the day on the right. */
 export function ChatPage() {
   const params = useParams();
   const location = useLocation();
   const state = (location.state ?? {}) as ChatLocationState;
   const viewKey = state.viewKey ?? location.key;
   const [panelOpen, setPanelOpen] = useState(true);
+  // Only matters on narrow screens, where the list of chats slides over the conversation.
+  const [listOpen, setListOpen] = useState(false);
   return (
-    <div className="chat-page">
+    <div className={listOpen ? 'chat-page chat-page--list-open' : 'chat-page'}>
+      <ChatList onPick={() => setListOpen(false)} />
       <ChatView
         key={viewKey}
         viewKey={viewKey}
@@ -40,6 +44,8 @@ export function ChatPage() {
         draft={state.draft ?? null}
         panelOpen={panelOpen}
         onTogglePanel={() => setPanelOpen((open) => !open)}
+        listOpen={listOpen}
+        onToggleList={() => setListOpen((open) => !open)}
       />
       {panelOpen && <TodayPanel />}
     </div>
@@ -52,9 +58,13 @@ type ChatViewProps = {
   draft: string | null;
   panelOpen: boolean;
   onTogglePanel: () => void;
+  listOpen: boolean;
+  onToggleList: () => void;
 };
 
-function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: ChatViewProps) {
+function ChatView(props: ChatViewProps) {
+  const { viewKey, conversationId, draft, panelOpen, onTogglePanel, listOpen, onToggleList } =
+    props;
   const navigate = useNavigate();
   const { appearance, conversations, newestBellId, refresh } = useAppData();
   // The view keeps the conversation it opened with; later URL changes come from the stream.
@@ -85,48 +95,40 @@ function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: 
 
   const title = conversation?.title;
   const waiting = chat.items.some((item) => item.kind === 'approval' && !item.decided);
-  let status = 'Here with you';
-  if (waiting) status = 'Waiting for your OK…';
+  let status = '';
+  if (waiting) status = 'Waiting for your OK';
   if (chat.streaming) status = 'Thinking…';
-  const failed = chat.items.at(-1)?.kind === 'notice';
-  const mood = useMascotMood(chat.streaming, waiting, failed);
 
   return (
     <section aria-label="Chat" className="chat">
-      <div
-        className="chat__glow"
-        aria-hidden="true"
-        style={{
-          background: `linear-gradient(180deg, ${appearance.color} 0%, rgba(0,0,0,0) 100%)`,
-        }}
-      />
-      <div className="chat__top">
-        <div className="chat__title">
-          {title ?? (conversationId === null ? 'New chat' : 'Chat')}
+      <TopBar>
+        <div className="chat__top">
+          <button
+            type="button"
+            className="icon-button chat__list-toggle"
+            aria-label="All chats"
+            aria-expanded={listOpen}
+            onClick={onToggleList}
+          >
+            <History size={18} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+          <span className="chat__title">
+            {title ?? (conversationId === null ? 'New chat' : 'Chat')}
+          </span>
+          <span className="chat__status" aria-live="polite">
+            {status}
+          </span>
+          <button
+            type="button"
+            className="icon-button chat__panel-toggle"
+            aria-label={panelOpen ? 'Hide side panel' : 'Show side panel'}
+            aria-pressed={panelOpen}
+            onClick={onTogglePanel}
+          >
+            <PanelRight size={18} strokeWidth={1.8} aria-hidden="true" />
+          </button>
         </div>
-        <button
-          type="button"
-          className="icon-button chat__panel-toggle"
-          aria-label={panelOpen ? 'Hide side panel' : 'Show side panel'}
-          aria-pressed={panelOpen}
-          onClick={onTogglePanel}
-        >
-          <PanelRight size={17} strokeWidth={1.9} aria-hidden="true" />
-        </button>
-      </div>
-      <div className="chat__agent">
-        <Mascot
-          mood={mood}
-          kind={appearance.kind}
-          color={appearance.color}
-          size={74}
-          label={`${appearance.name}, the assistant`}
-        />
-        <div className="chat__agent-card" aria-live="polite">
-          <span className="chat__agent-name">{appearance.name}</span>
-          <span className="chat__agent-status">{status}</span>
-        </div>
-      </div>
+      </TopBar>
       {chat.history.status === 'error' ? (
         <div className="chat__messages">
           <ErrorNote message={chat.history.message} />
@@ -151,29 +153,6 @@ function ChatView({ viewKey, conversationId, draft, panelOpen, onTogglePanel }: 
       />
     </section>
   );
-}
-
-// How long the mascot stays happy (or upset) after a reply ends.
-const REACTION_MS = 2600;
-
-/** The mascot's mood: thinking while Grove replies, waiting at an approval, then a short
- * happy hop when the reply finished or an "oops" when it failed. */
-function useMascotMood(streaming: boolean, waiting: boolean, failed: boolean): MascotMood {
-  const [reaction, setReaction] = useState<MascotMood | null>(null);
-  const [wasStreaming, setWasStreaming] = useState(streaming);
-  // React's "adjust state while rendering" pattern: notice the moment a reply ends.
-  if (wasStreaming !== streaming) {
-    setWasStreaming(streaming);
-    if (!streaming) setReaction(failed ? 'oops' : 'happy');
-  }
-  useEffect(() => {
-    if (reaction === null) return;
-    const timer = window.setTimeout(() => setReaction(null), REACTION_MS);
-    return () => window.clearTimeout(timer);
-  }, [reaction]);
-  if (streaming) return 'thinking';
-  if (waiting) return 'waiting';
-  return reaction ?? 'idle';
 }
 
 /** Sends a message passed in from Home once, then clears it so a reload won't send it again. */

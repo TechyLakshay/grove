@@ -1,10 +1,20 @@
-import { House, Menu, MessageCircle, Plus, Shield, SquareCheck, X, Zap } from 'lucide-react';
+import {
+  Activity,
+  CircleCheck,
+  House,
+  ListChecks,
+  Menu,
+  MessageCircle,
+  Plus,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { Mascot } from '../components/Mascot';
+import { LeafLogo } from '../components/ui';
 import { AppDataProvider, useAppData } from './appData';
 import { BellButton } from './BellButton';
 import { Sidebar } from './Sidebar';
+import { TopBar } from './TopBar';
 import './AppShell.css';
 
 /**
@@ -65,7 +75,7 @@ function useCloseOnEscape(open: boolean, close: () => void) {
 
 type MobileTopBarProps = { menuOpen: boolean; onOpenMenu: () => void };
 
-/** Phones only: the menu button, the assistant's face and name, and New chat. */
+/** Phones only: the menu button, the logo and name, and New chat. */
 function MobileTopBar({ menuOpen, onOpenMenu }: MobileTopBarProps) {
   const { appearance } = useAppData();
   return (
@@ -81,7 +91,7 @@ function MobileTopBar({ menuOpen, onOpenMenu }: MobileTopBarProps) {
         <Menu size={20} strokeWidth={1.9} aria-hidden="true" />
       </button>
       <Link to="/" className="mobile-bar__brand">
-        <Mascot kind={appearance.kind} color={appearance.color} size={26} />
+        <LeafLogo size={26} />
         <span>{appearance.name}</span>
       </Link>
       <BellButton className="icon-button" />
@@ -95,9 +105,9 @@ function MobileTopBar({ menuOpen, onOpenMenu }: MobileTopBarProps) {
 const TABS = [
   { to: '/', label: 'Home', icon: House, end: true },
   { to: '/chat', label: 'Chat', icon: MessageCircle, end: false },
-  { to: '/approvals', label: 'Approvals', icon: Shield, end: false },
-  { to: '/todos', label: 'To-dos', icon: SquareCheck, end: false },
-  { to: '/activity', label: 'Activity', icon: Zap, end: false },
+  { to: '/approvals', label: 'Approvals', icon: CircleCheck, end: false },
+  { to: '/todos', label: 'To-dos', icon: ListChecks, end: false },
+  { to: '/activity', label: 'Activity', icon: Activity, end: false },
 ];
 
 /** Phones only: the five most used pages as tabs at the bottom of the screen. */
@@ -123,17 +133,11 @@ function MobileTabs() {
   );
 }
 
-type PageFrameProps = { title: string; children: ReactNode };
-
-/** A normal page: the "Grove / Page" bar and a centred column. */
-export function PageFrame({ title, children }: PageFrameProps) {
+/** A normal page: the top bar and a centred column. */
+export function PageFrame({ children }: { children: ReactNode }) {
   return (
     <>
-      <header className="page-header">
-        <div className="breadcrumb">
-          Grove <span aria-hidden="true">/</span> <strong>{title}</strong>
-        </div>
-      </header>
+      <TopBar />
       <div className="page-body">{children}</div>
     </>
   );

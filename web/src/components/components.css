@@ -48,7 +48,7 @@
 .markdown pre {
   overflow-x: auto;
   padding: 12px 14px;
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--surface-2);
 }
 
@@ -287,4 +287,17 @@
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ---------- App icons ---------- */
+
+.app-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-2);
 }

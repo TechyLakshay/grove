@@ -1,280 +1,221 @@
 import {
-  Book,
+  Activity,
+  Brain,
+  ChartNoAxesColumn,
+  ChevronLeft,
+  ChevronRight,
+  CircleCheck,
   Clock,
   House,
+  ListChecks,
   MessageCircle,
-  Moon,
   Plug,
-  Plus,
+  Search,
   Settings,
-  Shield,
-  SquareCheck,
-  Sun,
-  Trash2,
-  Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { useState } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { deleteAllConversations, deleteConversation } from '../api/client';
-import type { Conversation } from '../api/types';
-import { Mascot } from '../components/Mascot';
-import { Orb } from '../components/ui';
-import { formatWhen } from '../lib/format';
+import { useCallback, useState } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { getConnectors } from '../api/client';
+import { LeafLogo } from '../components/ui';
+import { plural } from '../lib/format';
+import { donePercent, donePerDay } from '../lib/progress';
+import { useLoad } from '../lib/useLoad';
 import { useAppData } from './appData';
-import { BellButton } from './BellButton';
-import { useTheme } from './theme';
+import { SearchDialog } from './SearchDialog';
+import { useOnlineStatus } from './TopBar';
 import './Sidebar.css';
 
-const RECENT_CHAT_LIMIT = 8;
-const ICON_SIZE = 19;
-const PANEL_ICON_SIZE = 16;
+type MenuLink = { to: string; label: string; icon: LucideIcon };
 
-type RailLink = { to: string; label: string; icon: LucideIcon; end?: boolean };
-
-const RAIL_LINKS: RailLink[] = [
-  { to: '/', label: 'Home', icon: House, end: true },
-  { to: '/chat', label: 'Chat', icon: MessageCircle },
-  { to: '/approvals', label: 'Approvals', icon: Shield },
+const MENU: MenuLink[] = [
+  { to: '/', label: 'Dashboard', icon: House },
+  { to: '/approvals', label: 'Approvals', icon: CircleCheck },
+  { to: '/memories', label: 'Memories', icon: Brain },
+  { to: '/todos', label: 'To-dos', icon: ListChecks },
   { to: '/schedules', label: 'Schedules', icon: Clock },
-  { to: '/activity', label: 'Activity', icon: Zap },
+  { to: '/activity', label: 'Activity', icon: Activity },
   { to: '/connectors', label: 'Connectors', icon: Plug },
+  { to: '/chat', label: 'Chat and history', icon: MessageCircle },
 ];
 
-const CHANNEL_NAMES: Record<string, string> = { telegram: 'Telegram', web: 'Web', api: 'API' };
-
-/** A conversation's channel as people say it: "Telegram". */
-function channelName(channel: string): string {
-  return CHANNEL_NAMES[channel] ?? channel;
-}
-
-/** The left navigation: a 64px icon rail and a 232px panel with chats and lists. */
+/** The left navigation: logo and search, the assistant, the menu, and a small quick panel. */
 export function Sidebar() {
+  const [slim, setSlim] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const closeSearch = useCallback(() => setSearching(false), []);
+  const FoldIcon = slim ? ChevronRight : ChevronLeft;
   return (
-    <nav aria-label="Main" className="sidebar">
-      <IconRail />
-      <SidePanel />
+    <nav aria-label="Main" className={slim ? 'sidebar sidebar--slim' : 'sidebar'}>
+      <div className="sidebar__brand">
+        <LeafLogo size={26} />
+        <span className="sidebar__name">Grove</span>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Search"
+          title="Search"
+          onClick={() => setSearching(true)}
+        >
+          <Search size={18} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="icon-button sidebar__fold"
+          aria-label={slim ? 'Expand sidebar' : 'Collapse sidebar'}
+          onClick={() => setSlim(!slim)}
+        >
+          <FoldIcon size={15} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </div>
+      <AssistantRow />
+      <Menu />
+      <QuickPanel />
+      <div className="sidebar__foot">
+        <NavLink to="/settings" className="icon-button" aria-label="Settings" title="Settings">
+          <Settings size={18} strokeWidth={1.8} aria-hidden="true" />
+        </NavLink>
+      </div>
+      {searching && <SearchDialog pages={MENU} onClose={closeSearch} />}
     </nav>
   );
 }
 
-function IconRail() {
-  const { theme, toggle } = useTheme();
-  const { today } = useAppData();
-  const waiting = today.status === 'ready' ? today.data.pending_approvals.length : 0;
-  return (
-    <div className="rail">
-      <Orb size={34} glow />
-      <div className="rail__spacer" />
-      <BellButton className="rail__link" />
-      {RAIL_LINKS.map(({ to, label, icon: Icon, end }) => {
-        const isApprovals = to === '/approvals';
-        const fullLabel = isApprovals && waiting > 0 ? `${label}, ${waiting} waiting` : label;
-        return (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            aria-label={fullLabel}
-            title={label}
-            className="rail__link"
-          >
-            <Icon size={ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-            {isApprovals && waiting > 0 && <span className="rail__badge" />}
-          </NavLink>
-        );
-      })}
-      <div className="rail__bottom">
-        <button
-          type="button"
-          className="rail__link"
-          onClick={toggle}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-        >
-          {theme === 'dark' ? (
-            <Sun size={ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-          ) : (
-            <Moon size={ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-          )}
-        </button>
-        <NavLink to="/settings" aria-label="Settings" title="Settings" className="rail__link">
-          <Settings size={ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-        </NavLink>
-        <div role="img" aria-label="You" className="rail__avatar">
-          Y
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SidePanel() {
-  const { today } = useAppData();
-  const openTodos = today.status === 'ready' ? today.data.open_todo_count : null;
-  const waiting = today.status === 'ready' ? today.data.pending_approvals.length : 0;
-  return (
-    <div className="panel">
-      <div className="panel__brand">Grove</div>
-      <Link to="/chat" className="panel__new-chat">
-        <Plus size={PANEL_ICON_SIZE} strokeWidth={2} aria-hidden="true" />
-        New chat
-      </Link>
-      <AgentCard />
-      <RecentChats />
-      <div className="panel__lists">
-        <NavLink to="/todos" className="panel__link">
-          <SquareCheck size={PANEL_ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-          To-dos
-          {openTodos !== null && <span className="panel__count">{openTodos}</span>}
-        </NavLink>
-        <NavLink to="/memories" className="panel__link">
-          <Book size={PANEL_ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-          Memories
-        </NavLink>
-        <NavLink to="/approvals" className="panel__link">
-          <Shield size={PANEL_ICON_SIZE} strokeWidth={1.9} aria-hidden="true" />
-          Approvals
-          {waiting > 0 && (
-            <span className="panel__badge" aria-label={`${waiting} waiting`}>
-              {waiting}
-            </span>
-          )}
-        </NavLink>
-      </div>
-    </div>
-  );
-}
-
-function AgentCard() {
+/** The assistant's name and whether its background jobs run. */
+function AssistantRow() {
   const { appearance } = useAppData();
+  const status = useOnlineStatus();
   return (
-    <div className="panel__group">
-      <div className="panel__heading">AGENTS</div>
-      <Link to="/customize" title={`Customize your ${appearance.name}`} className="agent-card">
-        <span className="agent-card__face">
-          <Mascot kind={appearance.kind} color={appearance.color} size={28} />
-        </span>
-        <span className="agent-card__text">
-          <span className="agent-card__name">{appearance.name}</span>
-          <span className="agent-card__role">Your personal assistant</span>
-        </span>
-        <span className="agent-card__online" aria-hidden="true" />
-      </Link>
-      <div className="agent-card agent-card--soon">
-        <span className="agent-card__placeholder" aria-hidden="true" />
-        Specialists · soon
-      </div>
-    </div>
+    <Link to="/settings" className="assistant-row" title={`${appearance.name}'s settings`}>
+      <span className="assistant-row__initial" aria-hidden="true">
+        {appearance.name.charAt(0).toUpperCase()}
+        <i className={status.online ? 'status-dot status-dot--on' : 'status-dot'} />
+      </span>
+      <span className="assistant-row__text">
+        <strong>{appearance.name}</strong>
+        <span>Personal space</span>
+      </span>
+      <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+    </Link>
   );
 }
 
-// Which delete is waiting for "Are you sure?": one chat (its id), every chat, or none.
-type PendingDelete = number | 'all' | null;
-
-function RecentChats() {
-  const { conversations, refresh } = useAppData();
+function Menu() {
+  const { today } = useAppData();
   const { pathname } = useLocation();
-  const navigate = useNavigate();
-  const [pending, setPending] = useState<PendingDelete>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (conversations.status !== 'ready' || conversations.data.length === 0) return null;
-  const recent = conversations.data.slice(0, RECENT_CHAT_LIMIT);
-
-  async function confirmDelete() {
-    if (pending === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (pending === 'all') await deleteAllConversations();
-      else await deleteConversation(pending);
-      // Leave a chat page whose chat no longer exists.
-      const openChat = pathname.startsWith('/chat/');
-      if (openChat && (pending === 'all' || pathname === `/chat/${pending}`)) navigate('/chat');
-      setPending(null);
-      refresh();
-    } catch {
-      setError("Couldn't delete. Try again.");
-    } finally {
-      setBusy(false);
-    }
+  const counts: Record<string, number> = {};
+  if (today.status === 'ready') {
+    counts['/approvals'] = today.data.pending_approvals.length;
+    counts['/todos'] = today.data.open_todo_count;
   }
-
-  const confirmBar = (question: string) => (
-    <div className="chat-confirm" role="group" aria-label={question}>
-      <span className="chat-confirm__question">{question}</span>
-      <button
-        type="button"
-        className="btn-small btn-danger"
-        onClick={confirmDelete}
-        disabled={busy}
-      >
-        {busy ? 'Deleting…' : 'Delete'}
-      </button>
-      <button type="button" className="btn-small" onClick={() => setPending(null)} disabled={busy}>
-        Cancel
-      </button>
-    </div>
-  );
-
+  const isHere = (to: string) => (to === '/' ? pathname === '/' : pathname.startsWith(to));
+  const position = MENU.findIndex((link) => isHere(link.to));
   return (
-    <div className="panel__group panel__group--chats">
-      <div className="panel__heading panel__heading--row">
-        RECENT CHATS
-        <button
-          type="button"
-          className="chat-bin chat-bin--all"
-          aria-label="Delete all chats"
-          title="Delete all chats"
-          onClick={() => setPending('all')}
-        >
-          <Trash2 size={14} strokeWidth={1.9} aria-hidden="true" />
-        </button>
-      </div>
-      {pending === 'all' && confirmBar('Delete all chats?')}
-      {error && <div className="chat-confirm__error">{error}</div>}
-      {recent.map((conversation) =>
-        pending === conversation.id ? (
-          <div key={conversation.id}>{confirmBar('Delete this chat?')}</div>
-        ) : (
-          <RecentChat
-            key={conversation.id}
-            conversation={conversation}
-            onDelete={() => setPending(conversation.id)}
-          />
-        ),
-      )}
+    <div className="menu">
+      <i
+        className="menu__glide"
+        aria-hidden="true"
+        style={{
+          transform: `translateY(calc(${Math.max(position, 0)} * var(--menu-step)))`,
+          opacity: position < 0 ? 0 : 1,
+        }}
+      />
+      {MENU.map(({ to, label, icon: Icon }) => (
+        <NavLink key={to} to={to} end={to === '/'} className="menu__link" title={label}>
+          <Icon size={17} strokeWidth={1.7} aria-hidden="true" />
+          <span className="menu__label">{label}</span>
+          {counts[to] > 0 && <span className="menu__count">{counts[to]}</span>}
+        </NavLink>
+      ))}
     </div>
   );
 }
 
-function RecentChat({
-  conversation,
-  onDelete,
-}: {
-  conversation: Conversation;
-  onDelete: () => void;
-}) {
-  // Web chats are the usual case; only say where a chat came from when it was elsewhere.
-  const source = conversation.channel === 'web' ? '' : ` · ${channelName(conversation.channel)}`;
+type PanelTab = 'progress' | 'connectors';
+
+const PANEL_TABS: { id: PanelTab; label: string; icon: LucideIcon }[] = [
+  { id: 'progress', label: 'Progress', icon: ChartNoAxesColumn },
+  { id: 'connectors', label: 'Connectors', icon: Plug },
+];
+
+/** A small panel at the bottom: finished to-dos, or which apps are connected. */
+function QuickPanel() {
+  const [tab, setTab] = useState<PanelTab>('progress');
   return (
-    <div className="recent-chat-row">
-      <NavLink to={`/chat/${conversation.id}`} className="recent-chat">
-        <span className="recent-chat__title">{conversation.title}</span>
-        <span className="recent-chat__meta">
-          {formatWhen(conversation.updated_at)}
-          {source}
-        </span>
-      </NavLink>
-      <button
-        type="button"
-        className="chat-bin"
-        aria-label={`Delete chat: ${conversation.title}`}
-        title="Delete chat"
-        onClick={onDelete}
-      >
-        <Trash2 size={14} strokeWidth={1.9} aria-hidden="true" />
-      </button>
-    </div>
+    <section className="quick-panel" aria-label="Quick panel">
+      <div className="quick-panel__tabs">
+        {PANEL_TABS.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            aria-label={`Show ${label.toLowerCase()}`}
+            aria-pressed={tab === id}
+            title={label}
+            onClick={() => setTab(id)}
+          >
+            <Icon size={15} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+      {tab === 'progress' ? <ProgressTab /> : <ConnectorsTab />}
+    </section>
+  );
+}
+
+function ProgressTab() {
+  const { today, closedTodos } = useAppData();
+  if (today.status !== 'ready' || closedTodos.status !== 'ready') {
+    return <p className="quick-panel__body quick-panel__note">Your progress will show here.</p>;
+  }
+  const done = donePerDay(closedTodos.data, new Date(today.data.now)).reduce((a, b) => a + b, 0);
+  const open = today.data.open_todo_count;
+  const percent = donePercent(done, open);
+  return (
+    <Link to="/todos" className="quick-panel__body">
+      <span className="ring">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="27" />
+          {percent > 0 && (
+            <circle
+              className="ring__arc"
+              cx="32"
+              cy="32"
+              r="27"
+              pathLength="100"
+              strokeDasharray={`${percent} 100`}
+            />
+          )}
+        </svg>
+        {percent}%
+      </span>
+      <span>
+        <strong>{plural(done, 'to-do')} done</strong>
+        <span className="quick-panel__note">in the last 7 days</span>
+        <span className="quick-panel__note">{open} still open</span>
+      </span>
+    </Link>
+  );
+}
+
+function ConnectorsTab() {
+  const connectors = useLoad(getConnectors);
+  if (connectors.status !== 'ready') {
+    const text = connectors.status === 'error' ? connectors.message : 'Loading…';
+    return <p className="quick-panel__body quick-panel__note">{text}</p>;
+  }
+  const connected = connectors.data.filter((connector) => connector.state === 'connected');
+  const names = connected.map((connector) => connector.name).join(', ');
+  return (
+    <Link to="/connectors" className="quick-panel__body">
+      <span className="quick-panel__icon">
+        <Plug size={20} strokeWidth={1.7} aria-hidden="true" />
+      </span>
+      <span>
+        <strong>
+          {connected.length} of {connectors.data.length} connected
+        </strong>
+        <span className="quick-panel__note quick-panel__names">{names || 'Set one up'}</span>
+      </span>
+    </Link>
   );
 }

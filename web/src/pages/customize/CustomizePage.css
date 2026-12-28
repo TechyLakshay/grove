@@ -4,9 +4,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background:
-    radial-gradient(60% 50% at 50% 0%, rgba(155, 231, 196, 0.45) 0%, rgba(251, 251, 249, 0) 70%),
-    var(--backdrop);
+  background: var(--bg);
   color: var(--text);
 }
 
@@ -19,7 +17,7 @@
   border-radius: 28px;
   overflow: hidden;
   background: var(--surface);
-  box-shadow: 0 30px 80px rgba(28, 31, 30, 0.18);
+  box-shadow: 0 30px 80px var(--shadow);
 }
 
 .customize__choices {

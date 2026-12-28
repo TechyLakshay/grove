@@ -47,6 +47,67 @@
   margin-left: auto;
 }
 
+/* Colour themes: the preview carries its own theme, so it shows that theme's real colours. */
+.color-themes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.color-themes legend {
+  padding: 14px 0 10px;
+  font-size: 14px;
+}
+
+.color-theme {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.color-theme:hover {
+  background: var(--hover);
+}
+
+.color-theme:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.color-theme:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.color-theme__preview {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.color-theme__preview i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
 .settings-row__stack {
   display: flex;
   flex-direction: column;

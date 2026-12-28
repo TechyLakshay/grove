@@ -1,25 +1,8 @@
 import { ShieldCheck } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
-import { ApiError, decideApproval, errorMessage } from '../../api/client';
+import type { ReactNode } from 'react';
 import type { StreamEvent } from '../../api/types';
+import { DECIDED_TEXT, useDecision, type Decision, type DecisionPhase } from './useDecision';
 import './ApprovalCard.css';
-
-const ALREADY_DECIDED = 409;
-
-// "always" approves this action and stops asking for this kind of action.
-type Decision = 'approve' | 'always' | 'reject';
-
-type Phase =
-  | { name: 'open' }
-  | { name: 'sending'; decision: Decision }
-  | { name: 'decided'; decision: Decision }
-  | { name: 'closed'; message: string };
-
-const DECIDED_TEXT: Record<Decision, string> = {
-  approve: 'Approved',
-  always: "Approved · won't ask again for this (undo in Settings)",
-  reject: 'Rejected · nothing was done',
-};
 
 type ApprovalCardProps = {
   approvalId: number;
@@ -40,32 +23,7 @@ type ApprovalCardProps = {
 /** One action waiting for the owner, with Approve & …, Always allow and Reject. */
 export function ApprovalCard(props: ApprovalCardProps) {
   const { approvalId, summary, canAlwaysAllow, heading, meta, verb, onEvent, onSettled } = props;
-  const [phase, setPhase] = useState<Phase>({ name: 'open' });
-  const [error, setError] = useState<string | null>(null);
-
-  async function decide(decision: Decision) {
-    const approved = decision !== 'reject';
-    setPhase({ name: 'sending', decision });
-    setError(null);
-    try {
-      const completed = await decideApproval(
-        approvalId,
-        approved,
-        (event) => onEvent?.(event),
-        undefined,
-        decision === 'always',
-      );
-      setPhase({ name: 'decided', decision });
-      onSettled?.(approved, completed);
-    } catch (caught) {
-      if (caught instanceof ApiError && caught.status === ALREADY_DECIDED) {
-        setPhase({ name: 'closed', message: caught.message });
-        return;
-      }
-      setPhase({ name: 'open' });
-      setError(errorMessage(caught));
-    }
-  }
+  const { phase, error, decide } = useDecision({ approvalId, onEvent, onSettled });
 
   return (
     <section className="approval-card" aria-label="Waiting for your approval">
@@ -78,7 +36,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <div className="approval-card__summary">{summary}</div>
       </div>
       <div className="approval-card__actions">
-        <Actions phase={phase} verb={verb} canAlwaysAllow={canAlwaysAllow} onDecide={decide} />
+        <Actions
+          phase={phase}
+          verb={verb}
+          canAlwaysAllow={canAlwaysAllow}
+          onDecide={(decision) => void decide(decision)}
+        />
         {error && (
           <p className="inline-error" role="alert">
             {error}
@@ -90,7 +53,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 }
 
 type ActionsProps = {
-  phase: Phase;
+  phase: DecisionPhase;
   verb: string;
   canAlwaysAllow: boolean;
   onDecide: (decision: Decision) => void;

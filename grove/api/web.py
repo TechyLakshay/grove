@@ -42,6 +42,7 @@ from grove.api.web_views import (
     ReadNotificationsRequest,
     ScheduleView,
     SessionView,
+    SkillView,
     TodayView,
     TodoView,
     ToolView,
@@ -60,7 +61,9 @@ from grove.core.config import Clock
 from grove.core.database import Approval, Channel, ToolAccess, Vote
 from grove.core.health import HealthChecker
 from grove.core.logging import get_logger
+from grove.learning.skills import SkillLibrary
 from grove.memory.conversations import ConversationNotFoundError, ConversationStore
+from grove.memory.extraction import MAX_FACT_LENGTH
 from grove.memory.preferences import PreferenceProfile, UserFile
 from grove.memory.schedules import ScheduleService
 from grove.memory.service import MemoryService
@@ -72,7 +75,9 @@ logger = get_logger(__name__)
 
 MESSAGE_PAGE_LIMIT = 200
 UPCOMING_LIMIT = 5
-MAX_ABOUT_LENGTH = 4000
+# Room for the owner's own text and an answer to every setup question.
+MAX_ABOUT_LENGTH = 8000
+MEMORY_PAGE_LIMIT = 500
 MAX_TODO_TITLE_LENGTH = 200
 TODO_NOT_FOUND = "There is no open to-do with that number."
 SCHEDULE_NOT_FOUND = "There is no active schedule with that number."
@@ -92,6 +97,7 @@ class WebServices(BaseModel):
     schedules: ScheduleService
     memory: MemoryService
     user_file: UserFile
+    skills: SkillLibrary
     appearance: AppearanceFile
     always_allowed: AlwaysAllowedFile
     tool_registry: ToolRegistry
@@ -126,6 +132,19 @@ class VoteRequest(BaseModel):
     """The owner's 👍 or 👎."""
 
     vote: Vote
+
+
+class QuietRequest(BaseModel):
+    """Whether the owner wants silence on a check-in's topic."""
+
+    quiet: bool
+
+
+class MemoryRequest(BaseModel):
+    """What to change about a memory; left out means keep it."""
+
+    content: str | None = Field(default=None, min_length=1, max_length=MAX_FACT_LENGTH)
+    pinned: bool | None = None
 
 
 class ProfileRequest(BaseModel):
@@ -290,7 +309,8 @@ async def conversation_messages(conversation_id: int, services: Services) -> lis
         raise HTTPException(status.HTTP_404_NOT_FOUND, CONVERSATION_NOT_FOUND)
     messages = await services.conversations.recent_messages(conversation_id, MESSAGE_PAGE_LIMIT)
     votes = await services.conversations.votes(conversation_id)
-    return [message_view(message, votes.get(message.id)) for message in messages]
+    quiet = await services.conversations.quiet_choices(conversation_id)
+    return [message_view(item, votes.get(item.id), quiet.get(item.id)) for item in messages]
 
 
 @router.put("/messages/{message_id}/vote", status_code=status.HTTP_204_NO_CONTENT)
@@ -298,6 +318,13 @@ async def vote_on_message(message_id: int, request: VoteRequest, services: Servi
     """Save the owner's 👍 or 👎 on one of Grove's replies."""
     if not await services.chat.save_vote(message_id, request.vote):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No reply with that number.")
+
+
+@router.put("/messages/{message_id}/quiet", status_code=status.HTTP_204_NO_CONTENT)
+async def quiet_topic(message_id: int, request: QuietRequest, services: Services) -> None:
+    """Silence the topic of a check-in, or allow it again."""
+    if not await services.chat.set_quiet(message_id, request.quiet):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No check-in with that number.")
 
 
 async def web_conversation_id(chat_request: ChatRequest, services: Services) -> int:
@@ -447,7 +474,22 @@ async def activity(
 async def memories(services: Services) -> list[MemoryView]:
     """What Grove remembers, newest first."""
     owner_id = await services.chat.get_owner_id()
-    return [memory_view(memory) for memory in await services.memory.recent_memories(owner_id)]
+    found = await services.memory.recent_memories(owner_id, MEMORY_PAGE_LIMIT)
+    chats = await services.memory.source_conversations(found)
+    return [memory_view(memory, chats.get(memory.id)) for memory in found]
+
+
+@router.patch("/memories/{memory_id}")
+async def change_memory(memory_id: int, request: MemoryRequest, services: Services) -> MemoryView:
+    """Correct a memory's text, or pin it."""
+    owner_id = await services.chat.get_owner_id()
+    memory = await services.memory.update_memory(
+        owner_id, memory_id, request.content, request.pinned
+    )
+    if memory is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND)
+    chats = await services.memory.source_conversations([memory])
+    return memory_view(memory, chats.get(memory.id))
 
 
 @router.delete("/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -456,6 +498,22 @@ async def forget_memory(memory_id: int, services: Services) -> None:
     owner_id = await services.chat.get_owner_id()
     if not await services.memory.forget_memory(owner_id, memory_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND)
+
+
+@router.get("/skills")
+async def skills(services: Services) -> list[SkillView]:
+    """The recipes Grove wrote down for tasks the owner liked."""
+    return [
+        SkillView(id=skill.slug, name=skill.name, when=skill.when_to_use, steps=skill.steps)
+        for skill in await services.skills.all()
+    ]
+
+
+@router.delete("/skills/{skill_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_skill(skill_id: str, services: Services) -> None:
+    """Delete one recipe."""
+    if not await services.skills.delete(skill_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no skill with that name.")
 
 
 @router.get("/profile")

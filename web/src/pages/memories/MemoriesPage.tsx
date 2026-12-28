@@ -1,13 +1,28 @@
-import { Trash2 } from 'lucide-react';
+import { Pencil, Pin, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { deleteMemory, errorMessage, getMemories, getProfile, saveProfile } from '../../api/client';
-import type { MemoryItem, Profile } from '../../api/types';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  changeMemory,
+  deleteMemory,
+  deleteSkill,
+  errorMessage,
+  getMemories,
+  getProfile,
+  getSkills,
+  saveProfile,
+} from '../../api/client';
+import type { MemoryItem, Profile, Skill } from '../../api/types';
 import { PageFrame } from '../../app/AppShell';
 import { ConfirmDelete } from '../../components/ConfirmDelete';
 import { Chip, EmptyState, ErrorNote, Skeleton, type ChipTone } from '../../components/ui';
 import { formatShortDate, plural } from '../../lib/format';
 import { useLoad, type Loaded } from '../../lib/useLoad';
+import type { ChatLocationState } from '../chat/ChatPage';
 import './MemoriesPage.css';
+
+// Starts the setup interview; the same words as SETUP_REQUEST in grove/memory/preferences.py.
+const SETUP_REQUEST = "Let's do the setup: ask me your questions, so you get to know me.";
+const MAX_MEMORY_LENGTH = 300;
 
 const KIND_CHIPS: Record<string, { tone: ChipTone; label: string }> = {
   semantic: { tone: 'plain', label: 'Fact' },
@@ -18,8 +33,9 @@ const KIND_CHIPS: Record<string, { tone: ChipTone; label: string }> = {
 export function MemoriesPage() {
   const profile = useLoad(getProfile);
   const memories = useLoad(getMemories);
+  const skills = useLoad(getSkills);
   return (
-    <PageFrame title="Memories">
+    <PageFrame>
       <div>
         <h1 className="page-title">Memories</h1>
         <p className="page-lead">
@@ -40,6 +56,9 @@ export function MemoriesPage() {
         <section className="card memories-card memories-card--facts">
           <MemoryList memories={memories} />
         </section>
+        <section className="card memories-card memories-card--facts">
+          <SkillList skills={skills} />
+        </section>
       </div>
     </PageFrame>
   );
@@ -50,6 +69,12 @@ function AboutMe({ profile, onSaved }: { profile: Profile; onSaved: (profile: Pr
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const changed = text !== profile.about;
+  const navigate = useNavigate();
+
+  function startSetup() {
+    const state: ChatLocationState = { draft: SETUP_REQUEST };
+    navigate('/chat', { state });
+  }
 
   async function save() {
     setBusy(true);
@@ -73,7 +98,7 @@ function AboutMe({ profile, onSaved }: { profile: Profile; onSaved: (profile: Pr
         <Chip tone="plain">Written by you</Chip>
       </div>
       <p className="memories-card__lead">
-        Grove reads this before every reply and never changes it.
+        Grove reads this before every reply. It only adds your answers to its setup questions.
       </p>
       <label htmlFor="about" className="sr-only">
         About me
@@ -96,6 +121,9 @@ function AboutMe({ profile, onSaved }: { profile: Profile; onSaved: (profile: Pr
           disabled={busy || !changed}
         >
           Undo changes
+        </button>
+        <button type="button" className="btn-secondary" onClick={startSetup} disabled={changed}>
+          Let Grove ask me
         </button>
         {message && (
           <p className={message.ok ? 'inline-ok' : 'inline-error'} role="status">
@@ -135,6 +163,18 @@ function MemoryList({ memories }: { memories: Loaded<MemoryItem[]> }) {
   const needle = search.trim().toLowerCase();
   const shown =
     needle === '' ? all : all.filter((memory) => memory.content.toLowerCase().includes(needle));
+
+  async function change(memory: MemoryItem, changes: Partial<MemoryItem>) {
+    setError(null);
+    try {
+      const saved = await changeMemory(memory.id, changes);
+      memories.update((list) => list.map((item) => (item.id === saved.id ? saved : item)));
+      return true;
+    } catch (caught) {
+      setError(`Couldn't change that. ${errorMessage(caught)}`);
+      return false;
+    }
+  }
 
   async function forget(memory: MemoryItem) {
     setError(null);
@@ -176,27 +216,146 @@ function MemoryList({ memories }: { memories: Loaded<MemoryItem[]> }) {
         <EmptyState>No memory matches "{search}".</EmptyState>
       )}
       {shown.map((memory) => (
-        <MemoryRow key={memory.id} memory={memory} onForget={() => forget(memory)} />
+        <MemoryRow
+          key={memory.id}
+          memory={memory}
+          onChange={(changes) => change(memory, changes)}
+          onForget={() => forget(memory)}
+        />
       ))}
     </>
   );
 }
 
-function MemoryRow({ memory, onForget }: { memory: MemoryItem; onForget: () => Promise<void> }) {
+type MemoryRowProps = {
+  memory: MemoryItem;
+  // Resolves to false when saving failed.
+  onChange: (changes: Partial<MemoryItem>) => Promise<boolean>;
+  onForget: () => Promise<void>;
+};
+
+function MemoryRow({ memory, onChange, onForget }: MemoryRowProps) {
+  // The text being edited; null when not editing.
+  const [draft, setDraft] = useState<string | null>(null);
   const kind = KIND_CHIPS[memory.kind] ?? { tone: 'plain', label: memory.kind };
+  if (draft !== null) {
+    return (
+      <form
+        className="memory-row"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (await onChange({ content: draft.trim() })) setDraft(null);
+        }}
+      >
+        <input
+          className="search-input memory-row__text"
+          aria-label="Memory text"
+          autoFocus
+          maxLength={MAX_MEMORY_LENGTH}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <button
+          type="submit"
+          className="btn-small"
+          aria-label="Save memory"
+          disabled={draft.trim() === ''}
+        >
+          Save
+        </button>
+        <button type="button" className="btn-small" onClick={() => setDraft(null)}>
+          Cancel
+        </button>
+      </form>
+    );
+  }
   return (
     <div className="memory-row">
       <div className="memory-row__text">
         <div className="memory-row__content">{memory.content}</div>
-        <div className="memory-row__when">Learned {formatShortDate(memory.created_at)}</div>
+        <div className="memory-row__when">
+          Learned {formatShortDate(memory.created_at)}
+          {memory.conversation_id !== null && (
+            <>
+              {' in '}
+              <Link to={`/chat/${memory.conversation_id}`}>this chat</Link>
+            </>
+          )}
+        </div>
       </div>
       <Chip tone={kind.tone}>{kind.label}</Chip>
+      <button
+        type="button"
+        className="memory-row__button"
+        aria-label={`Pin: ${memory.content}`}
+        aria-pressed={memory.pinned}
+        title="Pinned memories are used in every chat"
+        onClick={() => onChange({ pinned: !memory.pinned })}
+      >
+        <Pin size={14} strokeWidth={2} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="memory-row__button"
+        aria-label={`Edit: ${memory.content}`}
+        onClick={() => setDraft(memory.content)}
+      >
+        <Pencil size={14} strokeWidth={2} aria-hidden="true" />
+      </button>
       <ConfirmDelete
         label={`Forget: ${memory.content}`}
         onConfirm={onForget}
-        triggerClassName="memory-row__forget"
+        triggerClassName="memory-row__button"
         trigger={<Trash2 size={14} strokeWidth={2} aria-hidden="true" />}
       />
     </div>
+  );
+}
+
+function SkillList({ skills }: { skills: Loaded<Skill[]> }) {
+  const [error, setError] = useState<string | null>(null);
+
+  async function remove(skill: Skill) {
+    setError(null);
+    try {
+      await deleteSkill(skill.id);
+      skills.update((list) => list.filter((item) => item.id !== skill.id));
+    } catch (caught) {
+      setError(`Couldn't delete that. ${errorMessage(caught)}`);
+    }
+  }
+
+  return (
+    <>
+      <h2 className="memories-card__title">Skills</h2>
+      <p className="memories-card__lead">
+        When you give a 👍 to a task that took several steps, Grove saves how it did it and does it
+        the same way next time.
+      </p>
+      {error && <ErrorNote message={error} />}
+      {skills.status === 'loading' && <Skeleton rows={2} label="Loading skills" />}
+      {skills.status === 'error' && <ErrorNote message={skills.message} onRetry={skills.reload} />}
+      {skills.status === 'ready' && skills.data.length === 0 && <EmptyState>None yet.</EmptyState>}
+      {skills.status === 'ready' &&
+        skills.data.map((skill) => (
+          <div key={skill.id} className="memory-row">
+            <details className="memory-row__text">
+              <summary className="memory-row__content">{skill.name}</summary>
+              <p className="memory-row__when">{skill.when}</p>
+              <ol className="skill-steps">
+                {skill.steps.map((step, index) => (
+                  <li key={index}>{step}</li>
+                ))}
+              </ol>
+            </details>
+            <ConfirmDelete
+              label={`Delete skill: ${skill.name}`}
+              onConfirm={() => remove(skill)}
+              triggerClassName="memory-row__button"
+              trigger={<Trash2 size={14} strokeWidth={2} aria-hidden="true" />}
+            />
+          </div>
+        ))}
+    </>
   );
 }

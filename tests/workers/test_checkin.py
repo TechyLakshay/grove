@@ -115,9 +115,12 @@ class CheckInSetup:
         """Continue at another time."""
         self.clock._fixed_now = now
 
-    async def send(self, text: str) -> None:
-        """Record what the owner would get."""
+    async def send(self, text: str) -> int:
+        """Record what the owner would get, and save it to a chat like the worker does."""
         self.sent.append(text)
+        owner = await self.store.get_or_create_owner()
+        chat = await self.store.start_conversation(owner.id, Channel.TELEGRAM)
+        return (await self.store.add_message(chat.id, MessageRole.ASSISTANT, text)).id
 
     async def run(self) -> None:
         """Check once."""
@@ -350,3 +353,33 @@ async def test_a_habit_the_messages_do_not_show_is_never_mentioned(
 
     assert setup.sent == []
     assert len(setup.model.calls) == 1
+
+
+async def test_a_check_in_says_why_and_its_topic_can_be_silenced(
+    database_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reason is under the message; a quiet topic is in later prompts until it is undone."""
+    answer = {"tell_owner": True, "source_id": "mail-1", "message": NUDGE_TEXT}
+    answer |= {"why": "Rahul wrote 10 minutes ago.", "topic": "contract emails"}
+    stay_silent = decision(message=None)
+    replies = [AIMessage(content=json.dumps(answer)), stay_silent, stay_silent]
+    setup = CheckInSetup(database_session_factory, tmp_path, monkeypatch, replies)
+    await setup.run()
+    owner = await setup.store.get_or_create_owner()
+    chat = await setup.store.latest_conversation(owner.id, Channel.TELEGRAM)
+    [message] = await setup.store.recent_messages(chat.id)
+
+    assert await setup.store.quiet_choices(chat.id) == {message.id: False}
+    for quiet, minutes in ((True, 30), (False, 60)):
+        assert await setup.store.set_quiet(owner.id, message.id, quiet)
+        setup.emails = EMAIL.replace("mail-1", f"mail-{minutes}")
+        setup.move_clock(FRIDAY_3PM + timedelta(minutes=minutes))
+        await setup.run()
+
+    assert setup.sent == [f"{NUDGE_TEXT}\n\nWhy now: Rahul wrote 10 minutes ago."]
+    prompts = [call[-1].content for call in setup.model.calls]
+    silenced = ["<quiet_topics>\n- contract emails" in prompt for prompt in prompts]
+    assert silenced == [False, True, False]
+    assert not await setup.store.set_quiet(owner.id, message.id + 100, True)

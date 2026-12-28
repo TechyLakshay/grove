@@ -1,9 +1,9 @@
 .approval-card {
   align-self: stretch;
-  border-radius: 22px;
-  background: var(--surface);
-  border: 1px solid var(--warn-line);
-  box-shadow: 0 8px 30px var(--shadow);
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -13,8 +13,11 @@
   align-items: center;
   gap: 8px 10px;
   padding: 12px 18px;
-  background: var(--warn-bg);
-  color: var(--warn-text);
+  border-bottom: 1px solid var(--border);
+}
+
+.approval-card__head > svg {
+  color: var(--muted);
 }
 
 .approval-card__heading {
@@ -39,7 +42,7 @@
 /* The summary is plain text from the server, shown as text with its line breaks. */
 .approval-card__summary {
   padding: 12px 14px;
-  border-radius: 14px;
+  border-radius: 8px;
   background: var(--surface-2);
   font-size: 14px;
   line-height: 1.55;
@@ -80,8 +83,8 @@
 
 .approval-entry__reply {
   padding: 14px 18px;
-  border-radius: 18px;
-  background: var(--bubble);
+  border-radius: 10px;
+  background: var(--surface-2);
   font-size: 14px;
   line-height: 1.6;
 }
@@ -90,7 +93,7 @@
   display: inline-block;
   margin-top: 8px;
   font-size: 13px;
-  color: var(--ok-text);
+  color: var(--accent-text);
 }
 
 .approval-entry__summary {

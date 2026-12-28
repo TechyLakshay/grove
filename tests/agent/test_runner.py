@@ -397,6 +397,7 @@ def test_waiting_for_the_owners_answer_is_not_an_empty_promise() -> None:
     asked = "Veg or non-veg?\n\nOnce you share that, I'll create the doc."
 
     assert not ends_with_a_promise(asked)
+    assert not ends_with_a_promise("I'll get to know you bit by bit. What do you do for work?")
     assert ends_with_a_promise("Got it. I'll create the doc.")
 
 

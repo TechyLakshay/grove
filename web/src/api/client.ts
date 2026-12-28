@@ -20,6 +20,7 @@ import {
   type StreamEvent,
   type Today,
   type Todo,
+  type Skill,
   type Vote,
 } from './types';
 
@@ -36,7 +37,7 @@ export class ApiError extends Error {
   }
 }
 
-type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 type RequestOptions = {
   method?: Method;
@@ -158,6 +159,8 @@ export const getMessages = (conversationId: number, signal?: AbortSignal) =>
   getJson<ChatMessage[]>(`/api/conversations/${conversationId}/messages`, signal);
 
 /** Saves the owner's 👍 or 👎 on one of Grove's replies. */
+export const saveQuiet = (messageId: number, quiet: boolean) =>
+  sendEmpty('PUT', `/api/messages/${messageId}/quiet`, { quiet });
 export const saveVote = (messageId: number, vote: Vote) =>
   sendEmpty('PUT', `/api/messages/${messageId}/vote`, { vote });
 
@@ -240,6 +243,13 @@ export function getActivity(
 }
 
 export const getMemories = (signal?: AbortSignal) => getJson<MemoryItem[]>('/api/memories', signal);
+export const changeMemory = (
+  memoryId: number,
+  change: Partial<Pick<MemoryItem, 'content' | 'pinned'>>,
+) => sendJson<MemoryItem>('PATCH', `/api/memories/${memoryId}`, change);
+export const getSkills = (signal?: AbortSignal) => getJson<Skill[]>('/api/skills', signal);
+export const deleteSkill = (id: string) =>
+  sendEmpty('DELETE', `/api/skills/${encodeURIComponent(id)}`);
 export const deleteMemory = (memoryId: number) => sendEmpty('DELETE', `/api/memories/${memoryId}`);
 export const getProfile = (signal?: AbortSignal) => getJson<Profile>('/api/profile', signal);
 export const saveProfile = (about: string) => sendJson<Profile>('PUT', '/api/profile', { about });

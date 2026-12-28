@@ -116,6 +116,11 @@ def words(*options: str) -> re.Pattern[str]:
 # Checked in order; a tool joins the first group whose name start it has.
 GROUP_RULES = (
     GroupRule(
+        name="profile",
+        description="change a topic in the owner's profile (work, goals, people, routine, health)",
+        prefixes=("save_about_me",),
+    ),
+    GroupRule(
         name="manage",
         description="change or remove existing to-dos and schedules (move, drop, cancel)",
         prefixes=("move_todo", "drop_todo", "move_schedule", "cancel_schedule"),

@@ -121,7 +121,7 @@ class ExtractedFact(BaseModel):
 
     content: str = Field(min_length=1, max_length=MAX_FACT_LENGTH)
     kind: MemoryKind
-    # The number of an already-known memory this one corrects, which is then forgotten.
+    # The number of an already-known memory this one corrects, which then gets the new text.
     replaces: int | None = None
 
 
@@ -249,11 +249,12 @@ class MemoryExtractor:
         """Store the facts and sure preferences; return how many old facts were replaced."""
         replaced = 0
         for fact in result.facts:
-            # Only numbers the model was shown; a made-up number must not delete anything.
-            if fact.replaces in shown_ids and await self._memory_service.forget_memory(
-                user_id, fact.replaces
+            # Only numbers the model was shown; a made-up number must not change anything.
+            if fact.replaces in shown_ids and await self._memory_service.update_memory(
+                user_id, fact.replaces, fact.content, source_message_id=source_message_id
             ):
                 replaced += 1
+                continue
             await self._memory_service.add_memory(
                 user_id, fact.content, fact.kind, source_message_id
             )

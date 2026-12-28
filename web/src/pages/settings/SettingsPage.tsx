@@ -11,7 +11,7 @@ import {
 import type { AllowedTool, Health } from '../../api/types';
 import { PageFrame } from '../../app/AppShell';
 import { useAppData } from '../../app/appData';
-import { useTheme, type Theme } from '../../app/theme';
+import { COLOR_THEMES, useTheme, type Theme } from '../../app/theme';
 import { Chip, ErrorNote, Skeleton } from '../../components/ui';
 import { capitalize } from '../../lib/format';
 import { useLoad } from '../../lib/useLoad';
@@ -23,7 +23,7 @@ const GOOD_HEALTH = new Set(['ok', 'up', 'running', 'connected', 'healthy']);
 /** Appearance, models, security and system health. */
 export function SettingsPage() {
   return (
-    <PageFrame title="Settings">
+    <PageFrame>
       <div>
         <h1 className="page-title">Settings</h1>
         <p className="page-lead">
@@ -71,6 +71,7 @@ function AppearanceSection() {
           ))}
         </div>
       </div>
+      <ColorThemePicker />
       <div className="settings-row settings-row--last">
         <span>Name and character</span>
         <Link to="/customize" className="btn-small settings-row__end">
@@ -78,6 +79,31 @@ function AppearanceSection() {
         </Link>
       </div>
     </section>
+  );
+}
+
+/** The list of colour themes, each with a small preview. A click recolours the whole app. */
+function ColorThemePicker() {
+  const { theme, color, setColor } = useTheme();
+  return (
+    <fieldset className="color-themes">
+      <legend>Color theme</legend>
+      {COLOR_THEMES.map((name) => (
+        <label key={name} className="color-theme">
+          <input
+            type="radio"
+            name="color-theme"
+            className="sr-only"
+            checked={color === name}
+            onChange={() => setColor(name)}
+          />
+          <span className={`color-theme__preview g-${theme}`} data-color={name} aria-hidden="true">
+            <i />
+          </span>
+          {capitalize(name)}
+        </label>
+      ))}
+    </fieldset>
   );
 }
 

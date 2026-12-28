@@ -41,7 +41,7 @@ export function SchedulesPage() {
   }
 
   return (
-    <PageFrame title="Schedules">
+    <PageFrame>
       <div className="page-intro">
         <div>
           <h1 className="page-title">Schedules</h1>

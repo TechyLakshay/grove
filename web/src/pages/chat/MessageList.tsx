@@ -1,9 +1,10 @@
-import { AlarmClock, Paperclip, ThumbsDown, ThumbsUp } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { saveVote } from '../../api/client';
+import { AlarmClock, BellOff, Check, Copy, Paperclip, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { saveQuiet, saveVote } from '../../api/client';
 import type { StreamEvent, Vote } from '../../api/types';
 import { Markdown } from '../../components/Markdown';
-import { Skeleton } from '../../components/ui';
+import { LeafLogo, Skeleton } from '../../components/ui';
+import { formatWhen } from '../../lib/format';
 import { ApprovalCard } from '../approvals/ApprovalCard';
 import { actionVerb } from '../approvals/approvalText';
 import { useAppData } from '../../app/appData';
@@ -49,13 +50,15 @@ export function MessageList({
     <div className="chat__messages" role="log" aria-live="polite" aria-busy={streaming}>
       {items.length === 0 && !streaming && (
         <div className="chat__empty">
+          <LeafLogo size={40} />
+          <h1>What can I take off your plate?</h1>
           <p>Ask {appearance.name} anything, or tell it what to do.</p>
-          <div className="chat__suggestions">
+          <div className="chat__starters">
             {SUGGESTIONS.map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"
-                className="chat__suggestion"
+                className="card chat__starter"
                 onClick={() => onSuggestion(suggestion)}
               >
                 {suggestion}
@@ -68,37 +71,60 @@ export function MessageList({
         <ChatItemView
           key={item.key}
           item={item}
+          busy={streaming && item === last}
           name={appearance.name}
           onEvent={onEvent}
           onApprovalSettled={onApprovalSettled}
         />
       ))}
       {waitingForFirstWord && (
-        <div className="bubble bubble--assistant bubble--typing" aria-label="Grove is writing">
-          <span />
-          <span />
-          <span />
-        </div>
+        <Reply name={appearance.name} busy>
+          <div className="typing" aria-label={`${appearance.name} is writing`}>
+            <i />
+            <i />
+            <i />
+          </div>
+        </Reply>
       )}
       <div ref={endRef} />
     </div>
   );
 }
 
+type ReplyProps = { name: string; time?: string; busy?: boolean; children: ReactNode };
+
+/** Something Grove wrote: its leaf, name and time, then the content. */
+function Reply({ name, time, busy = false, children }: ReplyProps) {
+  return (
+    <div className="reply">
+      <LeafLogo size={26} busy={busy} />
+      <div className="reply__body">
+        <div className="reply__who">
+          <strong>{name}</strong>
+          {time && <time dateTime={time}>{formatWhen(time)}</time>}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 type ChatItemViewProps = {
   item: ChatItem;
+  // True while this item is still being written.
+  busy: boolean;
   name: string;
   onEvent: (event: StreamEvent) => void;
   onApprovalSettled: (approvalId: number, completed: boolean) => void;
 };
 
-function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewProps) {
+function ChatItemView({ item, busy, name, onEvent, onApprovalSettled }: ChatItemViewProps) {
   switch (item.kind) {
     case 'user':
-      return <div className="bubble bubble--user">{item.text}</div>;
+      return <div className="mine">{item.text}</div>;
     case 'assistant':
       return (
-        <div className="bubble bubble--assistant">
+        <Reply name={name} time={item.createdAt} busy={busy}>
           {item.text !== '' && <Markdown text={item.text} />}
           {item.attachments.length > 0 && (
             <div className="attachments">
@@ -111,9 +137,14 @@ function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewPr
             </div>
           )}
           {item.messageId !== undefined && (
-            <VoteButtons messageId={item.messageId} savedVote={item.vote ?? null} />
+            <ReplyActions
+              text={item.text}
+              messageId={item.messageId}
+              savedVote={item.vote ?? null}
+              savedQuiet={item.quiet ?? null}
+            />
           )}
-        </div>
+        </Reply>
       );
     case 'approval':
       return (
@@ -145,9 +176,32 @@ function ChatItemView({ item, name, onEvent, onApprovalSettled }: ChatItemViewPr
   }
 }
 
-/** 👍 and 👎 under a reply; Grove learns from them. */
-function VoteButtons({ messageId, savedVote }: { messageId: number; savedVote: Vote | null }) {
+type ReplyActionsProps = {
+  text: string;
+  messageId: number;
+  savedVote: Vote | null;
+  // null: not a check-in, so there is no topic to silence.
+  savedQuiet: boolean | null;
+};
+
+/** Copy, 👍 and 👎 under a reply, and "quiet this topic" under a check-in; Grove learns from them. */
+function ReplyActions({ text, messageId, savedVote, savedQuiet }: ReplyActionsProps) {
+  const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState(savedVote);
+  const [quiet, setQuiet] = useState(savedQuiet);
+
+  const copy = () => {
+    // The browser may refuse (no permission); then the button simply does not change.
+    navigator.clipboard.writeText(text).then(
+      () => setCopied(true),
+      () => undefined,
+    );
+  };
+
+  const toggleQuiet = () => {
+    setQuiet(!quiet);
+    saveQuiet(messageId, !quiet).catch(() => setQuiet(quiet));
+  };
 
   const choose = (chosen: Vote) => {
     setVote(chosen);
@@ -156,14 +210,21 @@ function VoteButtons({ messageId, savedVote }: { messageId: number; savedVote: V
   };
 
   return (
-    <div className="votes">
+    <div className="reply__actions">
+      <button type="button" aria-label={copied ? 'Copied' : 'Copy reply'} onClick={copy}>
+        {copied ? (
+          <Check size={15} strokeWidth={2} aria-hidden="true" />
+        ) : (
+          <Copy size={15} strokeWidth={1.8} aria-hidden="true" />
+        )}
+      </button>
       <button
         type="button"
         aria-label="Good reply"
         aria-pressed={vote === 'up'}
         onClick={() => choose('up')}
       >
-        <ThumbsUp size={14} strokeWidth={2} aria-hidden="true" />
+        <ThumbsUp size={15} strokeWidth={1.8} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -171,8 +232,14 @@ function VoteButtons({ messageId, savedVote }: { messageId: number; savedVote: V
         aria-pressed={vote === 'down'}
         onClick={() => choose('down')}
       >
-        <ThumbsDown size={14} strokeWidth={2} aria-hidden="true" />
+        <ThumbsDown size={15} strokeWidth={1.8} aria-hidden="true" />
       </button>
+      {quiet !== null && (
+        <button type="button" aria-pressed={quiet} onClick={toggleQuiet}>
+          <BellOff size={15} strokeWidth={1.8} aria-hidden="true" />
+          {quiet ? 'Quiet · undo' : 'Quiet this topic'}
+        </button>
+      )}
     </div>
   );
 }

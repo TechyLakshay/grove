@@ -42,6 +42,7 @@ MAX_RUN_ID_LENGTH = 100
 MAX_ACTION_KEY_LENGTH = 200
 MAX_CALL_KEY_LENGTH = 200
 MAX_SOURCE_ID_LENGTH = 300
+MAX_TOPIC_LENGTH = 100
 MAX_APP_NAME_LENGTH = 50
 MAX_TARGET_LENGTH = 2000
 MAX_HOOK_TOKEN_LENGTH = 64
@@ -196,6 +197,8 @@ class Memory(Base):
     source_message_id: Mapped[int | None] = mapped_column(
         ForeignKey("messages.id", ondelete="SET NULL")
     )
+    # Pinned by the owner: Grove sees it in every chat, not only when it fits the message.
+    pinned: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     created_at: Mapped[CreatedAt]
 
 
@@ -396,6 +399,13 @@ class Nudge(Base):
     # The email, calendar event or to-do it was about, so it is not brought up twice a day.
     source_id: Mapped[str] = mapped_column(String(MAX_SOURCE_ID_LENGTH))
     message: Mapped[str] = mapped_column(Text)
+    # The chat message it became, for the "quiet this topic" button under it.
+    message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), index=True
+    )
+    # In a few words, e.g. "emails from recruiters"; `quiet` means: never bring this up again.
+    topic: Mapped[str | None] = mapped_column(String(MAX_TOPIC_LENGTH))
+    quiet: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     created_at: Mapped[CreatedAt]
 
 

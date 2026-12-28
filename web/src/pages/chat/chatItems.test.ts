@@ -43,6 +43,7 @@ describe('scheduled runs in history', () => {
           content: 'Send the best thought of the day.',
           created_at: '2026-12-18T13:01:00+05:30',
           vote: null,
+          quiet: null,
         },
       ],
       [],

@@ -32,7 +32,7 @@ export function ChatComposer(props: ChatComposerProps) {
         </label>
         <input
           id="message"
-          placeholder="Send a message"
+          placeholder={`Message ${name}`}
           autoComplete="off"
           value={text}
           onChange={(event) => setText(event.target.value)}
@@ -53,7 +53,7 @@ export function ChatComposer(props: ChatComposerProps) {
             aria-label="Send"
             disabled={text.trim() === ''}
           >
-            <ArrowUp size={18} strokeWidth={2.2} aria-hidden="true" />
+            <ArrowUp size={17} strokeWidth={2} aria-hidden="true" />
           </button>
         )}
       </form>

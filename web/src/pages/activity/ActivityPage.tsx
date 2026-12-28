@@ -55,7 +55,7 @@ export function ActivityPage() {
   }
 
   return (
-    <PageFrame title="Activity">
+    <PageFrame>
       <div>
         <h1 className="page-title">Activity</h1>
         <p className="page-lead">

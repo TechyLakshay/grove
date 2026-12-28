@@ -29,7 +29,7 @@ export function TodosPage() {
   }
 
   return (
-    <PageFrame title="To-dos">
+    <PageFrame>
       <div className="page-intro">
         <div>
           <h1 className="page-title">To-dos</h1>

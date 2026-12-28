@@ -78,6 +78,7 @@ const ROUTES: Record<string, unknown> = {
       },
     ],
   },
+  '/api/activity?limit=4': [],
   '/api/activity?limit=50': [
     {
       id: 9,
@@ -140,8 +141,8 @@ afterEach(() => {
 });
 
 describe('every page renders with API data', () => {
-  const pages: [string, string][] = [
-    ['/', 'What should we get done today?'],
+  const pages: [string, string | RegExp][] = [
+    ['/', /^Good (morning|afternoon|evening)$/],
     ['/approvals', 'Approvals'],
     ['/todos', 'To-dos'],
     ['/schedules', 'Schedules'],
@@ -167,8 +168,7 @@ describe('every page renders with API data', () => {
     expect(await screen.findByText('Any unread mail?')).toBeInTheDocument();
     expect(screen.getByText('one').tagName).toBe('STRONG');
     expect(await screen.findByRole('button', { name: 'Approve & send' })).toBeInTheDocument();
-    // An approval is open, so the mascot looks at it and waits.
-    expect(document.querySelector('.chat__agent .mascot')?.className).toContain('mascot--waiting');
+    expect(screen.getByText('Waiting for your OK')).toBeInTheDocument();
   });
 
   it('sends the message typed on Home and streams the reply', async () => {
@@ -178,7 +178,7 @@ describe('every page renders with API data', () => {
     expect(chatCalls).toHaveLength(1);
   });
 
-  it('deletes a chat from the sidebar only after "Are you sure?"', async () => {
+  it('deletes a chat from the list only after "Are you sure?"', async () => {
     renderAt('/chat/3');
     fireEvent.click(await screen.findByRole('button', { name: 'Delete chat: Replied to HR' }));
     expect(screen.getByText('Delete this chat?')).toBeInTheDocument();
@@ -199,7 +199,7 @@ describe('every page renders with API data', () => {
   });
 
   it('can delete all chats at once', async () => {
-    renderAt('/');
+    renderAt('/chat');
     fireEvent.click(await screen.findByRole('button', { name: 'Delete all chats' }));
     expect(screen.getByText('Delete all chats?')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
@@ -211,7 +211,7 @@ describe('every page renders with API data', () => {
 
   it('shows what Grove said unasked behind the bell, and marks it read', async () => {
     renderAt('/todos');
-    // One bell in the sidebar, one in the phone's top bar; CSS shows only one of them.
+    // One bell in the top bar, one in the phone's top bar; CSS shows only one of them.
     const [bell] = await screen.findAllByRole('button', { name: 'Notifications, 1 new' });
     expect(document.title).toBe('(1) Grove');
     fireEvent.click(bell);
@@ -223,6 +223,55 @@ describe('every page renders with API data', () => {
       '/api/notifications/read',
       expect.objectContaining({ method: 'POST', body: '{"up_to_id":7}' }),
     );
+  });
+
+  it('approves from Home, but shows a longer action in full first', async () => {
+    const longer = { ...approval, summary: 'Send email to hr@example.com\nSubject: Hi\nBye' };
+    ROUTES['/api/today'] = { ...today, pending_approvals: [longer] };
+    const decisions = () =>
+      vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/approvals/5');
+    renderAt('/');
+
+    const approve = await screen.findByRole('button', { name: 'Approve' });
+    fireEvent.click(approve);
+    expect(decisions()).toHaveLength(0);
+    expect(screen.getByText(/Bye/)).toBeInTheDocument();
+
+    fireEvent.click(approve);
+    await waitFor(() => expect(decisions()).toHaveLength(1));
+    expect(decisions()[0][1]?.body).toBe('{"approved":true,"always":false}');
+    ROUTES['/api/today'] = today;
+  });
+
+  it('ticks off a to-do on Home', async () => {
+    renderAt('/');
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Pay the electricity bill/ }));
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/todos/1/done',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+  });
+
+  it('finds a chat from the search in the sidebar', async () => {
+    renderAt('/todos');
+    fireEvent.click(await screen.findByRole('button', { name: 'Search' }));
+    fireEvent.change(screen.getByLabelText('Search pages and chats'), {
+      target: { value: 'replied' },
+    });
+    // The test browser cannot open a dialog, so its content counts as hidden here.
+    expect(
+      await screen.findByRole('link', { name: 'Replied to HR', hidden: true }),
+    ).toHaveAttribute('href', '/chat/3');
+  });
+
+  it('recolours the app from Settings and remembers the choice', async () => {
+    renderAt('/settings');
+    fireEvent.click(await screen.findByRole('radio', { name: 'Blue' }));
+    expect(document.documentElement.dataset.color).toBe('blue');
+    expect(window.localStorage.getItem('grove-color')).toBe('blue');
+    window.localStorage.removeItem('grove-color');
   });
 
   it('sends a signed-out visitor to the login page', async () => {

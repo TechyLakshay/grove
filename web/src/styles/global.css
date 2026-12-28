@@ -54,85 +54,113 @@ select {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  cursor: pointer;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 500 13px var(--font-body);
   text-decoration: none;
   white-space: nowrap;
-}
-
-.btn-primary {
-  height: 40px;
-  padding: 0 18px;
-  border: 0;
-  border-radius: 20px;
-  background: var(--strong);
-  color: var(--on-strong);
-  font: 600 13px var(--font-body);
-}
-
-.btn-secondary {
-  height: 40px;
-  padding: 0 16px;
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  background: transparent;
-  color: var(--text-2);
-  font: 500 13px var(--font-body);
+  cursor: pointer;
 }
 
 .btn-small {
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: transparent;
-  color: var(--text-2);
-  font: 500 12px var(--font-body);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+/* The main action. Add it to .btn-small for a small main button. */
+.btn-primary {
+  border-color: transparent;
+  background: var(--strong);
+  color: var(--on-strong);
 }
 
 .btn-danger {
-  border-color: var(--bad-text);
+  border-color: color-mix(in srgb, var(--bad-text) 35%, transparent);
+  background: transparent;
   color: var(--bad-text);
+}
+
+.btn-primary,
+.btn-secondary,
+.btn-small,
+.icon-button,
+.send-button {
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.btn-secondary:hover:not(:disabled),
+.btn-small:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--strong-hover);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--bad-bg);
 }
 
 .btn-primary:disabled,
 .btn-secondary:disabled,
 .btn-small:disabled {
-  opacity: 0.6;
+  opacity: 0.5;
   cursor: default;
 }
 
 .icon-button {
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   flex: none;
-  border-radius: 19px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-2);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.icon-button:hover,
+.icon-button[aria-expanded='true'],
+.icon-button[aria-pressed='true'] {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* The button that sends a message. */
+.send-button {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+  border: 0;
+  background: var(--strong);
+  color: var(--on-strong);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
 
-/* The round accent button that sends a message. */
-.send-button {
-  margin-left: auto;
-  width: 40px;
-  height: 40px;
-  flex: none;
-  border-radius: 20px;
-  border: 0;
-  background: var(--accent);
-  color: var(--on-accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
+.send-button:hover:not(:disabled) {
+  background: var(--strong-hover);
 }
 
 .send-button:disabled {
-  opacity: 0.55;
+  opacity: 0.35;
   cursor: default;
 }
 
@@ -140,10 +168,10 @@ select {
 
 .chip {
   display: inline-block;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 5px;
   white-space: nowrap;
 }
 
@@ -174,31 +202,12 @@ select {
 
 /* ---------- Page frame ---------- */
 
-.page-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 28px;
-  min-height: 70px;
-  border-bottom: 1px solid var(--border);
-}
-
-.breadcrumb {
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.breadcrumb strong {
-  color: var(--text);
-  font-weight: 500;
-}
-
 .page-body {
   width: 100%;
   max-width: 1080px;
   margin: 0 auto;
-  padding: 36px 28px 56px;
+  padding: 8px 28px 56px;
+  animation: page-in 0.22s ease-out;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -207,14 +216,14 @@ select {
 .page-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 32px;
-  font-weight: 800;
+  font-size: 22px;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
 .page-lead {
-  margin: 6px 0 0;
-  font-size: 14px;
+  margin: 4px 0 0;
+  font-size: 13.5px;
   line-height: 1.5;
   color: var(--muted);
 }
@@ -232,30 +241,35 @@ select {
 
 .section-label {
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--muted);
 }
 
+.section-label::first-letter {
+  text-transform: uppercase;
+}
+
 .card {
-  border-radius: 20px;
-  background: var(--surface);
+  border-radius: 10px;
+  background: var(--card);
   border: 1px solid var(--border);
+  box-shadow: none;
 }
 
 .card-title {
   margin: 0 0 6px;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .search-input {
-  height: 38px;
+  height: 34px;
   width: 220px;
-  padding: 0 16px;
-  border-radius: 19px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
@@ -267,21 +281,21 @@ select {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 6px 6px 18px;
-  border-radius: 26px;
-  background: var(--surface);
+  padding: 6px 6px 6px 14px;
+  border-radius: 12px;
+  background: var(--card);
   border: 1px solid var(--border);
-  box-shadow: 0 6px 24px var(--shadow);
 }
 
 .pill-form:focus-within {
-  border-color: var(--focus);
+  border-color: var(--muted);
+  box-shadow: none;
 }
 
 .pill-form input {
   flex: 1;
   min-width: 0;
-  height: 38px;
+  height: 34px;
   border: 0;
   outline: none;
   background: transparent;
@@ -292,19 +306,19 @@ select {
 /* Segmented control (tabs and the theme switch). */
 .segmented {
   display: flex;
-  padding: 4px;
-  border-radius: 20px;
+  padding: 3px;
+  border-radius: 8px;
   background: var(--surface-2);
 }
 
 .segmented button {
-  height: 34px;
-  padding: 0 16px;
+  height: 26px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 17px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-2);
-  font: 500 13px var(--font-body);
+  font: 500 12.5px var(--font-body);
   cursor: pointer;
 }
 
@@ -328,21 +342,21 @@ select {
   border-spacing: 0;
   overflow: clip;
   border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface);
+  border-radius: 10px;
+  background: var(--card);
 }
 
 .t th,
 .t td {
   border-bottom: 1px solid var(--border);
-  padding: 13px 16px;
-  font-size: 14px;
+  padding: 10px 14px;
+  font-size: 13.5px;
   text-align: left;
   vertical-align: middle;
 }
 
 .t thead th {
-  padding: 12px 16px;
+  padding: 9px 14px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -371,7 +385,7 @@ select {
 
 .skeleton__line {
   height: 52px;
-  border-radius: 16px;
+  border-radius: 10px;
   background: linear-gradient(
     90deg,
     var(--surface-2) 0%,
@@ -399,7 +413,7 @@ select {
 
 .empty-state {
   padding: 28px 20px;
-  border-radius: 20px;
+  border-radius: 10px;
   border: 1px dashed var(--border);
   text-align: center;
   font-size: 14px;
@@ -412,7 +426,7 @@ select {
   align-items: center;
   gap: 12px;
   padding: 14px 18px;
-  border-radius: 16px;
+  border-radius: 10px;
   background: var(--bad-bg);
   color: var(--bad-text);
   font-size: 13px;
@@ -438,10 +452,40 @@ select {
   color: var(--ok-text);
 }
 
-.orb {
+.leaf-logo {
+  display: inline-grid;
+  place-items: center;
   flex: none;
-  border-radius: 50%;
-  background: var(--orb);
+  background: var(--strong);
+  color: var(--on-strong);
+}
+
+.leaf-logo--busy svg {
+  animation: leaf-sway 1.4s ease-in-out infinite;
+}
+
+@keyframes leaf-sway {
+  0%,
+  100% {
+    transform: rotate(-8deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaf-logo svg,
+  .page-body {
+    animation: none;
+  }
 }
 
 code {
@@ -463,14 +507,4 @@ code {
 
 .auth-wait--error > * {
   max-width: 480px;
-}
-
-/* Phones: the top bar already names the app and page, and there is no keyboard to explain.
-   (Scoped to .shell so it wins over the pages' own styles, which load later.) */
-@media (max-width: 899px) {
-  .shell .page-header,
-  .shell .home__header,
-  .shell .ask-box__hint {
-    display: none;
-  }
 }

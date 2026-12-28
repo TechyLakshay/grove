@@ -65,7 +65,7 @@
 @media (max-width: 599px) {
   .todo-add .pill-form {
     flex-wrap: wrap;
-    border-radius: 20px;
+    border-radius: 10px;
     padding: 6px 6px 6px 14px;
   }
 

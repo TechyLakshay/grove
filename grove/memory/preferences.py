@@ -16,12 +16,14 @@ Example `grove_data/user.md`:
 
     - reply_length: detailed (confidence 0.7, 2026-11-01)
 
-The owner writes "About me"; Grove only ever rewrites the "Learned preferences" part.
+The owner writes "About me". Grove rewrites the "Learned preferences" part, and adds a section to
+"About me" only when the owner answers one of its setup questions.
 """
 
 import asyncio
 import os
 import re
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -32,7 +34,7 @@ USER_FILE_NAME = "user.md"
 OLD_PREFERENCES_FILE_NAME = "preferences.md"
 OLD_FILE_BACKUP_SUFFIX = ".migrated"
 ABOUT_ME_HEADING = "# About me"
-ABOUT_ME_TEMPLATE = """<!-- Written by you. Grove reads this but never edits it. -->
+ABOUT_ME_TEMPLATE = """<!-- Written by you. Grove only adds your answers to its setup questions. -->
 
 - Name:
 - What Grove should call you:
@@ -47,6 +49,32 @@ LEARNED_INTRO = (
 HISTORY_HEADING = "## History"
 # An owner who writes a line by hand is certain about it.
 HAND_WRITTEN_CONFIDENCE = 1.0
+
+# The setup interview: what Grove asks about, and the heading each answer gets in "About me".
+SETUP_TOPICS = {
+    "work": "Work and projects",
+    "goals": "Goals",
+    "people": "People who matter",
+    "routine": "Daily routine",
+    "health": "Food and health",
+    "pressure": "On my mind right now",
+}
+MAX_SETUP_ANSWER_LENGTH = 500
+SAVE_ABOUT_ME_TOOL = "save_about_me"
+# What the /setup command and the web button send as the owner's message.
+SETUP_REQUEST = "Let's do the setup: ask me your questions, so you get to know me."
+SETUP_GUIDE = """## Getting to know your owner
+
+Your owner started the setup. Topics still open: {topics}.
+
+- Ask about one topic at a time, in one short friendly question. With the first question, say that
+  they can skip any of it.
+- When they answer, call save_about_me first, with only what they said, then ask about the next
+  topic in the same reply. If they skip a topic, go on without saving.
+- Don't ask what their "About me" text above already answers.
+- If they ask for something else, help with that and leave the setup.
+- After the last topic, thank them in one sentence and say they can change the answers on the
+  Memories page."""
 
 # "- key: value" with an optional "(confidence 0.9, 2026-11-11)" at the end.
 PREFERENCE_LINE = re.compile(
@@ -176,6 +204,28 @@ def about_me_for_prompt(profile: PreferenceProfile) -> str | None:
     return text
 
 
+def with_about_section(about_me: str, heading: str, text: str) -> str:
+    """The "About me" text with this section added, or replaced if it was there already."""
+    start = f"## {heading}"
+    kept = [
+        part.strip()
+        for part in re.split(r"^(?=## )", about_me, flags=re.MULTILINE)
+        if part.strip() and part.splitlines()[0].strip() != start
+    ]
+    return "\n\n".join([*kept, f"{start}\n\n{text}"])
+
+
+def setup_section(owner_messages: Sequence[str], profile: PreferenceProfile) -> str | None:
+    """How to run the setup, while the owner is in the middle of it; None otherwise."""
+    if SETUP_REQUEST not in owner_messages:
+        return None
+    headings = {line.strip() for line in profile.about_me.splitlines()}
+    topics = [name for name, title in SETUP_TOPICS.items() if f"## {title}" not in headings]
+    if not topics and owner_messages[-1] != SETUP_REQUEST:
+        return None
+    return SETUP_GUIDE.format(topics=", ".join(topics) or "none, so ask what has changed")
+
+
 def apply_preference(profile: PreferenceProfile, new: Preference) -> PreferenceProfile:
     """Add or update a preference; a replaced value moves to history instead of being lost."""
     old = profile.find(new.key)
@@ -253,6 +303,18 @@ class UserFile:
             profile = (await self.load()).model_copy(update={"about_me": about_me.strip()})
             await asyncio.to_thread(write_atomically, self.path, render_user_file(profile))
             return profile
+
+    async def save_setup_answer(self, topic: str, answer: str) -> None:
+        """Put the owner's answer to a setup question under its heading in "About me"."""
+        async with self._write_lock:
+            profile = await self.load()
+            # A line starting with "#" would be read as a heading, even as the end of "About me".
+            text = "\n".join(line.lstrip("# ") for line in answer.strip().splitlines())
+            about_me = with_about_section(
+                profile.about_me or ABOUT_ME_TEMPLATE, SETUP_TOPICS[topic], text
+            )
+            updated = profile.model_copy(update={"about_me": about_me})
+            await asyncio.to_thread(write_atomically, self.path, render_user_file(updated))
 
     async def upsert(self, preference: Preference) -> None:
         """Save a new or changed preference."""

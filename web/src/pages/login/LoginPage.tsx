@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError, errorMessage, getSession, login } from '../../api/client';
 import type { LoginState } from '../../app/RequireAuth';
 import { useTheme } from '../../app/theme';
-import { Orb } from '../../components/ui';
+import { LeafLogo } from '../../components/ui';
 import { useLoad } from '../../lib/useLoad';
 import './LoginPage.css';
 
@@ -44,9 +44,8 @@ export function LoginPage() {
 
   return (
     <div className="login">
-      <div className="login__glow" aria-hidden="true" />
       <form className="login__card" onSubmit={submit} noValidate>
-        <Orb size={64} glow />
+        <LeafLogo size={40} />
         <div className="login__intro">
           <h1>Welcome back</h1>
           <p>Sign in to your Grove.</p>

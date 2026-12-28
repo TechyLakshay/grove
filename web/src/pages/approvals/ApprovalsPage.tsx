@@ -33,7 +33,7 @@ export function ApprovalsPage() {
   }
 
   return (
-    <PageFrame title="Approvals">
+    <PageFrame>
       <div>
         <h1 className="page-title">Approvals</h1>
         <p className="page-lead">

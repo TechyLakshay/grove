@@ -251,7 +251,7 @@ async def check_in_on_owner(ctx: dict[str, Any]) -> None:
     """Look at the owner's day, and message them only if something matters."""
     services: WorkerServices = ctx[SERVICES_KEY]
     if services.check_in is not None:
-        await services.check_in.run(lambda text: deliver(services, text))
+        await services.check_in.run(lambda text: deliver_check_in(services, text))
 
 
 async def watch_triggers(ctx: dict[str, Any]) -> None:
@@ -359,6 +359,18 @@ async def deliver(services: WorkerServices, text: str, schedule: Schedule | None
     conversation_id = await delivery_conversation(services, schedule)
     await services.conversation_store.add_message(conversation_id, MessageRole.ASSISTANT, text)
     await services.conversation_store.add_notification(conversation_id, text)
+
+
+async def deliver_check_in(services: WorkerServices, text: str) -> int:
+    """Like deliver, with vote and quiet buttons under it; return the chat message's ID."""
+    # Saved first: the buttons need its ID. If Telegram is down, it is still in the web app.
+    conversation_id = await delivery_conversation(services, None)
+    store = services.conversation_store
+    message = await store.add_message(conversation_id, MessageRole.ASSISTANT, text)
+    await store.add_notification(conversation_id, text)
+    if services.notifier is not None:
+        await services.notifier.send_check_in(ChatReply(text=text, message_id=message.id))
+    return message.id
 
 
 async def deliver_reply(
