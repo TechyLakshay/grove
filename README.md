@@ -37,7 +37,7 @@ GITHUB_TOKEN=your-github-personal-access-token
 GROVE_SECRET=your-session-secret
 ```
 
-### 4. Connect your apps
+### 4. Connect your apps easily 
 
 - **Google**: Authorise Calendar and Gmail access via OAuth.
 - **GitHub**: Add a personal access token with repo access.
